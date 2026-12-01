@@ -1,5 +1,6 @@
 import { renderGrowth, renderWarnings } from "./growth-ui.js?v=campus-v1";
 import { fieldLabels, formatValue } from "../teacher-chat/field-labels.js";
+import { randomUUID } from "../uuid.js";
 const $ = (s) => document.querySelector(s),
   esc = (v) =>
     String(v ?? "").replace(
@@ -43,7 +44,7 @@ const icons = {
 };
 const icon = (n, size = 18) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[n] || icons.paper}"/></svg>`;
-const id = () => crypto.randomUUID(),
+const id = randomUUID,
   stamp = () =>
     new Date().toLocaleString("zh-CN", {
       timeZone: "Asia/Shanghai",
@@ -671,7 +672,7 @@ async function api(path, options = {}) {
   if (options.body && !(options.body instanceof FormData))
     headers["Content-Type"] = "application/json";
   if (options.method === "POST")
-    headers["Idempotency-Key"] = options.key || crypto.randomUUID();
+    headers["Idempotency-Key"] = options.key || randomUUID();
   let response;
   try {
     response = await fetch("/api/v1" + path, {

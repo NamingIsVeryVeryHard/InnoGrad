@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { randomUUID } from "../uuid.js";
 
 const conversationsPath = "/teacher-agent/conversations";
 const conversationPath = (id) =>
@@ -197,7 +198,7 @@ export function useTeacherConversation(session, open) {
 
       try {
         if (!active) {
-          scope.createKey ||= crypto.randomUUID();
+          scope.createKey ||= randomUUID();
           active = await request(conversationsPath, {
             method: "POST",
             key: scope.createKey,
@@ -217,7 +218,7 @@ export function useTeacherConversation(session, open) {
         if (scope.lastWrite?.signature !== signature) {
           scope.lastWrite = {
             signature,
-            key: crypto.randomUUID(),
+            key: randomUUID(),
             body: JSON.stringify({
               expected_lock_version: active.lock_version,
               input: payload,

@@ -1,5 +1,6 @@
 import { enhanceRecord } from "./workflow.js";
 import { fieldLabels, formatValue } from "./teacher-chat/field-labels.js";
+import { randomUUID } from "./uuid.js";
 let me = null,
   csrf = "",
   people = [],
@@ -33,7 +34,7 @@ async function api(path, options = {}) {
   if (options.body && !(options.body instanceof FormData))
     headers["Content-Type"] = "application/json";
   if (options.method === "POST")
-    headers["Idempotency-Key"] = options.key || crypto.randomUUID();
+    headers["Idempotency-Key"] = options.key || randomUUID();
   const r = await fetch("/api/v1" + path, { ...options, headers });
   const data = await r.json();
   options.signal?.throwIfAborted();

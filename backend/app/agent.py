@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import httpx
 
 PROMPT_VERSION = "review-assistant-2"
-PARSER_VERSION = "native-text-2"
+PARSER_VERSION = "mineru-http-1"
 
 
 class Evidence(BaseModel):
@@ -78,55 +78,65 @@ def job_config():
     }
 
 
-def parse_file(meta, root):
-    data = (Path(root) / meta["storage_key"]).read_bytes()
-    if hashlib.sha256(data).hexdigest() != meta["sha256"]:
-        raise ValueError("附件完整性检查失败")
-    blocks, limitations = [], []
-    if meta["media_type"] == "application/pdf":
-        from pypdf import PdfReader
+def _parse_pdf_with_mineru(path, file_id):
+    base = os.getenv("MINERU_BASE_URL", "").rstrip("/")
+    if not base:
+        return [], ["未配置 MINERU_BASE_URL，无法使用 MinerU 解析 PDF"]
+    endpoint = base + os.getenv("MINERU_FILE_PARSE_PATH", "/file_parse")
+    fields = {
+        "backend": os.getenv("MINERU_BACKEND", "hybrid-http-client"),
+        "server_url": os.getenv("MINERU_SERVER_URL", "http://127.0.0.1:30000"),
+        "parse_method": os.getenv("MINERU_PARSE_METHOD", "auto"),
+        "lang_list": os.getenv("MINERU_LANG_LIST", "ch"),
+        "formula_enable": os.getenv("MINERU_FORMULA_ENABLE", "1") in ("1", "true"),
+        "table_enable": os.getenv("MINERU_TABLE_ENABLE", "1") in ("1", "true"),
+        "return_md": "true", "return_content_list": "true",
+        "response_format_zip": "false",
+        "output_dir": os.getenv("MINERU_OUTPUT_DIR", "/tmp/mineru-output"),
+    }
+    headers = {}
+    key = os.getenv("MINERU_API_KEY", "")
+    if key: headers["Authorization"] = f"Bearer {key}"
+    timeout = float(os.getenv("MINERU_TIMEOUT_MS", "180000")) / 1000
+    with path.open("rb") as stream:
+        response = httpx.post(endpoint, files={"files": (path.name, stream, "application/pdf")}, data=fields,
+                              headers=headers, timeout=httpx.Timeout(timeout, connect=min(timeout, 10)), follow_redirects=False)
+    response.raise_for_status()
+    payload = response.json()
+    result = payload.get("results", payload)
+    if isinstance(result, dict) and len(result) == 1 and isinstance(next(iter(result.values())), dict):
+        result = next(iter(result.values()))
+    content = result.get("content_list", "[]") if isinstance(result, dict) else "[]"
+    try: items = json.loads(content) if isinstance(content, str) else content
+    except json.JSONDecodeError: items = []
+    blocks = []
+    for item in items or []:
+        text = item.get("text", "") if isinstance(item, dict) else ""
+        if text.strip(): blocks.append({"file_id": file_id, "page_number": int(item.get("page_idx", 0)) + 1, "paragraph_id": None, "text": text})
+    if not blocks and isinstance(result, dict) and result.get("md_content", "").strip():
+        blocks.append({"file_id": file_id, "page_number": 1, "paragraph_id": None, "text": result["md_content"]})
+    return blocks, ([] if blocks else ["MinerU 未返回可用正文，需人工核对"])
 
-        reader = PdfReader(Path(root) / meta["storage_key"])
-        if reader.is_encrypted or len(reader.pages) > 200:
-            return [], ["PDF 加密或超过 200 页解析上限，需人工核对"]
-        for number, page in enumerate(reader.pages, 1):
-            text = page.extract_text() or ""
-            if text.strip():
-                blocks.append(
-                    {
-                        "file_id": meta["id"],
-                        "page_number": number,
-                        "paragraph_id": None,
-                        "text": text,
-                    }
-                )
-            else:
-                limitations.append(f"第 {number} 页无可提取文本，需 OCR 或人工核对")
-    elif meta["media_type"].endswith("wordprocessingml.document"):
-        with zipfile.ZipFile(Path(root) / meta["storage_key"]) as doc:
+
+def parse_file(meta, root):
+    path = Path(root) / meta["storage_key"]
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != meta["sha256"]: raise ValueError("附件完整性检查失败")
+    if meta["media_type"] == "application/pdf":
+        return _parse_pdf_with_mineru(path, meta["id"])
+    blocks, limitations = [], []
+    if meta["media_type"].endswith("wordprocessingml.document"):
+        with zipfile.ZipFile(path) as doc:
             info = doc.getinfo("word/document.xml")
-            if info.file_size > 10 * 1024 * 1024:
-                return [], ["DOCX 正文超过解析上限"]
+            if info.file_size > 10 * 1024 * 1024: return [], ["DOCX 正文超过解析上限"]
             xml = doc.read("word/document.xml")
-            if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
-                raise ValueError("不接受包含外部实体的文档")
-            tree = ET.fromstring(xml)
-            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+            if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml: raise ValueError("不接受包含外部实体的文档")
+            tree = ET.fromstring(xml); ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
             for index, paragraph in enumerate(tree.findall(".//w:p", ns), 1):
                 text = "".join(t.text or "" for t in paragraph.findall(".//w:t", ns))
-                if text.strip():
-                    blocks.append(
-                        {
-                            "file_id": meta["id"],
-                            "page_number": None,
-                            "paragraph_id": f"p-{index}",
-                            "text": text,
-                        }
-                    )
-    else:
-        limitations.append("图片 OCR 尚未配置，需人工核对原图")
-    if not blocks and not limitations:
-        limitations.append("未提取到可用正文，需人工核对")
+                if text.strip(): blocks.append({"file_id": meta["id"], "page_number": None, "paragraph_id": f"p-{index}", "text": text})
+    else: limitations.append("图片 OCR 尚未配置，需人工核对原图")
+    if not blocks and not limitations: limitations.append("未提取到可用正文，需人工核对")
     return blocks, limitations
 
 

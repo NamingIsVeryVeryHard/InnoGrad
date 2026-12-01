@@ -30,17 +30,20 @@ export function VisualSandbox({
 
   useEffect(() => {
     let active = true;
-    import("../node_modules/chart.js/dist/chart.umd.min.js?raw").then(
-      ({ default: source }) => {
+    fetch("https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js")
+      .then((response) => {
+        if (!response.ok) throw new Error(`Chart.js request failed: ${response.status}`);
+        return response.text();
+      })
+      .then((source) => {
         if (active) setChartSource(source);
-      },
-      () => {
+      })
+      .catch(() => {
         if (active) {
           activePhase.current = "fallback";
           setPhase("fallback");
         }
-      },
-    );
+      });
     return () => {
       active = false;
     };
