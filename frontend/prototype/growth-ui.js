@@ -56,6 +56,9 @@ export function renderGrowth(c) {
     archiveParts.push(`${g.counts.software_copyrights} 份软著`);
   if (g.counts.research_projects)
     archiveParts.push(`${g.counts.research_projects} 份科研项目`);
+  if (g.counts.competitions)
+    archiveParts.push(`${g.counts.competitions} 项竞赛获奖`);
+  if (g.counts.exchanges) archiveParts.push(`${g.counts.exchanges} 项学术交流`);
   html += `<div class="growth-stats">${[
     ["paper", "可见材料记录", g.counts.materials, "已登记与正式归档分别统计"],
     ["archive", "有效归档", g.counts.archives, archiveParts.join(" · ")],
@@ -96,6 +99,8 @@ export function renderGrowth(c) {
     software_copyright: ["shield", "软件著作权"],
     research_project: ["book", "科研项目"],
     annual: ["task", "年度报告"],
+    competition: ["trophy", "竞赛与获奖"],
+    exchange: ["globe", "学术交流"],
   };
   html += `<section class="career-section"><div class="career-label"><h2>成果材料</h2><span>${icon("archive", 17)}</span></div><div class="career-body"><section class="card growth-evidence-section"><div class="card-head"><div><h2>成果与证据</h2><p>每项材料都关联明确版本，观察记录可补充研究情境</p></div><div class="actions">${role !== "student" ? btn("关联材料观察", "growth-new:observation", false, "plus") : ""}${btn("全部成长记录", "growth-history", false, "history")}</div></div><div class="growth-evidence-grid">${
     g.sources
@@ -105,6 +110,11 @@ export function renderGrowth(c) {
           r.form.contribution ||
             r.form.development_work ||
             r.form.stage_deliverables ||
+            r.form.my_role ||
+            r.form.practice_task_description ||
+            r.form.presentation_title ||
+            r.form.participation_summary ||
+            r.form.participation_mode_label ||
             r.form.summary ||
             "",
         );
@@ -152,7 +162,9 @@ function growthBars(trend, e) {
     (r.paper || 0) +
     (r.annual || 0) +
     (r.software_copyright || 0) +
-    (r.research_project || 0);
+    (r.research_project || 0) +
+    (r.competition || 0) +
+    (r.exchange || 0);
   const rows = trend.slice(-8),
     max = Math.max(1, ...rows.map(monthTotal));
   return `<div class="growth-bars" role="img" aria-label="${rows.map((r) => e(r.month) + "归档" + monthTotal(r) + "份").join("，")}">${rows.map((r) => `<div class="growth-bar"><span>${monthTotal(r)}</span><div class="bar-column"><i style="height:${(monthTotal(r) / max) * 90}%"></i></div><small>${e(r.month)}</small></div>`).join("")}</div>`;

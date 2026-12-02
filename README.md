@@ -424,7 +424,7 @@ AI_API_KEY=your-local-secret
 node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/achievements-ui.test.cjs
 ```
 
-> 本分支补充了软件著作权（`backend/tests/test_software_copyright.py`）与科研项目（`backend/tests/test_research_project.py`）65 项后端测试（新增核心模块行覆盖率 98%）及 15 项前端测试，并升级了基于开阔近白 + 钴蓝 SaaS 设计系统的工作台界面与交互体验（本地自托管 `Host Grotesk` / `Instrument Sans` 字体、实时检索、一步新建直达填写、拖拽上传与微动效）。
+> 软件著作权、科研项目、竞赛获奖与学术交流已接入原有校园风格工作台，支持申报、审核、归档及成长画像。
 
 数据库模型改变后，应编写和评审迁移，再执行：
 

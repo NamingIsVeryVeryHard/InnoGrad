@@ -49,6 +49,13 @@ AttachmentRole = Literal[
     "code_artifact",
     "prototype_doc",
     "project_proof",
+    "award_certificate",
+    "publicity_proof",
+    "team_role_proof",
+    "attendance_proof",
+    "presentation_proof",
+    "poster_proof",
+    "practice_task_proof",
     "other_proof",
 ]
 
@@ -80,13 +87,33 @@ RESEARCH_PROJECT_ATTACHMENT_ROLE_LABELS: dict[str, str] = {
     "other_proof": "其他证明材料",
 }
 
+COMPETITION_ATTACHMENT_ROLE_LABELS = {
+    "award_certificate": "获奖证书",
+    "publicity_proof": "公示页面或获奖名单证明",
+    "team_role_proof": "团队成员与本人角色证明",
+    "other_proof": "其他证明材料",
+}
+
+EXCHANGE_ATTACHMENT_ROLE_LABELS = {
+    "attendance_proof": "参会证明 / 邀请函",
+    "presentation_proof": "作报告证明 / 议程 / PPT",
+    "poster_proof": "海报展示证明 / 海报原件",
+    "practice_task_proof": "实践任务证明 / 结项或考核材料",
+    "other_proof": "其他证明材料",
+}
+
+
 ATTACHMENT_ROLE_LABELS: dict[str, str] = {
     **PAPER_ATTACHMENT_ROLE_LABELS,
     **SOFTWARE_COPYRIGHT_ATTACHMENT_ROLE_LABELS,
     **RESEARCH_PROJECT_ATTACHMENT_ROLE_LABELS,
+    **COMPETITION_ATTACHMENT_ROLE_LABELS,
+    **EXCHANGE_ATTACHMENT_ROLE_LABELS,
 }
 
 _KIND_ROLE_MAP: dict[str, dict[str, str]] = {
+    "competition": COMPETITION_ATTACHMENT_ROLE_LABELS,
+    "exchange": EXCHANGE_ATTACHMENT_ROLE_LABELS,
     "paper": PAPER_ATTACHMENT_ROLE_LABELS,
     "annual": PAPER_ATTACHMENT_ROLE_LABELS,
     "software_copyright": SOFTWARE_COPYRIGHT_ATTACHMENT_ROLE_LABELS,

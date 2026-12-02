@@ -38,6 +38,8 @@ DIMENSIONS = [
 
 
 _ARCHIVE_DIM_FIELDS = {
+    ("training", "competition"): "award_level",
+    ("contribution", "competition"): "my_role",
     ("training", "paper"): "publication_status",
     ("contribution", "paper"): "contribution",
     ("contribution", "software_copyright"): "development_work",
@@ -53,7 +55,20 @@ def _archive_dimension_field(key, source):
         if form.get("plan"):
             return "plan"
         return "summary" if source["kind"] == "annual" else None
-    return _ARCHIVE_DIM_FIELDS.get((key, source["kind"]))
+    kind = source["kind"]
+    if key == "exchange" and kind == "exchange":
+        if form.get("participation_mode") in ("attend", "talk", "poster"):
+            return (
+                "presentation_title"
+                if form.get("presentation_title")
+                else "activity_name"
+            )
+        return None
+    if key == "practice" and kind == "exchange":
+        if form.get("participation_mode") == "practice_task":
+            return "practice_task_description"
+        return None
+    return _ARCHIVE_DIM_FIELDS.get((key, kind))
 
 
 def authorized(session, user, student_id):
@@ -386,6 +401,8 @@ def dashboard_data(session, user, student_id, period=None):
                 "annual": 0,
                 "software_copyright": 0,
                 "research_project": 0,
+                "competition": 0,
+                "exchange": 0,
             },
         )
         bucket[source["kind"]] = bucket.get(source["kind"], 0) + 1
@@ -443,6 +460,8 @@ def dashboard_data(session, user, student_id, period=None):
                 s["kind"] == "software_copyright" for s in sources
             ),
             research_projects=sum(s["kind"] == "research_project" for s in sources),
+            competitions=sum(s["kind"] == "competition" for s in sources),
+            exchanges=sum(s["kind"] == "exchange" for s in sources),
             pending=sum(s.status == "pending_review" for s in visible_subs),
             returned=sum(s.status == "returned" for s in visible_subs),
             tasks=len(assignments),

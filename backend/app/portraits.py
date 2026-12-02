@@ -43,6 +43,29 @@ FIELDS = {
         "completion_date",
         "linked_artifacts",
     ),
+    "competition": (
+        "competition_name",
+        "organizer",
+        "award_level",
+        "award_date",
+        "team_members",
+        "team_size",
+        "my_role",
+        "proof_mode",
+        "publicity_url",
+        "description",
+    ),
+    "exchange": (
+        "activity_name",
+        "activity_date",
+        "end_date",
+        "participation_mode",
+        "location_or_organizer",
+        "presentation_title",
+        "practice_task_description",
+        "participation_summary",
+        "reference_url",
+    ),
 }
 
 
@@ -229,6 +252,10 @@ def register(app, db, authenticated):
                     "research_project_records": sum(
                         r["kind"] == "research_project" for r in records
                     ),
+                    "competition_records": sum(
+                        r["kind"] == "competition" for r in records
+                    ),
+                    "exchange_records": sum(r["kind"] == "exchange" for r in records),
                 },
                 "ability_assessment": "待评价",
                 "inferences": [],

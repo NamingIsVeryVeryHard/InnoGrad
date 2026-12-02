@@ -10,27 +10,9 @@ import {
   KIND_SHORT_TITLES,
   REGISTRATION_STATUS_LABELS,
   STUDENT_ROLE_LABELS,
-  achievementPrimaryText,
-  achievementStatusSummary,
-  achievementTitle,
   fileRoleLabelsForKind,
   safeHttpUrl,
 } from "./achievements-labels.js";
-import {
-  QUICK_PERIODS,
-  achievementRowMeta,
-  bindArtifactRowEvents,
-  bindCharCounters,
-  bindFormShortcutsAndDirty,
-  bindHolderPreview,
-  bindQuickPeriods,
-  bindRoleDetailToggle,
-  bindUploadDropzone,
-  defaultFileRoleForSubmission,
-  holdersToText,
-  parseCopyrightHolders,
-  syncResearchProjectFileOptions,
-} from "./achievements-enhance.js";
 
 export {
   ALL_FILE_ROLE_LABELS,
@@ -39,21 +21,61 @@ export {
   KIND_SHORT_TITLES,
   REGISTRATION_STATUS_LABELS,
   STUDENT_ROLE_LABELS,
-  achievementPrimaryText,
-  achievementRowMeta,
-  achievementStatusSummary,
-  achievementTitle,
-  bindFormShortcutsAndDirty,
-  bindUploadDropzone,
-  defaultFileRoleForSubmission,
   fileRoleLabelsForKind,
-  parseCopyrightHolders,
   safeHttpUrl,
-  syncResearchProjectFileOptions,
 };
 
-const ARTIFACT_EMPTY_HTML =
-  '<div class="artifact-empty">未添加关联材料（实验报告、数据集、代码或原型均为选填）</div>';
+export function achievementTitle(kind, form) {
+  if (kind === "software_copyright") {
+    return form.software_name || form.title || "未命名软件著作权";
+  }
+  if (kind === "research_project") {
+    return form.project_name || form.title || "未命名科研项目";
+  }
+  if (kind === "competition")
+    return form.competition_name || form.title || "未命名竞赛";
+  if (kind === "exchange")
+    return form.activity_name || form.title || "未命名学术交流";
+  if (kind === "annual") return form.title || "年度培养报告";
+  return form.title || "未命名论文";
+}
+
+export function achievementPrimaryText(kind, form) {
+  if (kind === "software_copyright") return form.development_work || "";
+  if (kind === "research_project") return form.stage_deliverables || "";
+  if (kind === "paper") return form.contribution || "";
+  return form.summary || "";
+}
+
+export function achievementStatusSummary(kind, form, taskPeriod = "") {
+  if (kind === "software_copyright") {
+    const status =
+      REGISTRATION_STATUS_LABELS[form.registration_status] || "未登记";
+    return form.registration_status === "registered" && form.registration_number
+      ? `${status} · ${form.registration_number}`
+      : status;
+  }
+  if (kind === "research_project") {
+    const roleLabel =
+      STUDENT_ROLE_LABELS[form.student_role] || form.student_role || "—";
+    return form.completion_date
+      ? `${roleLabel} · ${form.completion_date}`
+      : roleLabel;
+  }
+  if (kind === "paper") {
+    return (
+      { submitted: "已投稿", accepted: "已录用", published: "已发表" }[
+        form.publication_status || "submitted"
+      ] || "已投稿"
+    );
+  }
+  return taskPeriod || "—";
+}
+
+function holdersToText(holders) {
+  if (Array.isArray(holders)) return holders.join("\n");
+  return String(holders || "");
+}
 
 function buildOptions(entries, selected) {
   return entries
@@ -64,43 +86,24 @@ function buildOptions(entries, selected) {
     .join("");
 }
 
-function labelTag(text, required = false, rightHtml = "") {
-  const mark = required
-    ? '<span class="req-mark" aria-hidden="true">*</span>'
-    : '<span class="opt-text">选填</span>';
-  return `<span class="label-row"><span>${text}</span>${mark}${rightHtml}</span>`;
-}
-
-function sectionHead(title, rightHtml = "") {
-  return `<div class="ach-section-head"><span class="ach-section-title">${title}</span>${rightHtml}</div>`;
-}
-
-function quickPeriodRow() {
-  return `<div class="quick-chips">${QUICK_PERIODS.map((p) => `<button type="button" class="quick-chip" data-quick-period="${p}">${p}</button>`).join("")}</div>`;
-}
-
 export function renderSoftwareCopyrightFields(form, esc) {
   const status = form.registration_status || "unregistered";
   const isRegistered = status === "registered";
   const hiddenStyle = isRegistered ? "" : ' style="display:none"';
-  const noteStyle = isRegistered ? ' style="display:none"' : "";
   const reqAttr = isRegistered ? "required" : "disabled";
   return [
-    sectionHead("基础信息"),
-    `<label class="full">${labelTag("软件全称", true)}<input name="software_name" value="${esc(form.software_name || form.title || "")}" required maxlength="200" placeholder="请输入软件全称"></label>`,
-    `<label>${labelTag("版本号", true)}<input name="version" value="${esc(form.version || "")}" required maxlength="50" placeholder="如 V1.0"></label>`,
-    `<label>${labelTag("登记状态", true)}<select name="registration_status" id="sw-reg-status" required>${buildOptions(Object.entries(REGISTRATION_STATUS_LABELS), status)}</select></label>`,
-    `<label class="full">${labelTag("著作权人", true)}<textarea name="copyright_holders" required rows="3" placeholder="华东师范大学&#10;张三">${esc(holdersToText(form.copyright_holders))}</textarea><span class="field-hint">每行或以逗号、顿号分隔一名，自动去重</span><div class="holder-chips" id="sw-holders-preview"></div></label>`,
-    sectionHead("登记信息"),
-    `<div class="ach-reg-note" id="sw-reg-note"${noteStyle}>未登记或申请中无需填写登记号与日期，获证后可通过「更新成果进展」补录。</div>`,
-    `<div class="ach-reg-panel" id="sw-reg-panel"${hiddenStyle}><div class="form-grid"><label class="sw-reg-only"${hiddenStyle}>${labelTag("登记号", true)}<input name="registration_number" value="${esc(form.registration_number || "")}" ${reqAttr} maxlength="64" placeholder="如 2026SR1234567"></label><label class="sw-reg-only"${hiddenStyle}>${labelTag("登记日期", true)}<input name="registration_date" type="date" value="${esc(form.registration_date || "")}" ${reqAttr}></label></div></div>`,
-    sectionHead("开发贡献"),
-    `<label class="full">${labelTag("所属学年 / 周期", false)}<input name="period" value="${esc(form.period || "")}" maxlength="40" placeholder="2025—2026学年">${quickPeriodRow()}</label>`,
-    `<label class="full">${labelTag("学生承担的开发工作", true, '<span class="char-counter" data-counter-for="development_work">0 / 4000</span>')}<textarea name="development_work" data-counter required rows="4" maxlength="4000" placeholder="说明本人承担的架构设计、核心编码与测试工作">${esc(form.development_work || "")}</textarea></label>`,
+    `<label class="full">软件全称<input name="software_name" value="${esc(form.software_name || form.title || "")}" required maxlength="200" placeholder="请输入软件全称"></label>`,
+    `<label>版本号<input name="version" value="${esc(form.version || "")}" required maxlength="50" placeholder="如 V1.0"></label>`,
+    `<label>登记状态<select name="registration_status" id="sw-reg-status" required>${buildOptions(Object.entries(REGISTRATION_STATUS_LABELS), status)}</select></label>`,
+    `<label class="full">著作权人（每行或以逗号、顿号分隔一名）<textarea name="copyright_holders" required rows="3" placeholder="华东师范大学\n张三">${esc(holdersToText(form.copyright_holders))}</textarea></label>`,
+    `<label class="sw-reg-only"${hiddenStyle}>登记号（已登记必填）<input name="registration_number" value="${esc(form.registration_number || "")}" ${reqAttr} maxlength="64" placeholder="如 2026SR1234567"></label>`,
+    `<label class="sw-reg-only"${hiddenStyle}>登记日期（已登记必填）<input name="registration_date" type="date" value="${esc(form.registration_date || "")}" ${reqAttr}></label>`,
+    `<label class="full">所属学年 / 周期（选填）<input name="period" value="${esc(form.period || "")}" maxlength="40" placeholder="如 2025—2026学年"></label>`,
+    `<label class="full">学生承担的开发工作<textarea name="development_work" required rows="4" maxlength="4000" placeholder="请具体说明本人承担的架构设计、核心模块编码、测试验证等工作">${esc(form.development_work || "")}</textarea></label>`,
   ].join("");
 }
 
-function renderArtifactRow(item, files, esc, entering = false) {
+function renderArtifactRow(item, files, esc) {
   const selectedType = item.artifact_type || "experiment_report";
   const fileOptions = [
     `<option value="">不关联已上传附件</option>`,
@@ -109,8 +112,7 @@ function renderArtifactRow(item, files, esc, entering = false) {
         `<option value="${esc(f.id)}" ${item.file_id === f.id ? "selected" : ""}>${esc(f.name)}</option>`,
     ),
   ].join("");
-  const animCls = entering ? " is-entering" : "";
-  return `<div class="artifact-row${animCls}"><div class="artifact-row-head"><span class="artifact-row-title">${ARTIFACT_TYPE_LABELS[selectedType] || "关联材料"}</span><button type="button" class="linkbtn danger-link" data-remove-artifact>移除</button></div><div class="form-grid"><label>${labelTag("类别", true)}<select data-art="artifact_type">${buildOptions(Object.entries(ARTIFACT_TYPE_LABELS), selectedType)}</select></label><label>${labelTag("名称", true)}<input data-art="name" value="${esc(item.name || "")}" maxlength="200" required placeholder="消融实验报告 v1"></label><label>${labelTag("访问链接", false)}<input data-art="url" type="url" value="${esc(item.url || "")}" maxlength="2000" placeholder="https://..."></label><label>${labelTag("关联附件", false)}<select data-art="file_id">${fileOptions}</select></label><label class="full">${labelTag("说明", false)}<input data-art="description" value="${esc(item.description || "")}" maxlength="500" placeholder="补充说明版本或用途"></label></div></div>`;
+  return `<div class="evidence artifact-row" style="margin-top:10px;padding:12px"><div class="form-grid"><label>材料类别<select data-art="artifact_type">${buildOptions(Object.entries(ARTIFACT_TYPE_LABELS), selectedType)}</select></label><label>材料名称<input data-art="name" value="${esc(item.name || "")}" maxlength="200" required placeholder="如 消融实验报告 v1"></label><label class="full">访问链接（选填，仅支持 http/https）<input data-art="url" type="url" value="${esc(item.url || "")}" maxlength="2000" placeholder="https://..."></label><label class="full">关联本次上传附件（选填）<select data-art="file_id">${fileOptions}</select></label><label class="full">简要说明（选填）<input data-art="description" value="${esc(item.description || "")}" maxlength="500" placeholder="补充说明版本、范围或使用方式"></label></div><button type="button" class="linkbtn" data-remove-artifact style="margin-top:8px">移除此关联材料</button></div>`;
 }
 
 export function renderResearchProjectFields(form, files, esc) {
@@ -119,51 +121,22 @@ export function renderResearchProjectFields(form, files, esc) {
     ? form.linked_artifacts
     : [];
   const roleDetailReq = roleVal === "other" ? "required" : "";
-  const artifactBody = artifacts.length
-    ? artifacts.map((item) => renderArtifactRow(item, files, esc)).join("")
-    : ARTIFACT_EMPTY_HTML;
-  const quickAddBtns = Object.entries(ARTIFACT_TYPE_LABELS)
-    .map(
-      ([key, label]) =>
-        `<button type="button" class="quick-chip" data-add-artifact="${key}">+ ${label}</button>`,
-    )
-    .join("");
   return [
-    sectionHead("项目信息"),
-    `<label class="full">${labelTag("项目或课题名称", true)}<input name="project_name" value="${esc(form.project_name || form.title || "")}" required maxlength="200" placeholder="请输入项目或课题全称"></label>`,
-    `<label>${labelTag("学生本人角色", true)}<select name="student_role" id="rp-student-role" required>${buildOptions(Object.entries(STUDENT_ROLE_LABELS), roleVal)}</select></label>`,
-    `<label>${labelTag("完成时间", true)}<input name="completion_date" type="date" value="${esc(form.completion_date || "")}" required></label>`,
-    `<label class="full" id="rp-role-detail-wrap">${labelTag("角色补充说明（选“其他”时必填）", roleVal === "other")}<input name="role_description" id="rp-role-detail" value="${esc(form.role_description || "")}" ${roleDetailReq} maxlength="100" placeholder="如 数据管线负责人、前端开发"></label>`,
-    `<label class="full">${labelTag("所属学年 / 周期", false)}<input name="period" value="${esc(form.period || "")}" maxlength="40" placeholder="2025—2026学年">${quickPeriodRow()}</label>`,
-    sectionHead("阶段事项"),
-    `<label class="full">${labelTag("本阶段完成的具体事项", true, '<span class="char-counter" data-counter-for="stage_deliverables">0 / 4000</span>')}<textarea name="stage_deliverables" data-counter required rows="4" maxlength="4000" placeholder="说明本阶段完成的研究任务、实验结果或交付物">${esc(form.stage_deliverables || "")}</textarea></label>`,
-    sectionHead(
-      `按需关联材料（选填）<span class="pm-sheet-meta" id="rp-artifact-count" style="margin-left:8px">${artifacts.length} / 20</span>`,
-      `<button type="button" class="btn pbtn" id="add-artifact-btn">添加材料</button>`,
-    ),
-    `<div class="full quick-chips">${quickAddBtns}</div>`,
-    `<div class="full" id="artifact-list">${artifactBody}</div>`,
+    `<label class="full">项目或课题名称<input name="project_name" value="${esc(form.project_name || form.title || "")}" required maxlength="200" placeholder="请输入项目或课题全称"></label>`,
+    `<label>学生本人角色<select name="student_role" id="rp-student-role" required>${buildOptions(Object.entries(STUDENT_ROLE_LABELS), roleVal)}</select></label>`,
+    `<label>完成时间<input name="completion_date" type="date" value="${esc(form.completion_date || "")}" required></label>`,
+    `<label class="full">角色补充说明（选“其他”时必填）<input name="role_description" id="rp-role-detail" value="${esc(form.role_description || "")}" ${roleDetailReq} maxlength="100" placeholder="如 数据管线负责人、前端交互开发"></label>`,
+    `<label class="full">所属学年 / 周期（选填）<input name="period" value="${esc(form.period || "")}" maxlength="40" placeholder="如 2025—2026学年"></label>`,
+    `<label class="full">本阶段完成的具体事项<textarea name="stage_deliverables" required rows="4" maxlength="4000" placeholder="请具体说明本阶段完成的研究任务、实验结果或系统交付">${esc(form.stage_deliverables || "")}</textarea></label>`,
+    `<div class="full"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>按需关联材料（实验报告、数据集、代码或原型，选填）</span><button type="button" class="btn" id="add-artifact-btn">+ 添加关联材料</button></div><div id="artifact-list">${artifacts.map((item) => renderArtifactRow(item, files, esc)).join("")}</div></div>`,
   ].join("");
 }
 
-export function bindSoftwareCopyrightForm(formEl, esc) {
+export function bindSoftwareCopyrightForm(formEl) {
   const statusEl = formEl.querySelector("#sw-reg-status");
   if (!statusEl) return;
-  const sync = (focusReg = false) => {
+  const sync = () => {
     const registered = statusEl.value === "registered";
-    const panel = formEl.querySelector("#sw-reg-panel");
-    const note = formEl.querySelector("#sw-reg-note");
-    const uploadTitle = formEl.querySelector("#upload-section-title");
-    if (panel) {
-      panel.style.display = registered ? "" : "none";
-      panel.classList.toggle("is-entering", registered);
-    }
-    if (note) note.style.display = registered ? "none" : "";
-    if (uploadTitle) {
-      uploadTitle.textContent = registered
-        ? "证明材料（已登记必传，至少 1 份）"
-        : "证明材料（当前状态选填）";
-    }
     formEl.querySelectorAll(".sw-reg-only").forEach((wrap) => {
       wrap.style.display = registered ? "" : "none";
       const input = wrap.querySelector("input");
@@ -172,53 +145,65 @@ export function bindSoftwareCopyrightForm(formEl, esc) {
       input.required = registered;
       if (!registered) input.value = "";
     });
-    if (focusReg && registered) {
-      formEl.querySelector('input[name="registration_number"]')?.focus();
-    }
   };
-  statusEl.onchange = () => sync(true);
-  sync(false);
-  bindQuickPeriods(formEl);
-  bindCharCounters(formEl);
-  if (esc) bindHolderPreview(formEl, esc);
+  statusEl.onchange = sync;
+  sync();
 }
 
 export function bindResearchProjectForm(formEl, getFiles, esc) {
-  bindRoleDetailToggle(formEl);
+  const roleEl = formEl.querySelector("#rp-student-role");
+  const detailEl = formEl.querySelector("#rp-role-detail");
+  if (roleEl && detailEl) {
+    const syncRole = () => {
+      detailEl.required = roleEl.value === "other";
+    };
+    roleEl.onchange = syncRole;
+    syncRole();
+  }
   const listEl = formEl.querySelector("#artifact-list");
-  const countEl = formEl.querySelector("#rp-artifact-count");
-  if (!listEl) return;
-  const refreshRows = () =>
-    bindArtifactRowEvents(listEl, countEl, ARTIFACT_EMPTY_HTML);
-  const appendArtifact = (presetType = "experiment_report") => {
+  const addBtn = formEl.querySelector("#add-artifact-btn");
+  if (!listEl || !addBtn) return;
+  const bindRowRemovers = () => {
+    listEl.querySelectorAll("[data-remove-artifact]").forEach((btn) => {
+      btn.onclick = () => btn.closest(".artifact-row")?.remove();
+    });
+  };
+  addBtn.onclick = () => {
     if (listEl.querySelectorAll(".artifact-row").length >= 20) return;
-    listEl.querySelector(".artifact-empty")?.remove();
     listEl.insertAdjacentHTML(
       "beforeend",
-      renderArtifactRow({ artifact_type: presetType }, getFiles(), esc, true),
+      renderArtifactRow({}, getFiles(), esc),
     );
-    refreshRows();
-    const last = listEl.querySelector(".artifact-row:last-child");
-    last?.querySelector('[data-art="name"]')?.focus();
-    last?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    bindRowRemovers();
   };
-  const addBtn = formEl.querySelector("#add-artifact-btn");
-  if (addBtn) addBtn.onclick = () => appendArtifact("experiment_report");
-  formEl.querySelectorAll("[data-add-artifact]").forEach((btn) => {
-    btn.onclick = () => appendArtifact(btn.dataset.addArtifact);
+  bindRowRemovers();
+}
+
+export function syncResearchProjectFileOptions(formEl, files, esc) {
+  const selects = formEl.querySelectorAll('.artifact-row [data-art="file_id"]');
+  selects.forEach((select) => {
+    const prev = select.value;
+    select.innerHTML = [
+      `<option value="">不关联已上传附件</option>`,
+      ...files.map(
+        (f) =>
+          `<option value="${esc(f.id)}" ${prev === f.id ? "selected" : ""}>${esc(f.name)}</option>`,
+      ),
+    ].join("");
   });
-  refreshRows();
-  bindQuickPeriods(formEl);
-  bindCharCounters(formEl);
 }
 
 export function extractSoftwareCopyrightForm(formData) {
   const status = String(formData.get("registration_status") || "unregistered");
+  const holders = String(formData.get("copyright_holders") || "")
+    .split(/[\r\n,，、;；]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
   const payload = {
     metadata_version: 1,
     software_name: String(formData.get("software_name") || "").trim(),
     version: String(formData.get("version") || "").trim(),
-    copyright_holders: parseCopyrightHolders(formData.get("copyright_holders")),
+    copyright_holders: holders,
     development_work: String(formData.get("development_work") || "").trim(),
     registration_status: status,
     registration_number:
@@ -267,12 +252,12 @@ export function extractResearchProjectForm(formEl, formData) {
 
 function renderArtifactDetailList(artifacts, files, esc) {
   if (!Array.isArray(artifacts) || !artifacts.length) {
-    return '<div class="artifact-empty">未关联可选材料（实验报告、数据集、代码或原型不作为必填项）。</div>';
+    return '<p class="muted">未关联可选材料（实验报告、数据集、代码或原型不作为必填项）。</p>';
   }
   return artifacts
     .map((item) => {
-      const typeKey = item.artifact_type || "experiment_report";
-      const typeLabel = ARTIFACT_TYPE_LABELS[typeKey] || typeKey;
+      const typeLabel =
+        ARTIFACT_TYPE_LABELS[item.artifact_type] || item.artifact_type;
       const safeLink = safeHttpUrl(item.url);
       const linkedFile = item.file_id
         ? files.find((f) => f.id === item.file_id)
@@ -283,11 +268,7 @@ function renderArtifactDetailList(artifacts, files, esc) {
       const fileHtml = linkedFile
         ? `<button class="linkbtn" data-action="file:${esc(linkedFile.id)}">下载关联附件 · ${esc(linkedFile.name)}</button>`
         : "";
-      const actionsHtml =
-        linkHtml || fileHtml
-          ? `<div class="actions" style="margin-top:10px">${linkHtml}${fileHtml}</div>`
-          : "";
-      return `<div class="ach-artifact-card"><div class="ach-artifact-head"><span class="pm-field">${esc(typeLabel)}</span><strong>${esc(item.name)}</strong></div>${item.description ? `<p>${esc(item.description)}</p>` : ""}${actionsHtml}</div>`;
+      return `<div class="evidence"><strong>${esc(typeLabel)} · ${esc(item.name)}</strong>${item.description ? `<p>${esc(item.description)}</p>` : ""}<div class="actions" style="margin-top:6px">${linkHtml}${fileHtml}</div></div>`;
     })
     .join("");
 }
@@ -319,10 +300,6 @@ function softwareFactPairs(form, fallback = "") {
       ["登记日期", form.registration_date || fallback],
     );
   }
-  if (form.period) pairs.push(["所属学年 / 周期", form.period]);
-  if (form.software_copyright_key) {
-    pairs.push(["核验指纹", String(form.software_copyright_key).slice(0, 12)]);
-  }
   return pairs;
 }
 
@@ -331,28 +308,19 @@ function projectFactPairs(form, fallback = "") {
     STUDENT_ROLE_LABELS[form.student_role] || form.student_role || fallback;
   const roleText =
     roleLabel + (form.role_description ? `（${form.role_description}）` : "");
-  const count = Array.isArray(form.linked_artifacts)
-    ? form.linked_artifacts.length
-    : 0;
-  const pairs = [
+  return [
     ["项目或课题名称", form.project_name || fallback],
     ["学生本人角色", roleText],
     ["完成时间", form.completion_date || fallback],
-    ["可选关联材料", count ? `已关联 ${count} 项` : "未关联（选填）"],
   ];
-  if (form.period) pairs.push(["所属学年 / 周期", form.period]);
-  if (form.research_project_key) {
-    pairs.push(["核验指纹", String(form.research_project_key).slice(0, 12)]);
-  }
-  return pairs;
 }
 
 export function renderAchievementDetail(kind, form, files, esc) {
   if (kind === "software_copyright") {
-    return `${renderFactList(softwareFactPairs(form, "—"), esc)}<h3>学生承担的开发工作</h3><div class="ach-prose-card">${esc(form.development_work || "暂无填写")}</div>`;
+    return `${renderFactList(softwareFactPairs(form, "—"), esc)}<h3>学生承担的开发工作</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(form.development_work || "")}</p>`;
   }
   if (kind === "research_project") {
-    return `${renderFactList(projectFactPairs(form, "—"), esc)}<h3>本阶段完成的具体事项</h3><div class="ach-prose-card">${esc(form.stage_deliverables || "暂无填写")}</div><h3>关联材料（选填）</h3>${renderArtifactDetailList(form.linked_artifacts, files, esc)}`;
+    return `${renderFactList(projectFactPairs(form, "—"), esc)}<h3>本阶段完成的具体事项</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(form.stage_deliverables || "")}</p><h3>关联材料（选填）</h3>${renderArtifactDetailList(form.linked_artifacts, files, esc)}`;
   }
   return "";
 }
@@ -385,7 +353,7 @@ export function renderVersionStructuredFields(kind, form, esc, paperFormat) {
       esc,
     );
   }
-  if (kind !== "paper") {
+  if (!["paper", "competition", "exchange"].includes(kind)) {
     return `<pre>${esc(JSON.stringify(form, null, 2))}</pre>`;
   }
   const { fieldLabels, formatValue } = paperFormat;

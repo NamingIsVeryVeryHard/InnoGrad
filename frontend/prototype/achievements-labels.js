@@ -3,6 +3,8 @@
  */
 
 export const KIND_LABELS = {
+  competition: "竞赛与获奖",
+  exchange: "学术交流",
   paper: "论文成果",
   annual: "年度报告",
   software_copyright: "软件著作权",
@@ -10,6 +12,8 @@ export const KIND_LABELS = {
 };
 
 export const KIND_SHORT_TITLES = {
+  competition: "竞赛与获奖申报",
+  exchange: "学术交流申报",
   paper: "论文成果申报",
   annual: "年度考核报告",
   software_copyright: "软件著作权申报",
@@ -87,47 +91,4 @@ export function safeHttpUrl(raw) {
   } catch {
     return "";
   }
-}
-
-export function achievementTitle(kind, form) {
-  if (kind === "software_copyright") {
-    return form.software_name || form.title || "未命名软件著作权";
-  }
-  if (kind === "research_project") {
-    return form.project_name || form.title || "未命名科研项目";
-  }
-  if (kind === "annual") return form.title || "年度培养报告";
-  return form.title || "未命名论文";
-}
-
-export function achievementPrimaryText(kind, form) {
-  if (kind === "software_copyright") return form.development_work || "";
-  if (kind === "research_project") return form.stage_deliverables || "";
-  if (kind === "paper") return form.contribution || "";
-  return form.summary || "";
-}
-
-export function achievementStatusSummary(kind, form, taskPeriod = "") {
-  if (kind === "software_copyright") {
-    const status =
-      REGISTRATION_STATUS_LABELS[form.registration_status] || "未登记";
-    return form.registration_status === "registered" && form.registration_number
-      ? `${status} · ${form.registration_number}`
-      : status;
-  }
-  if (kind === "research_project") {
-    const roleLabel =
-      STUDENT_ROLE_LABELS[form.student_role] || form.student_role || "—";
-    return form.completion_date
-      ? `${roleLabel} · ${form.completion_date}`
-      : roleLabel;
-  }
-  if (kind === "paper") {
-    return (
-      { submitted: "已投稿", accepted: "已录用", published: "已发表" }[
-        form.publication_status || "submitted"
-      ] || "已投稿"
-    );
-  }
-  return taskPeriod || "—";
 }

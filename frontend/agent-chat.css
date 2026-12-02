@@ -34,23 +34,18 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 46px;
-  height: 46px;
+  width: 58px;
+  height: 58px;
   margin-left: auto;
-  background: linear-gradient(140deg, #2866f7, #0747ce);
-  color: #ffffff;
+  background: #a51f35;
+  color: white;
   border: 0;
-  border-radius: 12px;
-  box-shadow:
-    0 14px 22px -12px #074ce085,
-    inset 0 1px 1px #ffffff60;
-  transition:
-    transform 0.16s ease-out,
-    filter 0.16s ease-out;
+  border-radius: 50%;
+  box-shadow: 0 6px 24px #64142740;
+  transition: transform 0.2s;
 }
 .launcher:hover {
-  filter: brightness(0.94);
-  transform: translateY(-2px);
+  transform: translateY(-3px);
 }
 svg {
   width: 25px;
