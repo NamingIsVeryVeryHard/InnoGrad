@@ -9,3 +9,8 @@
 
 frontend/node_modules/
 frontend/dist/
+.agents/
+.audit/
+.tmp/
+fixtures/material-review/
+
