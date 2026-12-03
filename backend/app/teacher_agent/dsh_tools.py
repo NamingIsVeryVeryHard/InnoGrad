@@ -1,10 +1,11 @@
-"""Flat, independently callable paper queries for the teacher MCP endpoint."""
+"""Flat, independently callable queries for the teacher MCP endpoint."""
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.orm import Session
 
 from ..db import Audit, User, uid
+from .achievements import ACHIEVEMENT_TOOLS, list_achievements
 from .contract import (
     ISO_DATE_PATTERN, PaperQuerySpec, PaperTimeRange, PublicationStatus, StudentDegree,
     VisibleReviewStatus,
@@ -103,8 +104,12 @@ _DEFINITIONS = {
     "get_student_portrait": (_PortraitInput, "用学生 ID、姓名或学号中的一项查询学生画像及已归档论文原件。"
                              "如匹配多人，展示 candidates 中的学号供教师区分，再用选中的 student_id 查询。"),
 }
-TOOLS = [{"name": name, "description": description, "inputSchema": model.model_json_schema()}
-         for name, (model, description) in _DEFINITIONS.items()]
+TOOLS = [
+    {"name": name, "description": description, "inputSchema": model.model_json_schema()}
+    for name, (model, description) in (
+        _DEFINITIONS | {name: (category.model, category.description) for name, category in ACHIEVEMENT_TOOLS.items()}
+    ).items()
+]
 
 
 def _summary_row(row, filters):
@@ -161,6 +166,11 @@ def call_tool(session: Session, user: User, name: str, arguments: dict, base_url
     """The caller owns the transaction and catches input/domain errors inside it."""
     request_id = uid()
     try:
+        if category := ACHIEVEMENT_TOOLS.get(name):
+            params = category.model.model_validate(arguments)
+            payload = list_achievements(session, user, category, params, base_url)
+            session.add(Audit(actor_id=user.id, action=f"teacher_agent.{name}", object_id=request_id))
+            return payload
         model, _ = _DEFINITIONS[name]
         params = model.model_validate(arguments)
         result = _record_run(session, user, params.spec(), _scope(session, user), run_id=request_id)

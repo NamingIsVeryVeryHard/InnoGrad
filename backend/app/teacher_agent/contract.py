@@ -207,12 +207,12 @@ def _check_op_shape(operator: str, value: Any) -> None:
         raise ValueError(f"operator '{operator}' requires a scalar value")
 
 
-def _normalize_year(raw: str) -> str:
-    """Normalize '2023' -> '2023级' to match StudentProfile.year in seed_scenarios.py."""
-    cleaned = raw.strip()
-    if len(cleaned) == 4 and cleaned.isdigit():
-        return f"{cleaned}级"
-    return cleaned
+def _year_aliases(value: str) -> tuple[str, ...]:
+    """Return the canonical grade label first, followed by its stored alias if any."""
+    year = value.removesuffix("级")
+    if len(year) == 4 and year.isdigit():
+        return (f"{year}级", year)
+    return (value,)
 
 
 # --- Discriminated Typed Filters (Zero Hand-Synced Allowlists) ---
@@ -275,7 +275,7 @@ class YearFilter(_StrictModel):
     @field_validator("value", mode="after")
     @classmethod
     def _norm(cls, v: str | list[str]) -> str | list[str]:
-        return [_normalize_year(x) for x in v] if isinstance(v, list) else _normalize_year(v)
+        return [_year_aliases(x)[0] for x in v] if isinstance(v, list) else _year_aliases(v)[0]
 
     @model_validator(mode="after")
     def _shape(self) -> YearFilter:

@@ -20,7 +20,7 @@ from .contract import (
     DisambiguationCandidate, EvidenceFile, EvidenceLinks, EvidenceSource, FieldPointer,
     MetricCard, Pagination, PaperQuerySpec, PaperRecordItem, PortraitCounts,
     PortraitPaperRecord, QueryPatch, ResultEnvelope, ResultSummary, StudentPortraitPanel,
-    StudentSummaryItem, TeacherRef, VisibleReviewStatus,
+    StudentSummaryItem, TeacherRef, VisibleReviewStatus, _year_aliases,
 )
 from .errors import ForbiddenRoleError, ResourceNotFoundError
 
@@ -53,7 +53,11 @@ def _roster(session, ids, filters):
              .where(User.role == "student", User.id.in_(ids))
              .order_by(User.name, User.id))
     for predicate in filters:
-        if predicate.field in _STUDENT_COLUMNS:
+        if predicate.field == "year":
+            values = predicate.value if predicate.operator == "in" else [predicate.value]
+            aliases = {alias for value in values for alias in _year_aliases(value)}
+            query = query.where(_STUDENT_COLUMNS["year"].in_(sorted(aliases)))
+        elif predicate.field in _STUDENT_COLUMNS:
             query = query.where(_sql_filter(_STUDENT_COLUMNS[predicate.field], predicate))
     return {row["student_id"]: row for row in session.execute(query).mappings()}
 
@@ -215,7 +219,9 @@ def _metrics(papers):
 def _breakdown(papers, spec):
     groups = defaultdict(list)
     for paper in papers:
-        groups[tuple(getattr(paper.item, field) for field in spec.group_by)].append(paper)
+        values = tuple(_year_aliases(paper.item.year)[0] if field == "year" else getattr(paper.item, field)
+                       for field in spec.group_by)
+        groups[values].append(paper)
     breakdown = []
     for values, records in sorted(groups.items()):
         key = dict(zip(spec.group_by, values))
@@ -287,14 +293,18 @@ def _page(papers, spec, roster):
                                          total=len(groups), has_more=end < len(groups))
 
 
-def _evidence_files(session, papers):
+def _evidence_files(session, submission_files):
     files_by_submission = {}
-    file_ids = {fid for paper in papers for fid in paper.file_ids}
+    submission_ids, file_ids = set(), set()
+    for submission_id, ids in submission_files:
+        if ids:
+            submission_ids.add(submission_id)
+            file_ids.update(ids)
     if file_ids:
         query = (select(File.id, File.submission_id, File.name, File.media_type, File.size, File.sha256)
                  .join(Submission, Submission.id == File.submission_id)
                  .where(File.id.in_(file_ids), File.owner_id == Submission.student_id, File.status == "ready",
-                        File.submission_id.in_({paper.item.submission_id for paper in papers})))
+                        File.submission_id.in_(submission_ids)))
         for row in session.execute(query):
             files_by_submission[row.submission_id, row.id] = EvidenceFile(
                 file_id=row.id, name=row.name, media_type=row.media_type, size=row.size, sha256=row.sha256,
@@ -314,7 +324,7 @@ def _verification(item):
 
 
 def _sources(session, papers):
-    files_by_submission = _evidence_files(session, papers)
+    files_by_submission = _evidence_files(session, ((paper.item.submission_id, paper.file_ids) for paper in papers))
     sources = {}
     for paper in papers:
         item = paper.item

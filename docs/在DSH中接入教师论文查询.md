@@ -1,10 +1,10 @@
-# 将 InnoGrad 教师论文查询接入 DSH
+# 将 InnoGrad 教师成果查询接入 DSH
 
-本文用于把 InnoGrad 的教师论文查询接入 DeepSeek Harness（DSH）。完成配置后，DSH 可以调用 InnoGrad MCP 查询论文、筛选学生、列出论文和查看学生画像。
+配置 DeepSeek Harness（DSH）后，教师可以查询指导学生的论文、软件著作权、科研项目、竞赛与获奖和学术交流记录。论文另支持分组统计和查看学生画像。
 
 当前接入使用 MCP Streamable HTTP。DSH 只需要 InnoGrad MCP 地址和当前教师的 Bearer token。对话记录由 DSH 保存，InnoGrad 每次查询都会重新校验登录状态和教师权限。
 
-当前接入提供三个工具。
+论文查询使用以下三个工具。其余四类成果分别使用对应的列表工具。
 
 - `summarize_papers` 用于统计论文记录数、学生数和分组结果。
 - `list_papers` 用于分页列出论文记录或去重学生。
@@ -61,6 +61,10 @@ dsh web --patch ./innograd-mcp.patch.yml
 - `summarize_papers`
 - `list_papers`
 - `get_student_portrait`
+- `list_software_copyrights`
+- `list_research_projects`
+- `list_competitions`
+- `list_academic_exchanges`
 
 如果工具列表中出现的是 `query_papers`，DSH 连接的是 Pi 的旧入口。检查 MCP 地址、patch 文件和 Bearer token。
 
@@ -117,6 +121,25 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 - 第二次回答只统计博士生。
 - 第三次调用仍然包含 `year=2026` 和 `degree=博士`。
 - 列表中的每条论文包含学生信息、审核状态和 `files`。
+
+## 查询软件著作权、科研项目、竞赛与获奖、学术交流
+
+按类别选择工具。四个工具都接受 `keyword`（名称包含的文字）、`degree`、`grade`（入学年级）、`major`、`review_status`、`page` 和 `page_size`。按自然年查时传 `year`。按日期范围查时同时传 `date_from` 和 `date_to`，包含首尾两日。每次调用传入本次查询需要的全部条件。
+
+| 工具 | `year` 和日期范围匹配的字段 | 本类专属筛选条件（精确匹配） |
+| --- | --- | --- |
+| `list_software_copyrights` | 登记日期 `registration_date` | `registration_status`（`unregistered`、`applying`、`registered`）、`registration_number`（登记号） |
+| `list_research_projects` | 阶段完成日期 `completion_date` | `student_role`（`lead`、`core_member`、`participant`、`other`） |
+| `list_competitions` | 获奖日期 `award_date` | `award_level`（表单填写的奖项，如 `国家级一等奖`）、`organizer`（主办方） |
+| `list_academic_exchanges` | 活动开始日期 `activity_date` | `participation_mode`（`attend`、`talk`、`poster`、`practice_task`） |
+
+例如，查 2026 年以核心成员身份完成的项目阶段成果，向 MCP 发送 `tools/call` 并传入以下 `params`。
+
+```json
+{"name": "list_research_projects", "arguments": {"year": 2026, "student_role": "core_member"}}
+```
+
+默认查询当前有效归档。传入 `review_status: "pending_review"` 可以查看待审的最新提交版本。省略日期条件时也会返回符合其他条件的无日期记录，例如正在申请登记的软著。
 
 ## 查询学生画像和原件
 
@@ -186,5 +209,6 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 - `summarize_papers` 返回 `metrics`、`breakdown` 和 `data_as_of`。
 - `list_papers` 返回 `items`、`pagination` 和每条记录的 `files`。
 - `get_student_portrait` 返回 `portrait`，重名时返回 `candidates`。
+- 其余四个列表工具返回 `items` 和 `pagination`。用 `items[].title` 显示成果名称，用 `submission_id` 和 `version_id` 核对申报与版本。业务日期和专属字段也在该条记录中。仅用公示链接作证明的竞赛可读取 `publicity_url`，学术交流的活动链接位于 `reference_url`。
 
 `content[0].text` 是同一份结构化 JSON 的序列化文本，适合只读取文本内容的客户端。DSH 不需要安装 `teacher-query-planner`。该 skill 继续供原 Pi 入口使用。

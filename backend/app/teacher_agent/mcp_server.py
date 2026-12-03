@@ -1,4 +1,4 @@
-"""Stateless Streamable HTTP for the teacher paper query tool."""
+"""Stateless Streamable HTTP for the teacher query tools."""
 
 import json
 

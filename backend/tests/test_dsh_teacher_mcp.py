@@ -45,14 +45,17 @@ def totals(summary):
     return metrics["paper_record_count"], metrics["paper_student_count"]
 
 
-def test_teacher_discovers_three_tools_and_follows_2026_papers_to_original(cohort, env):
+def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env):
     handshake = rpc(cohort, "initialize", params={
         "protocolVersion": "2025-06-18", "clientInfo": {"name": "acceptance", "version": "1"}, "capabilities": {},
     })
     assert handshake.status_code == 200, handshake.text
     cohort.headers["MCP-Protocol-Version"] = handshake.json()["result"]["protocolVersion"]
     discovery = rpc(cohort, "tools/list").json()["result"]["tools"]
-    assert {tool["name"] for tool in discovery} == {"summarize_papers", "list_papers", "get_student_portrait"}
+    assert {tool["name"] for tool in discovery} == {
+        "summarize_papers", "list_papers", "get_student_portrait", "list_software_copyrights",
+        "list_research_projects", "list_competitions", "list_academic_exchanges",
+    }
 
     overview = call(cohort, "summarize_papers", {"year": 2026, "group_by": "publication_status"})
     assert totals(overview) == (18, 12)
@@ -110,6 +113,20 @@ def test_teacher_discovers_three_tools_and_follows_2026_papers_to_original(cohor
         assert download.content == expected_bytes
     with TestClient(env[0]) as anonymous:
         assert anonymous.get(url).status_code == 401
+
+
+def test_grade_drilldown_matches_papers_with_both_profile_spellings(cohort, env):
+    _, clients, _ = env
+    profile = clients["manager"].patch(f"/api/v1/students/{ident('s01')}/profile", json={
+        "year": "2023", "major": "智能教育", "direction": "学习分析", "stage": "毕业研究",
+    })
+    profile.raise_for_status()
+    overview = call(cohort, "summarize_papers", {"year": 2026, "group_by": "grade"})
+    group, = [row for row in overview["breakdown"] if row["group_key"]["grade"] in {"2023", "2023级"}]
+    target = group["drilldown"]
+    listing = call(cohort, target["tool"], target["arguments"])
+    assert listing["pagination"]["total"] == group["record_count"] == 6
+    assert {item["grade"] for item in listing["items"]} == {"2023", "2023级"}
 
 
 def test_name_candidates_and_originals_follow_live_teacher_scope(cohort, env):
