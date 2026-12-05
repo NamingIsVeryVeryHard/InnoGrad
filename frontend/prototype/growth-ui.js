@@ -99,6 +99,8 @@ export function renderGrowth(c) {
     software_copyright: ["shield", "软件著作权"],
     research_project: ["book", "科研项目"],
     annual: ["task", "年度报告"],
+    midterm: ["task", "中期考核"],
+    scholarship: ["trophy", "奖学金申报（非获奖认定）"],
     competition: ["trophy", "竞赛与获奖"],
     exchange: ["globe", "学术交流"],
   };

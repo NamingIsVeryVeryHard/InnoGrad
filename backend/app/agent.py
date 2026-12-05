@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import zipfile
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
@@ -15,7 +16,7 @@ import httpx
 from .achievement_forms import missing_required_fields
 
 PROMPT_VERSION = "review-assistant-2"
-PARSER_VERSION = "native-text-2"
+PARSER_VERSION = "native-text-local-ocr-3"
 
 
 class Evidence(BaseModel):
@@ -74,13 +75,17 @@ def job_config():
         "mode": mode,
         "base_url": base,
         "model": model,
+        "stream": os.getenv("AI_STREAM", "1") == "1",
+        "timeout_seconds": min(240, max(30, int(os.getenv("AI_TIMEOUT_SECONDS", "180")))),
+        "max_tokens": min(16384, max(1024, int(os.getenv("AI_MAX_TOKENS", "8192")))),
+        "assessment_prompt_version": "annual-source-references-1",
         "prompt_version": PROMPT_VERSION,
         "parser_version": PARSER_VERSION,
         "rule_version": "manual-assist-1",
     }
 
 
-def parse_file(meta, root):
+def parse_file(meta, root, ocr_timeout=120, progress=None):
     data = (Path(root) / meta["storage_key"]).read_bytes()
     if hashlib.sha256(data).hexdigest() != meta["sha256"]:
         raise ValueError("附件完整性检查失败")
@@ -91,19 +96,47 @@ def parse_file(meta, root):
         reader = PdfReader(Path(root) / meta["storage_key"])
         if reader.is_encrypted or len(reader.pages) > 200:
             return [], ["PDF 加密或超过 200 页解析上限，需人工核对"]
+        scanned_pages = []
         for number, page in enumerate(reader.pages, 1):
-            text = page.extract_text() or ""
+            try:
+                text = page.extract_text() or ""
+            except Exception:
+                text = ""
+            if len(re.sub(r"\W", "", text)) < 30:
+                scanned_pages.append(number)
             if text.strip():
                 blocks.append(
                     {
                         "file_id": meta["id"],
                         "page_number": number,
                         "paragraph_id": None,
-                        "text": text,
+                        "text": text, "parser": "native",
                     }
                 )
-            else:
-                limitations.append(f"第 {number} 页无可提取文本，需 OCR 或人工核对")
+        if scanned_pages:
+            from .document_ocr import recognize, DocumentTextError, OCR_VERSION
+            try:
+                if progress:
+                    progress("ocr", file_id=meta["id"], pages=len(scanned_pages))
+                results = recognize(Path(root) / meta["storage_key"], scanned_pages, timeout=ocr_timeout)
+                by_page = {r["page_number"]: r for r in results}
+                for number in scanned_pages:
+                    page = by_page.get(number, {})
+                    text = page.get("text", "")
+                    existing = next((b for b in blocks if b["page_number"] == number), None)
+                    if len(re.sub(r"\W", "", text)) >= 8 and len(text) > len((existing or {}).get("text", "")):
+                        if existing:
+                            blocks.remove(existing)
+                        blocks.append({"file_id": meta["id"], "page_number": number, "paragraph_id": None,
+                                       "text": text, "parser": OCR_VERSION, "ocr_confidence": page["confidence"],
+                                       "ocr_enhanced": page.get("enhanced", False)})
+                        if page["confidence"] < 0.85:
+                            limitations.append(f"第 {number} 页OCR置信度偏低，数字与专有名词请核对原件")
+                    elif not existing:
+                        limitations.append(f"第 {number} 页OCR未识别到足够文字，可能是空白页、手写或模糊页面，请核对原件")
+            except DocumentTextError as exc:
+                limitations.append(str(exc))
+        blocks.sort(key=lambda b: b["page_number"])
     elif meta["media_type"].endswith("wordprocessingml.document"):
         with zipfile.ZipFile(Path(root) / meta["storage_key"]) as doc:
             info = doc.getinfo("word/document.xml")
@@ -125,8 +158,24 @@ def parse_file(meta, root):
                             "text": text,
                         }
                     )
+    elif meta["media_type"] in ("image/png", "image/jpeg"):
+        from .document_ocr import recognize, DocumentTextError, OCR_VERSION
+        try:
+            if progress:
+                progress("ocr", file_id=meta["id"], pages=1)
+            result = recognize(Path(root) / meta["storage_key"], timeout=ocr_timeout)[0]
+            if len(re.sub(r"\W", "", result["text"])) >= 8:
+                blocks.append({"file_id": meta["id"], "page_number": 1, "paragraph_id": None,
+                               "text": result["text"], "parser": OCR_VERSION,
+                               "ocr_confidence": result["confidence"], "ocr_enhanced": result.get("enhanced", False)})
+                if result["confidence"] < 0.85:
+                    limitations.append("图片OCR置信度偏低，数字与专有名词请核对原件")
+            else:
+                limitations.append("图片OCR未识别到足够文字，请上传清晰图片或原始Word")
+        except DocumentTextError as exc:
+            limitations.append(str(exc))
     else:
-        limitations.append("图片 OCR 尚未配置，需人工核对原图")
+        limitations.append("当前附件类型不支持文字解析")
     if not blocks and not limitations:
         limitations.append("未提取到可用正文，需人工核对")
     return blocks, limitations
@@ -289,11 +338,15 @@ def _missing_form_fields(form, requirements, has_files):
     return missing
 
 
-def analyze(pack, config, root):
+def analyze(pack, config, root, progress=None):
+    is_assessment = pack["snapshot"]["requirements"].get("kind") in ("scholarship", "midterm")
     blocks, limitations = [], []
+    ocr_deadline = time.monotonic() + 120
     for meta in pack["files"]:
         try:
-            extracted, problems = parse_file(meta, root)
+            if progress:
+                progress("parsing", file_id=meta["id"])
+            extracted, problems = parse_file(meta, root, ocr_timeout=max(0, ocr_deadline - time.monotonic()), progress=progress)
             blocks.extend(extracted)
             limitations.extend(f"{meta['name']}: {p}" for p in problems)
         except Exception:
@@ -315,11 +368,20 @@ def analyze(pack, config, root):
             severity="info",
             explanation="附件需进一步人工核对"
             if limitations
+            else "附件文字提取完成（含本机OCR），识别文字仍需对照原件核验"
+            if any("ocr_confidence" in b for b in blocks)
             else "原生文本解析完成，尚不代表事实核验通过",
             limitations=limitations[:20],
         )
     checks = [readability_check.model_dump()]
-    if config["mode"] != "rules":
+    ocr_pages = [{"file_id": b["file_id"], "page_number": b["page_number"],
+                  "confidence": b["ocr_confidence"], "characters": len(b["text"])}
+                 for b in blocks if "ocr_confidence" in b]
+    if ocr_pages:
+        checks.append(Check(rule_id="OCR_TEXT_EXTRACTION", conclusion="unable_to_determine", severity="info",
+                            explanation=f"本机OCR已识别{len(ocr_pages)}页图片文字，保留附件与页码；识别置信度不是内容真实性或评分正确率。",
+                            suggestion="请特别核对成绩、数量、姓名、论文标题和手写内容。").model_dump())
+    if config["mode"] != "rules" and not is_assessment:
         for batch in review_batches(blocks):
             payload = {
                 "version_id": pack["version_id"],
@@ -341,7 +403,7 @@ def analyze(pack, config, root):
                     ).model_dump())
         if sum(len(block["text"]) for block in blocks) > 60000:
             limitations.append("全文已分批送审，跨批次结论需人工核验")
-    else:
+    elif config["mode"] == "rules":
         checks.append(
             Check(
                 rule_id="SEMANTIC_REVIEW",
@@ -364,7 +426,7 @@ def analyze(pack, config, root):
             else "冻结表单的配置必填项齐全，事实真实性仍需复核",
         ).model_dump()
     )
-    return {
+    result = {
         "schema_version": "1.0",
         "mode": config["mode"],
         "checks": checks,
@@ -372,4 +434,23 @@ def analyze(pack, config, root):
         "limitations": limitations,
         "config": config,
         "automatic_approval": False,
+        "ocr_pages": ocr_pages,
     }
+    if is_assessment:
+        if config["mode"] != "rules":
+            try:
+                from .assessment_agent import suggest
+                if progress:
+                    progress("model_analysis", ocr_pages=ocr_pages, limitations=limitations)
+                result["assessment"] = suggest(pack, config, blocks, progress) if progress else suggest(pack, config, blocks)
+                result["assessment"]["model"] = config.get("model", "")
+                result["assessment"]["mode"] = config["mode"]
+                for fact in result["assessment"].get("facts", []):
+                    checks.append(Check(rule_id=fact["name"], conclusion="unable_to_determine",
+                                        severity="info", explanation=fact["basis"],
+                                        evidence=fact.get("evidence", []), suggestion=fact.get("suggestion", "")).model_dump())
+            except Exception as exc:
+                # Never expose credentials/response bodies; material checks remain available.
+                from .assessment_agent import safe_error
+                result["assessment_error"] = safe_error(exc)
+    return result

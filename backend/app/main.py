@@ -25,9 +25,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update, func
 from sqlalchemy.exc import IntegrityError
-from dotenv import load_dotenv
+from .model_settings import load_model_settings
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+load_model_settings()
 
 from .db import (
     Base,
@@ -109,6 +109,8 @@ class TaskInput(Input):
     reviewer_id: str
     student_ids: list[str] = Field(min_length=1, max_length=500)
     rule_id: str = "annual-1"
+    assessment_profile: Literal["balanced", "evidence-strict", "early-stage", "graduation-stage"] = "balanced"
+    required_credits: float | None = Field(default=None, ge=0, le=999, allow_inf_nan=False)
 
 
 class _SecurityHeaders:
@@ -506,8 +508,15 @@ def create_app(database_url=None, storage=None):
         from .workspace import DEFAULT_RULE
         from .db import RuleTemplate
 
+        from .assessment_rules import BUILTIN_RULES
+        from .annual_assessment import annual_requirements
+        builtins = {r["id"]: r["requirements"] for r in BUILTIN_RULES}
         requirements = DEFAULT_RULE["requirements"]
-        if body.rule_id != "annual-1":
+        if body.rule_id == "midterm-1":
+            requirements = annual_requirements(body.assessment_profile, body.required_credits)
+        elif body.rule_id in builtins:
+            requirements = builtins[body.rule_id]
+        elif body.rule_id != "annual-1":
             rule = session.get(RuleTemplate, body.rule_id)
             if not rule or rule.created_by != user.id:
                 error(404, "规则版本不存在或无权使用")
@@ -577,7 +586,7 @@ def create_app(database_url=None, storage=None):
         old, idem = replay(session, request, user, body.model_dump())
         if old is not None:
             return old
-        if body.kind == "annual":
+        if body.kind in ("annual", "scholarship", "midterm"):
             task = session.get(Task, body.task_id) if body.task_id else None
             if not task or not session.scalar(
                 select(Assignment).where(
@@ -585,6 +594,8 @@ def create_app(database_url=None, storage=None):
                 )
             ):
                 error(404, "没有该任务的提交资格")
+            if body.kind != task.requirements.get("kind", "annual"):
+                error(422, "材料类别与任务规则不一致")
             reviewer = task.reviewer_id
         else:
             if body.task_id:
@@ -887,6 +898,8 @@ def create_app(database_url=None, storage=None):
         session=Depends(db),
     ):
         sub = get_sub(session, user, ident)
+        if sub.kind in ("scholarship", "midterm"):
+            error(409, "请在奖学金/中期考核页面完成分项评分并提交评审结论")
         if not relation(session, user.id, sub.student_id) or not (
             user.role == "teacher"
             and sub.reviewer_id == user.id
@@ -1008,6 +1021,11 @@ def create_app(database_url=None, storage=None):
     from .teacher_agent import register as register_teacher_agent
 
     register_teacher_agent(app, {"db": db, "authenticated": authenticated})
+
+    from .assessment_api import register as register_assessments
+    register_assessments(app, {"db": db, "authenticated": authenticated,
+        "get_sub": get_sub, "error": error, "audit": audit, "cas": cas,
+        "replay": replay, "finish": finish})
 
     static = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if static.exists():

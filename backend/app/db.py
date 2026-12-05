@@ -145,6 +145,17 @@ class Archive(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
+class AssessmentReview(Base):
+    __tablename__ = "assessment_reviews"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    version_id: Mapped[str] = mapped_column(ForeignKey("submission_versions.id"), unique=True)
+    reviewer_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    conclusion: Mapped[str] = mapped_column(String(30))
+    result: Mapped[dict] = mapped_column(JSON)
+    note: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
 class Idempotency(Base):
     __tablename__ = "idempotency"
     __table_args__ = (UniqueConstraint("user_id", "operation", "key"),)

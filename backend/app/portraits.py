@@ -26,6 +26,9 @@ FIELDS = {
         "contribution",
     ),
     "annual": ("summary", "plan"),
+    "midterm": ("summary", "plan", "grade_stage"),
+    # Only retain application facts; a scored application is not an award.
+    "scholarship": ("summary", "research_application", "student_service"),
     "software_copyright": (
         "software_name",
         "version",
