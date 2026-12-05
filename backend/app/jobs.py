@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 import httpx
 from pydantic import ValidationError
 from sqlalchemy import select, update, or_, and_
@@ -132,6 +133,7 @@ def process_exports(factory, limit=20):
 def run_ai(factory, root=None, processor=None):
     """One attempt outside DB transaction. Expired leases recover, fenced writes reject late workers."""
     root = root or os.getenv("FILE_ROOT", "runtime/files")
+    default_processor = processor is None
     processor = processor or analyze
     with factory.begin() as session:
         candidate = or_(
@@ -169,15 +171,32 @@ def run_ai(factory, root=None, processor=None):
                 execution_token=token,
                 attempts=AIJob.attempts + 1,
                 lease_until=(
-                    datetime.now(timezone.utc) + timedelta(minutes=10)
+                    datetime.now(timezone.utc) + timedelta(minutes=15 if job.input_pack.get("snapshot", {}).get("requirements", {}).get("kind") in ("midterm", "scholarship") else 10)
                 ).isoformat(),
             )
         )
         if result.rowcount != 1:
             return False
         ident, pack, config = job.id, job.input_pack, job.config
+    started = time.monotonic()
+    is_assessment = pack.get("snapshot", {}).get("requirements", {}).get("kind") in ("midterm", "scholarship")
+    phases = []
+    partial = {}
+
+    def progress(stage, **details):
+        if not is_assessment:
+            return
+        phases.append({"stage": stage, "elapsed_seconds": round(time.monotonic() - started, 2), **details})
+        partial.update({k: v for k, v in details.items() if k in ("ocr_pages", "limitations")})
+        partial["progress"] = {"stage": stage, "updated_at": now(), "events": phases[-40:]}
+        with factory.begin() as session:
+            session.execute(update(AIJob).where(
+                AIJob.id == ident, AIJob.status == "running", AIJob.execution_token == token
+            ).values(result=dict(partial)))
+
     try:
-        result = processor(pack, config, root)
+        progress("parsing")
+        result = processor(pack, config, root, progress=progress) if default_processor else processor(pack, config, root)
         # Validate processor result even if adapter implementations are replaced later.
         from .agent import Check
 
@@ -185,7 +204,12 @@ def run_ai(factory, root=None, processor=None):
             raise ValueError("Invalid approval field")
         for check in result["checks"]:
             Check.model_validate(check)
-        values = {"status": "succeeded", "result": result, "error": None}
+        assessment_error = result.get("assessment_error")
+        stage = "scoring_failed" if assessment_error else "completed"
+        progress(stage)
+        if is_assessment:
+            result["progress"] = partial["progress"]
+        values = {"status": "failed" if assessment_error else "succeeded", "result": result, "error": assessment_error}
     except Exception as exc:
         # Only expose fixed categories and HTTP status, never response or document content.
         if isinstance(exc, httpx.HTTPStatusError):
@@ -204,7 +228,7 @@ def run_ai(factory, root=None, processor=None):
             reason = "后台审核执行异常"
         values = {
             "status": "failed",
-            "result": None,
+            "result": {**partial, "progress": {"stage": "scoring_failed", "events": phases[-40:]}} if is_assessment else None,
             "error": reason + "，请联系教师复核",
         }
     with factory.begin() as session:

@@ -6,6 +6,8 @@ from .agent import Check, validate_evidence
 
 
 def assess(job):
+    if getattr(job, "input_pack", {}).get("snapshot", {}).get("requirements", {}).get("review_policy") == "assessment_manual":
+        return "exception", "奖学金/中期考核须教师核定分项评分与结论，不自动通过"
     if job.config.get("mode") not in ("agent", "chat"):
         return "unconfigured", "未执行 Agent 审核"
     if job.status in ("failed", "cancelled"):

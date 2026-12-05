@@ -1,8 +1,8 @@
 [project]
 name = "graduate-lifecycle"
 version = "0.3.0"
-requires-python = ">=3.11"
-dependencies = ["fastapi", "uvicorn", "sqlalchemy>=2.0", "alembic", "psycopg[binary]", "pydantic-settings", "python-multipart", "httpx", "pypdf", "python-dotenv"]
+requires-python = ">=3.11,<3.13"
+dependencies = ["fastapi", "uvicorn", "sqlalchemy>=2.0", "alembic", "psycopg[binary]", "pydantic-settings", "python-multipart", "httpx", "pypdf", "python-dotenv", "rapidocr-onnxruntime==1.4.4", "pypdfium2==5.15.2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

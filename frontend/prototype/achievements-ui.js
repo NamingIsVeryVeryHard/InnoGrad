@@ -37,6 +37,8 @@ export function achievementTitle(kind, form) {
   if (kind === "exchange")
     return form.activity_name || form.title || "未命名学术交流";
   if (kind === "annual") return form.title || "年度培养报告";
+  if (kind === "midterm") return form.title || "中期考核报告";
+  if (kind === "scholarship") return form.title || "奖学金申报材料";
   return form.title || "未命名论文";
 }
 

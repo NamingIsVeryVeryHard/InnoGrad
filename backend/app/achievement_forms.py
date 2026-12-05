@@ -24,7 +24,7 @@ from .software_copyright_form import (
 )
 
 SubmissionKind = Literal[
-    "paper", "annual", "software_copyright", "research_project", "competition", "exchange"
+    "paper", "annual", "software_copyright", "research_project", "competition", "exchange", "scholarship", "midterm"
 ]
 ACHIEVEMENT_KINDS: frozenset[str] = frozenset(
     {"paper", "software_copyright", "research_project", "competition", "exchange"}
@@ -42,6 +42,8 @@ _DISPLAY_TITLE_CONFIG: dict[str, tuple[str, str]] = {
     "exchange": ("activity_name", "学术交流"),
     "annual": ("title", "年度培养报告"),
     "paper": ("title", "论文成果"),
+    "scholarship": ("title", "奖学金申报"),
+    "midterm": ("title", "中期考核"),
 }
 
 
@@ -107,6 +109,9 @@ def validate_submission_form(
     task_requirements: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and canonicalize a submission form right before freezing a version."""
+    if kind in ("scholarship", "midterm"):
+        from .assessment_rules import validate_form
+        return validate_form(kind, form, file_ids)
     if kind == "paper":
         return _validate_paper_submit(form, file_ids)
     if kind == "annual":

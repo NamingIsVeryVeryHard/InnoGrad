@@ -302,7 +302,8 @@ def register(app, ctx):
             if user.role == "manager"
             else []
         )
-        return [DEFAULT_RULE] + [
+        from .assessment_rules import BUILTIN_RULES
+        return [DEFAULT_RULE, *BUILTIN_RULES] + [
             dict(
                 id=r.id,
                 title=r.title,

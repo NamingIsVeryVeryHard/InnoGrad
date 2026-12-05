@@ -10,6 +10,8 @@ from .auto_review import assess
 def material_outcome(job):
     if not job:
         return {"state": "not_started", "label": "尚未启动", "issues": 0}
+    if (job.result or {}).get("assessment_error"):
+        return {"state": "failed", "label": "自动评分失败，待教师复核", "issues": 0}
     if job.config.get("mode") not in ("agent", "chat"):
         return {"state": "not_agent", "label": "未执行 Agent 审核", "issues": 0}
     if job.status != "succeeded":

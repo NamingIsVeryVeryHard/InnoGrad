@@ -2470,3 +2470,23 @@ dialog::backdrop {
     flex: 1 1 45%;
   }
 }
+/* New assessments use the existing campus layout and native form controls. */
+.assessment-item {
+  border: 1px solid #dce4e5;
+  border-radius: 10px;
+  padding: 16px;
+  margin: 16px 0;
+  min-width: 0;
+}
+.assessment-item legend {
+  font-weight: 600;
+  padding: 0 8px;
+}
+#assessment-edit details,
+#assessment-confirm details {
+  margin: 16px 0;
+}
+#assessment-edit textarea,
+#assessment-confirm textarea {
+  min-height: 90px;
+}

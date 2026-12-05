@@ -78,10 +78,9 @@ def drain(factory, limit=100):
 
 
 def main():
-    from dotenv import load_dotenv
-    from pathlib import Path
+    from .model_settings import load_model_settings
 
-    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    load_model_settings()
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()

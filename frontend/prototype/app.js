@@ -1,4 +1,12 @@
 import { renderGrowth, renderWarnings } from "./growth-ui.js?v=campus-v1";
+import {
+  assessmentPage,
+  editAssessment,
+  openAssessment,
+  showAssessmentResults,
+  isAssessment,
+  ASSESSMENT_LABELS,
+} from "./assessment-ui.js";
 import { fieldLabels, formatValue } from "../teacher-chat/field-labels.js";
 import {
   ALL_FILE_ROLE_LABELS,
@@ -285,6 +293,8 @@ const navs = [
   ["dashboard", "grid", "工作概览"],
   ["students", "users", "学生管理"],
   ["tasks", "task", "培养任务"],
+  ["scholarship", "trophy", "奖学金评审"],
+  ["midterm", "task", "中期考核"],
   ["reviews", "spark", "Agent 审核"],
   ["papers", "paper", "论文成果"],
   ["software", "shield", "软件著作权"],
@@ -741,6 +751,9 @@ function logsView() {
   );
 }
 const views = {
+  scholarship: () => assessmentPage(assessmentContext(), "scholarship"),
+  midterm: () => assessmentPage(assessmentContext(), "midterm"),
+  assessments: () => assessmentPage(assessmentContext(), "scholarship"),
   dashboard,
   students: studentsView,
   tasks: taskView,
@@ -757,6 +770,20 @@ const views = {
   logs: logsView,
   settings: settingsView,
 };
+function assessmentContext() {
+  return {
+    me,
+    role,
+    state,
+    api,
+    post,
+    patch,
+    modal,
+    refresh,
+    toast,
+    showRecord,
+  };
+}
 function modal(title, body, foot = "") {
   const d = $("#dialog");
   d.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2><button class="close" data-close aria-label="关闭">×</button></div><div class="dialog-body">${body}</div>${foot ? `<div class="dialog-foot">${foot}</div>` : ""}`;
@@ -1180,7 +1207,10 @@ async function refresh() {
         ...t,
         students: t.student_ids,
         reviewer: personName(t.reviewer_id),
-        template: "年度报告 · " + t.requirements.version,
+        template:
+          (ASSESSMENT_LABELS[t.requirements.kind] || "年度报告") +
+          " · " +
+          t.requirements.version,
       })),
       alerts: aa,
       rules: rr,
@@ -1323,8 +1353,9 @@ function recordDetailBody(r) {
   return `<dl class="facts"><div><dt>材料类别</dt><dd>${r.kind === "paper" ? "论文成果" : "年度报告"}</dd></div><div><dt>当前状态</dt><dd>${r.kind === "paper" ? { submitted: "已投稿", accepted: "已录用", published: "已发表" }[r.publication] : esc(state.tasks.find((t) => t.id === r.task)?.period || "—")}</dd></div></dl><h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`;
 }
 async function showRecord(record) {
-  const raw = await api("/submissions/" + record.id),
-    r = normalize(raw),
+  const raw = await api("/submissions/" + record.id);
+  if (isAssessment(raw.kind)) return openAssessment(raw, assessmentContext());
+  const r = normalize(raw),
     mine = me.id === raw.student_id,
     editable = mine && ["draft", "returned"].includes(raw.status),
     review =
@@ -1395,6 +1426,7 @@ window.addEventListener("innograd:open-portrait", (event) => {
 });
 async function editRecord(record) {
   const raw = await api("/submissions/" + record.id);
+  if (isAssessment(raw.kind)) return editAssessment(raw, assessmentContext());
   if (raw.student_id !== me.id || !["draft", "returned"].includes(raw.status))
     throw Error("当前记录不可编辑");
   const form = raw.draft?.form || {},
@@ -1838,6 +1870,8 @@ async function exportData(type) {
 }
 async function action(raw) {
   const [a, arg, extra] = raw.split(":");
+  if (a === "assessment-results")
+    return showAssessmentResults(arg, assessmentContext());
   if (a.startsWith("growth-") || a === "warning" || a === "warning-method") {
     return growthAction(a, arg, extra);
   } else if (a === "menu") {
@@ -1926,26 +1960,39 @@ async function action(raw) {
     );
   } else if (a === "start-task") {
     let r = records().find((r) => r.task === arg && r.student === me.id);
-    if (!r) r = await post("/submissions", { kind: "annual", task_id: arg });
+    if (r && !["draft", "returned"].includes(r.raw?.status))
+      return showRecord(r);
+    if (!r)
+      r = await post("/submissions", {
+        kind:
+          state.tasks.find((t) => t.id === arg)?.requirements.kind || "annual",
+        task_id: arg,
+      });
     await editRecord(r);
   } else if (a === "new-task") {
+    const orderedRules = [...state.rules].reverse();
+    const defaultRule = arg
+      ? orderedRules.find((r) => r.requirements?.kind === arg)?.id
+      : undefined;
     formModal(
-      "发布培养任务",
+      arg === "scholarship"
+        ? "发布奖学金评审任务"
+        : arg === "midterm"
+          ? "发布中期考核任务"
+          : "发布培养任务",
       field("任务名称", "title") +
         field("统计周期", "period", String(new Date().getFullYear())) +
         field("截止日期", "deadline", "", "date") +
+        `<label>中期考核权重模板（其他任务忽略）<select name="assessment_profile"><option value="balanced">综合平衡</option><option value="evidence-strict">证据严格</option><option value="early-stage">博一博二培养</option><option value="graduation-stage">毕业阶段成果</option></select></label><label>中期培养方案要求学分（未提供可留空）<input name="required_credits" type="number" min="0" max="999" step="0.1"></label>` +
         `<label>复核教师<select name="reviewer_id">${people
           .filter((p) => p.role === "teacher")
           .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
           .join(
             "",
-          )}</select></label><label class="full">已发布规则版本<select name="rule_id">${[
-          ...state.rules,
-        ]
-          .reverse()
+          )}</select></label><label class="full">已发布规则版本<select name="rule_id">${orderedRules
           .map(
             (r) =>
-              `<option value="${r.id}">${esc(r.title)} · ${esc(r.id.slice(0, 8))}</option>`,
+              `<option value="${r.id}"${r.id === defaultRule ? " selected" : ""}>${esc(r.title)} · ${esc(r.id.slice(0, 8))}</option>`,
           )
           .join(
             "",
@@ -1958,6 +2005,11 @@ async function action(raw) {
           deadline: d.get("deadline") + "T23:59:59+08:00",
           reviewer_id: d.get("reviewer_id"),
           rule_id: d.get("rule_id"),
+          assessment_profile: d.get("assessment_profile"),
+          required_credits:
+            d.get("required_credits") === ""
+              ? null
+              : Number(d.get("required_credits")),
           student_ids: d.getAll("student_ids"),
         });
         toast("培养任务已发布");

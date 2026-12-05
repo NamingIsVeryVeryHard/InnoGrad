@@ -302,6 +302,7 @@ def register(app, ctx):
 
     @app.get("/api/v1/ai/capabilities")
     def ai_capabilities(user=Depends(auth)):
+        from .document_ocr import ocr_available
         try:
             config = job_config()
         except ValueError:
@@ -310,7 +311,7 @@ def register(app, ctx):
                 "mode": "configuration_error",
                 "model_configured": False,
                 "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
-                "ocr_configured": False,
+                "ocr_configured": ocr_available(),
             }
         return {
             "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
@@ -318,7 +319,7 @@ def register(app, ctx):
             "model_configured": config["mode"] in ("agent", "chat")
             and bool(config.get("base_url")),
             "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
-            "ocr_configured": False,
+            "ocr_configured": ocr_available(),
         }
 
     @app.post("/api/v1/submissions/{ident}/ai-jobs", status_code=202)
@@ -359,6 +360,12 @@ def register(app, ctx):
             config = job_config()
         except ValueError:
             error(422, "AI 服务配置不完整，请联系管理员")
+        existing = session.scalar(select(AIJob).where(
+            AIJob.version_id == version.id,
+            AIJob.status.in_(["queued", "running"]),
+        ).order_by(AIJob.created_at.desc()).limit(1))
+        if existing:
+            return finish(session, idem, {"id": existing.id, "status": existing.status})
         cas(session, sub, sub.lock_version)
         row = AIJob(
             id=uid(),
@@ -390,13 +397,14 @@ def register(app, ctx):
         )
         from .review_flow import material_outcome
         from .auto_review import assess
+        from .assessment_api import assessment_job_status
 
         return {
             "institution_required": assess(row)[0] == "exception",
             "material_review": material_outcome(row),
             "id": row.id,
             "version_id": row.version_id,
-            "status": row.status,
+            "status": assessment_job_status(row),
             "attempts": row.attempts,
             "mode": row.config["mode"],
             "result": row.result,
@@ -424,7 +432,7 @@ def register(app, ctx):
         changed = session.execute(
             update(AIJob)
             .where(AIJob.id == ident, AIJob.status.in_(["queued", "running"]))
-            .values(status="cancelled", execution_token=None, finished_at=now())
+            .values(status="cancelled", result=None, execution_token=None, finished_at=now())
         )
         if not changed.rowcount:
             error(409, "任务已经结束")
