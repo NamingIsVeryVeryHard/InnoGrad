@@ -672,10 +672,12 @@ async function openWorkspace(
     async (route) => {
       const request = route.request();
       const endpoint = new URL(request.url()).pathname.slice("/api/v1".length);
-      if (endpoint === "/me")
+      if (endpoint === "/me") {
+        await faults.holdIdentity?.wait();
         return route.fulfill({
           json: { id: role, name: "测试账号", role, csrf_token: csrfToken },
         });
+      }
       if (endpoint === "/workbench/summary")
         return route.fulfill({
           json: {
@@ -931,6 +933,19 @@ function assertTurnRequest(write, expectedVersion, input) {
   });
   assert.equal(write.headers["x-csrf-token"], csrfToken);
   assert.ok(write.headers["idempotency-key"]);
+}
+
+for (const entry of ["/", "/prototype/"]) {
+  test(`teacher can open the assistant during identity loading at ${entry}`, async (t) => {
+    const { page, panel, hold } = await openWorkspace(t, "teacher", entry);
+    const identity = hold("holdIdentity");
+    await page.reload({ waitUntil: "commit" });
+    await identity.entered;
+    await page.getByRole("button", { name: "打开 Agent 助手" }).click();
+    await panel.waitFor();
+    identity.release();
+    await panel.getByRole("textbox", { name: "你的问题" }).waitFor();
+  });
 }
 
 test("teacher opens the floating popup without a redundant page", async (testContext) => {

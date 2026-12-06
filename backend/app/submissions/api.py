@@ -26,7 +26,7 @@ from ..access import (
     relation,
     replay,
 )
-from ..model_client.requests import job_config
+from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
 from ..assessments.rules import ASSESSMENT_KINDS
 from ..ocr.client import ocr_available
 from ..db import (
@@ -536,7 +536,7 @@ def ai_capabilities(user=Depends(authenticated)):
     return {
         "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
         "mode": config["mode"],
-        "model_configured": config["mode"] in ("agent", "chat")
+        "model_configured": config["mode"] in SEMANTIC_REVIEW_MODES
         and bool(config.get("base_url")),
         "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
         "ocr_configured": ocr_available(),

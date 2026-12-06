@@ -87,8 +87,11 @@ def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env
         expected_records.values())
 
     chosen = next(row for row in records if row["submission_id"] == ident("submission/s01/paper0"))
-    portrait = call(cohort, "get_student_portrait", {"student_id": chosen["student_id"]})["portrait"]
+    payload = call(cohort, "get_student_portrait", {"student_id": chosen["student_id"]})
+    portrait = payload["portrait"]
+    assert f"[查看这位学生的成长画像]({portrait['portrait_url']})" in payload["summary"]
     assert portrait["student_id"] == ident("s01")
+    assert portrait["portrait_url"] == f"http://testserver/prototype/?student={chosen['student_id']}#portraits"
     assert portrait["student_number"] == "SIM20230001"
     assert {row["submission_id"] for row in portrait["records"]} == {
         ident("submission/s01/paper0"), ident("submission/s01/paper1"),

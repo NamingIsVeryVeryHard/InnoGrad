@@ -472,7 +472,7 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 7. **完整培养业务**：开题、中期、毕业、学位申请，以及专利、竞赛、项目等成果类型尚未形成完整独立流程。
 8. **更多输出与通知**：当前主要是 JSON 数据与清单导出；完整附件 ZIP、正式排版报告、邮件／短信通知等仍待完善。
 
-当前支持 PDF 原生文本与 DOCX 段落提取；扫描件和图片 OCR 尚未接入。文件格式特征检查也不等于完整内容安全扫描。
+材料初审直接提取 PDF 原生文本和 DOCX 段落。扫描 PDF、PNG 和 JPEG 可由本机 RapidOCR 识别。识别结果置信度低时，详情页会提示核对原件。显式材料整理流程另用 Tesseract 识别扫描页，需要安装所用语言包。上传时的文件格式检查不覆盖内容安全扫描。
 
 详细发现、代码位置和建议顺序见 [进度审查与完善建议](docs/进度审查与完善建议-20261102.md)。
 
@@ -481,6 +481,7 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 | 文档 | 主要用途 |
 | --- | --- |
 | [逐模块重构说明](docs/重构说明.md) | 按旧文件名定位新模块，追踪申报、审批、归档与教师查询的调用路径，查阅对应测试 |
+| [业务验收与待修项](docs/业务验收与待修项.md) | 查看双入口、八类材料、67 项 HTTP 操作、真实 Agent 的复验结果、首次失败及未验范围 |
 | [软著与科研项目成果提交设计](docs/软著与科研项目成果提交设计.md) | 软著（#25）与科研项目（#26）字段契约、接口流转及等保三级符合性边界 |
 | [软著与科研项目代码评审报告](docs/software/code_review_software_project.md) | 基于 CodeQualitySkill v2.0.0 的静态扫描、覆盖率与 S6 修复评审记录 |
 | [当前进度审查](docs/进度审查与完善建议-20261102.md) | 了解已完成范围、真实缺口和优先级 |

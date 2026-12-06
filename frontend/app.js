@@ -1,4 +1,8 @@
-import { KIND_SHORT_TITLES } from "./prototype/achievements-labels.js";
+import {
+  CAMPUS_ACHIEVEMENT_PAGES,
+  KIND_SHORT_TITLES,
+} from "./prototype/achievements-labels.js";
+import { memberNames, updateTeamMembers } from "./prototype/achievements-ui.js";
 import { isAssessment } from "./prototype/assessment-ui.js";
 import { enhanceRecord } from "./workflow.js";
 import { fieldLabels, formatValue } from "./teacher-chat/field-labels.js";
@@ -66,10 +70,10 @@ async function api(path, options = {}) {
   }
   return data;
 }
-function publishSession() {
+function publishSession({ initial = false } = {}) {
   window.dispatchEvent(
     new CustomEvent("innograd:session", {
-      detail: me ? { user: me, api } : null,
+      detail: me ? { user: me, api, initial } : null,
     }),
   );
 }
@@ -214,8 +218,15 @@ function render() {
 async function openRecord(id, fromChat = false) {
   selected = id;
   const r = await api("/submissions/" + id);
-  if (isAssessment(r.kind)) {
-    location.assign(`/prototype/?record=${encodeURIComponent(r.id)}#${r.kind}`);
+  const editable =
+    me.id === r.student_id && ["draft", "returned"].includes(r.status);
+  const campusPage = isAssessment(r.kind)
+    ? r.kind
+    : editable && CAMPUS_ACHIEVEMENT_PAGES[r.kind];
+  if (campusPage) {
+    location.assign(
+      `/prototype/?record=${encodeURIComponent(r.id)}#${campusPage}`,
+    );
     return;
   }
   const box = $("detail");
@@ -230,13 +241,11 @@ async function openRecord(id, fromChat = false) {
       "当前版本 " + r.versions.length + " · 复核教师 " + person(r.reviewer_id),
     ),
   );
-  const editable =
-    me.id === r.student_id && ["draft", "returned"].includes(r.status);
   if (editable) {
     const form = el("form");
     form.id = "draftForm";
     const data = r.draft || {};
-    const values = data.form || {};
+    let savedValues = data.form || {};
     const fields =
       r.kind === "paper"
         ? [
@@ -292,11 +301,12 @@ async function openRecord(id, fromChat = false) {
       const l = el("label", label);
       const input = el(textareaFields.has(name) ? "textarea" : "input");
       input.name = name;
-      const rawValue = values[name];
+      const rawValue =
+        name === "competition_name" || name === "activity_name"
+          ? savedValues[name] || savedValues.title
+          : savedValues[name];
       input.value =
-        name === "team_members" && Array.isArray(rawValue)
-          ? rawValue.map((m) => (typeof m === "string" ? m : m.name)).join("\n")
-          : rawValue || "";
+        name === "team_members" ? memberNames(rawValue) : rawValue || "";
       l.append(input);
       form.append(l);
     }
@@ -336,16 +346,25 @@ async function openRecord(id, fromChat = false) {
     form.append(l);
     let lock = r.lock_version;
     const save = async () => {
-      const values = Object.fromEntries(new FormData(form));
-      if (r.kind === "competition") {
+      const edits = Object.fromEntries(new FormData(form));
+      const values = { ...savedValues, ...edits };
+      if (r.kind === "paper") {
+        delete values.external_article;
+        delete values.external_article_key;
+      } else if (r.kind === "competition") {
         values.title = values.competition_name;
-        values.team_members = String(values.team_members || "")
-          .split(/[\r\n,，、]+/)
-          .map((name) => name.trim())
-          .filter(Boolean)
-          .map((name, index) => ({ name, order: index + 1 }));
+        values.team_members = updateTeamMembers(
+          edits.team_members,
+          savedValues.team_members,
+        );
+        delete values.competition_key;
+        delete values.team_size;
+        delete values.is_team;
+        delete values.proof_mode;
       } else if (r.kind === "exchange") {
         values.title = values.activity_name;
+        delete values.exchange_key;
+        delete values.participation_mode_label;
       }
       const x = await api("/submissions/" + id + "/draft", {
         method: "PATCH",
@@ -358,6 +377,7 @@ async function openRecord(id, fromChat = false) {
         }),
       });
       lock = x.lock_version;
+      savedValues = values;
     };
     const actions = el("div", null, "actions");
     const saveButton = el("button", "保存草稿");
@@ -551,7 +571,7 @@ $("taskForm").onsubmit = (e) => {
 try {
   me = await api("/me");
   csrf = me.csrf_token;
-  publishSession();
+  publishSession({ initial: true });
   $("login").hidden = true;
   $("workspace").hidden = false;
   await refresh();

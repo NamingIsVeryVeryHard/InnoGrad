@@ -24,6 +24,11 @@ export const KIND_SHORT_TITLES = {
   research_project: "科研项目阶段成果",
 };
 
+export const CAMPUS_ACHIEVEMENT_PAGES = {
+  software_copyright: "software",
+  research_project: "projects",
+};
+
 export const REGISTRATION_STATUS_LABELS = {
   unregistered: "未登记",
   applying: "申请登记中",

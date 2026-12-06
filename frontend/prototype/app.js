@@ -19,12 +19,15 @@ import {
   extractResearchProjectForm,
   extractSoftwareCopyrightForm,
   fileRoleLabelsForKind,
+  memberNames,
   renderAchievementDetail,
   renderResearchProjectFields,
   renderSoftwareCopyrightFields,
   renderVersionStructuredFields,
   syncResearchProjectFileOptions,
+  updateTeamMembers,
 } from "./achievements-ui.js";
+import { CAMPUS_ACHIEVEMENT_PAGES } from "./achievements-labels.js";
 const $ = (s) => document.querySelector(s),
   esc = (v) =>
     String(v ?? "").replace(
@@ -45,13 +48,6 @@ const authorNames = (authors) =>
         .map((a) => a.name)
         .join("\n")
     : String(authors || "");
-const memberNames = (members) =>
-  Array.isArray(members)
-    ? [...members]
-        .sort((a, b) => (a.order || 0) - (b.order || 0))
-        .map((m) => (typeof m === "string" ? m : m.name))
-        .join("\n")
-    : String(members || "");
 const icons = {
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   users:
@@ -291,6 +287,11 @@ async function go(p) {
   query = "";
   pageNum = 1;
   menu = false;
+  if (p !== "portraits" && new URLSearchParams(location.search).has("student")) {
+    const url = new URL(location.href);
+    url.searchParams.delete("student");
+    history.replaceState(null, "", url);
+  }
   location.hash = p;
   await refresh();
 }
@@ -998,10 +999,10 @@ function bind(root = document) {
   };
 }
 
-function publishSession() {
+function publishSession({ initial = false } = {}) {
   window.dispatchEvent(
     new CustomEvent("innograd:session", {
-      detail: me ? { user: me, api } : null,
+      detail: me ? { user: me, api, initial } : null,
     }),
   );
 }
@@ -1290,6 +1291,11 @@ async function refresh() {
     if (!selectedStudent || !ss.some((s) => s.id === selectedStudent))
       selectedStudent = ss[0]?.id || "";
     if (page === "portraits" && selectedStudent) {
+      const url = new URL(location.href);
+      if (url.searchParams.get("student") !== selectedStudent) {
+        url.searchParams.set("student", selectedStudent);
+        history.replaceState(null, "", url);
+      }
       portraitsCache[selectedStudent] = await api(
         "/students/" + selectedStudent + "/portrait",
       );
@@ -1313,13 +1319,28 @@ function showError(e) {
   toast(e.message || String(e));
 }
 async function openInitialPage() {
-  await refresh();
   const url = new URL(location.href);
+  const portraitStudent = page === "portraits" && url.searchParams.get("student");
+  if (portraitStudent) {
+    const roster = await api("/students");
+    if (!roster.some((student) => student.id === portraitStudent)) {
+      url.searchParams.delete("student");
+      history.replaceState(null, "", url);
+      await go("dashboard");
+      toast("学生不存在或无权查看此画像");
+      return;
+    }
+    selectedStudent = portraitStudent;
+  }
+  await refresh();
   const id = url.searchParams.get("record");
-  if (id && isAssessment(page)) {
+  if (
+    /^[A-Za-z0-9-]+$/.test(id || "") &&
+    (isAssessment(page) || Object.values(CAMPUS_ACHIEVEMENT_PAGES).includes(page))
+  ) {
     url.searchParams.delete("record");
     history.replaceState(null, "", url);
-    await showRecord({ id: encodeURIComponent(id) });
+    await showRecord({ id });
   }
 }
 function loginView() {
@@ -1818,11 +1839,10 @@ async function editRecord(record) {
         } else if (isCompetition) {
           values.competition_metadata_version = 1;
           values.title = values.competition_name;
-          values.team_members = String(values.team_members || "")
-            .split(/[\r\n,，、]+/)
-            .map((name) => name.trim())
-            .filter(Boolean)
-            .map((name, index) => ({ name, order: index + 1 }));
+          values.team_members = updateTeamMembers(
+            values.team_members,
+            form.team_members,
+          );
         } else if (isExchange) {
           values.exchange_metadata_version = 1;
           values.title = values.activity_name;
@@ -1861,7 +1881,10 @@ async function editRecord(record) {
               : fallbackRole,
           ]),
         ),
-        reference_ids: data.getAll("reference_ids"),
+        reference_ids:
+          raw.kind === "annual"
+            ? data.getAll("reference_ids")
+            : raw.draft.reference_ids || [],
       });
       lock = result.lock_version;
       if (b.value === "submit")
@@ -2015,13 +2038,13 @@ async function action(raw) {
       "new-software": {
         kind: "software_copyright",
         title: "登记软件著作权",
-        targetPage: "software",
+        targetPage: CAMPUS_ACHIEVEMENT_PAGES.software_copyright,
         msg: "软件著作权工作稿已创建，请从列表继续填写",
       },
       "new-project": {
         kind: "research_project",
         title: "登记科研项目阶段成果",
-        targetPage: "projects",
+        targetPage: CAMPUS_ACHIEVEMENT_PAGES.research_project,
         msg: "科研项目工作稿已创建，请从列表继续填写",
       },
       "new-competition": {
@@ -2608,7 +2631,7 @@ try {
   me = await api("/me");
   csrf = me.csrf_token;
   role = me.role;
-  publishSession();
+  publishSession({ initial: true });
   await openInitialPage();
 } catch (e) {
   if (me) showError(e);

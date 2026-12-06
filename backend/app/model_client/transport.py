@@ -26,8 +26,85 @@ def parse_object(content):
     return result
 
 
-def chat_json(config, payload, instruction):
-    return asyncio.run(_chat_json(config, payload, instruction))
+class IncompleteCompletion(ValueError):
+    pass
+
+
+async def _chat_content(response, stream, deadline, on_content, *, require_stop=False):
+    content, size = [], 0
+    if stream and "text/event-stream" in response.headers.get("content-type", ""):
+        stopped = False
+        done = False
+        async for line in response.aiter_lines():
+            size += len(line.encode("utf-8"))
+            if size > MAX_RESPONSE:
+                raise ValueError("模型响应超出大小限制")
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("模型请求超过总时限")
+            if not line.startswith("data:"):
+                continue
+            event = line[5:].strip()
+            if event == "[DONE]":
+                done = True
+                break
+            data = json.loads(event)
+            if data.get("error"):
+                raise ValueError("模型流返回错误事件")
+            choices = data.get("choices", [])
+            if not choices:
+                continue
+            choice = choices[0]
+            finish_reason = choice.get("finish_reason")
+            if finish_reason in ("length", "content_filter"):
+                raise IncompleteCompletion("模型响应被截断或过滤")
+            if finish_reason == "stop":
+                stopped = True
+            elif require_stop and finish_reason is not None:
+                raise IncompleteCompletion("模型响应流未正常结束")
+            chunk = choice.get("delta", {}).get("content")
+            if chunk:
+                on_content()
+                content.append(chunk)
+        if require_stop and not stopped:
+            raise IncompleteCompletion("模型响应流未正常结束")
+        if not done and not stopped:
+            raise httpx.RemoteProtocolError("模型响应流提前中断")
+        return "".join(content)
+
+    async for chunk in response.aiter_bytes():
+        on_content()
+        size += len(chunk)
+        if size > MAX_RESPONSE:
+            raise ValueError("模型响应超出大小限制")
+        if time.monotonic() > deadline:
+            raise httpx.ReadTimeout("模型请求超过总时限")
+        content.append(chunk)
+    choice = json.loads(b"".join(content))["choices"][0]
+    reason = choice.get("finish_reason")
+    if reason in ("length", "content_filter") or (require_stop and reason != "stop"):
+        raise IncompleteCompletion("模型响应未正常结束")
+    return choice["message"]["content"]
+
+
+def material_chat_content(url, headers, body):
+    return asyncio.run(_material_chat_content(url, headers, body))
+
+
+async def _material_chat_content(url, headers, body):
+    timeout = 240 if body["stream"] else 120
+    deadline = time.monotonic() + timeout
+    async with asyncio.timeout(timeout), httpx.AsyncClient(
+        timeout=httpx.Timeout(120, connect=10), follow_redirects=False
+    ) as client:
+        async with client.stream("POST", url, headers=headers, json=body) as response:
+            response.raise_for_status()
+            return await _chat_content(
+                response, body["stream"], deadline, lambda: None, require_stop=True
+            )
+
+
+def chat_json(config, payload, instruction, *, headers=None):
+    return asyncio.run(_chat_json(config, payload, instruction, headers=headers))
 
 
 def report_progress(config, stage, **details):
@@ -36,8 +113,10 @@ def report_progress(config, stage, **details):
         callback(stage, **details)
 
 
-async def _chat_json(config, payload, instruction):
-    headers = {"Authorization": "Bearer " + os.environ["AI_API_KEY"]} if os.getenv("AI_API_KEY") else {}
+async def _chat_json(config, payload, instruction, *, headers=None):
+    if headers is None:
+        key = os.getenv("AI_API_KEY")
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
     stream = config.get("stream", True)
     body = {"model": config["model"], "temperature": 0, "stream": stream,
             "max_tokens": config.get("max_tokens", 8192),
@@ -57,57 +136,17 @@ async def _chat_json(config, payload, instruction):
                     response.raise_for_status()
                     stage = "waiting_output"
                     report_progress(config, stage)
-                    content, size, finished = [], 0, False
-                    if stream and "text/event-stream" in response.headers.get("content-type", ""):
-                        async for line in response.aiter_lines():
-                            size += len(line.encode("utf-8"))
-                            if size > MAX_RESPONSE:
-                                raise ValueError("模型响应超出大小限制")
-                            if time.monotonic() > deadline:
-                                raise httpx.ReadTimeout("模型请求超过总时限")
-                            if not line.startswith("data:"):
-                                continue
-                            event = line[5:].strip()
-                            if event == "[DONE]":
-                                finished = True
-                                break
-                            data = json.loads(event)
-                            if data.get("error"):
-                                raise ValueError("模型流返回错误事件")
-                            choices = data.get("choices", [])
-                            if not choices:
-                                continue
-                            choice = choices[0]
-                            reason = choice.get("finish_reason")
-                            if reason in ("length", "content_filter"):
-                                raise ValueError("模型响应被截断或过滤")
-                            finished = finished or reason == "stop"
-                            chunk = choice.get("delta", {}).get("content")
-                            if chunk:
-                                if not received:
-                                    stage = "generating"
-                                    report_progress(config, stage)
-                                received = True
-                                content.append(chunk)
-                        if not finished:
-                            raise httpx.RemoteProtocolError("模型响应流提前中断")
-                        report_progress(config, "validating")
-                        return parse_object("".join(content))
-                    chunks = []
-                    async for chunk in response.aiter_bytes():
+                    def mark_received():
+                        nonlocal received, stage
+                        if not received and is_sse:
+                            stage = "generating"
+                            report_progress(config, stage)
                         received = True
-                        size += len(chunk)
-                        if size > MAX_RESPONSE:
-                            raise ValueError("模型响应超出大小限制")
-                        if time.monotonic() > deadline:
-                            raise httpx.ReadTimeout("模型请求超过总时限")
-                        chunks.append(chunk)
-                    result = json.loads(b"".join(chunks))
-                    choice = result["choices"][0]
-                    if choice.get("finish_reason") in ("length", "content_filter"):
-                        raise ValueError("模型响应被截断或过滤")
+
+                    is_sse = stream and "text/event-stream" in response.headers.get("content-type", "")
+                    content = await _chat_content(response, stream, deadline, mark_received)
                     report_progress(config, "validating")
-                    return parse_object(choice["message"]["content"])
+                    return parse_object(content)
         except (TimeoutError, httpx.TimeoutException) as exc:
             report_progress(config, "model_timeout", failed_stage=stage)
             raise ModelTimeout(stage) from exc

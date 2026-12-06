@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import re
 from typing import Any, Iterable
@@ -8,6 +8,23 @@ from .facts import Facts, Observation, PipelineError
 
 
 RULE_VERSION = "annual-six-v1-trial"
+_ACADEMIC_YEAR = re.compile(
+    r"(20\d{2})(?:年)?[-‐‑–—－~/～至到](20\d{2})(?:学年|年度|年)?"
+)
+_PARTIAL_COVERAGE = re.compile(
+    r"截至|截止|迄至|[至到]\s*(?:\d{1,2}\s*月|20\d{2}[-/.]\d{1,2}|20\d{2}年\d{1,2}月)"
+    r"|[上下](?:半学年|半学期|学期)|第?[一二12]学期"
+    r"|\b(?:as of|up to|through|until|semester|quarter)\b"
+    r"|\bto\s+(?:\d{1,2}\b|20\d{2}[-/.]\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
+    re.IGNORECASE,
+)
+_FULL_YEAR = re.compile(
+    r"全年|全学年|整个学年|整个年度"
+    r"|\b(?:full|entire|whole)\s+(?:20\d{2}\s*[-–—]\s*20\d{2}\s+)?(?:academic[ -])?year\b",
+    re.IGNORECASE,
+)
+_EVIDENCE_DATE = re.compile(r"(?<!\d)(20\d{2})(?:-|年)(\d{1,2})(?:-|月)(\d{1,2})(?!\d)")
+_SENTENCE_BREAK = re.compile(r"[。！？；!?;\n]|\.(?=\s|$)")
 WEIGHTS = {
     "balanced": (10, 16, 16, 12, 10, 12),
     "evidence-strict": (8, 20, 18, 12, 8, 10),
@@ -65,6 +82,7 @@ def score_rules(
         raise PipelineError("身份缺少可定位的原文证据")
     start, end, cutoff = _context_dates(context)
     accepted = []
+    evidenced = set()
     issues = []
     for observation in facts.observations:
         evidence_ok = all(valid(e) for e in observation.evidence)
@@ -76,8 +94,10 @@ def score_rules(
                     "message": "事实未知或引用不存在",
                 }
             )
-        if evidence_ok and observation.value is not None:
-            accepted.append(observation)
+        if evidence_ok:
+            evidenced.add(observation.id)
+            if observation.value is not None:
+                accepted.append(observation)
     current = lambda o: (
         o.date is not None and start <= o.date < end and o.date <= cutoff
     )
@@ -106,10 +126,53 @@ def score_rules(
             return None, [o.id for o in rows]
         return Decimal(1 if selected[0].value else 0), [o.id for o in selected]
 
+    coverage_cutoff = min(
+        cutoff, (date.fromisoformat(end) - timedelta(days=1)).isoformat()
+    )
+
+    def coverage_year(observation: Observation) -> int | None:
+        period = _normalize(observation.coverage_period or "")
+        match = _ACADEMIC_YEAR.fullmatch(period)
+        if not match or int(match[2]) != int(match[1]) + 1:
+            return None
+        documents = {
+            page_map[e.page_id].get("document_id", e.page_id)
+            for e in observation.evidence
+        }
+        literal = re.compile(rf"(?<!\d){re.escape(period)}(?!\d)")
+        if len(documents) != 1 or not any(
+            literal.search(_normalize(e.quote)) for e in observation.evidence
+        ):
+            return None
+        return int(match[1])
+
+    def covers_full_year(observation: Observation) -> bool:
+        for evidence in observation.evidence:
+            if _PARTIAL_COVERAGE.search(evidence.quote):
+                return False
+            quote = _normalize(evidence.quote)
+            if any(
+                quote in _normalize(sentence) and _PARTIAL_COVERAGE.search(sentence)
+                for sentence in _SENTENCE_BREAK.split(page_map[evidence.page_id]["text"])
+            ):
+                return False
+        return any(_FULL_YEAR.search(e.quote) for e in observation.evidence)
+
+    def quoted_cutoff(observation: Observation) -> bool:
+        return any(
+            f"{year}-{int(month):02d}-{int(day):02d}" == observation.date
+            for evidence in observation.evidence
+            for year, month, day in _EVIDENCE_DATE.findall(_normalize(evidence.quote))
+        )
+
     def count(
         metric: str, complete: str, target: int
     ) -> tuple[Decimal | None, list[str]]:
-        rows = [o for o in facts.observations if o.metric == metric]
+        rows = [
+            o
+            for o in facts.observations
+            if o.metric == metric and (o.date is None or current(o))
+        ]
         groups: dict[str, list[Observation]] = {}
         for row in rows:
             groups.setdefault(row.event_id, []).append(row)
@@ -125,11 +188,38 @@ def score_rules(
             or len({o.value for o in group}) > 1
             for group in groups.values()
         )
-        coverage, coverage_ids = boolean(complete)
+        coverage_rows = []
+        coverage_confirmed = []
+        for row in facts.observations:
+            if row.metric != complete:
+                continue
+            year = coverage_year(row) if row.id in evidenced else None
+            if year is not None and year != int(context["academic_year"]):
+                continue
+            if year is None and row.date is not None and not start <= row.date < end:
+                continue
+            coverage_rows.append(row)
+            if row not in accepted:
+                continue
+            if row.date is None:
+                if year is not None and covers_full_year(row):
+                    coverage_confirmed.append(row)
+            elif (
+                (year is not None or row.coverage_period is None)
+                and coverage_cutoff <= row.date <= end
+                and quoted_cutoff(row)
+            ):
+                coverage_confirmed.append(row)
+        coverage_ids = [row.id for row in coverage_rows]
         ids = [o.id for group in good for o in group] + coverage_ids
         if len(good) >= target:
             return Decimal(1), ids
-        if unresolved or coverage != Decimal(1):
+        if (
+            unresolved
+            or not coverage_confirmed
+            or len(coverage_rows) != len(coverage_confirmed)
+            or any(row.value is not True for row in coverage_confirmed)
+        ):
             return None, [o.id for o in rows] + coverage_ids
         return Decimal(len(good)) / Decimal(target), ids
 

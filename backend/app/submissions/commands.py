@@ -87,7 +87,7 @@ def _review_job(sub, version, actor_id, files, *, on_submit=False):
     }
     error = None
     try:
-        config = job_config()
+        config = job_config(ordinary=sub.kind not in ASSESSMENT_KINDS)
     except ValueError as exc:
         if not on_submit:
             raise CommandError(422, "AI 服务配置不完整，请联系管理员") from exc

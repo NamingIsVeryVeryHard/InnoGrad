@@ -2,15 +2,62 @@ from io import BytesIO
 import json
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import select
 
 from app.db import Supervision
-from app.materials.pipeline import to_bundle
+from app.materials.facts import PipelineError
+from app.materials.pipeline import organize_materials, to_bundle
 from app.materials.scoring import score_rules
 from test_workflow import env as submission_env, paper, post  # noqa: F401
+
+
+def patch_model(monkeypatch, handler):
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: async_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+
+@pytest.mark.parametrize(
+    "stream, finish_reason", [(True, None), (True, "length"), (False, "stop")]
+)
+def test_material_model_requires_normal_finish(monkeypatch, stream, finish_reason):
+    monkeypatch.setenv("MATERIAL_MODEL_BASE_URL", "https://example.test/v1")
+    monkeypatch.setenv("MATERIAL_MODEL_NAME", "test-model")
+    monkeypatch.setenv("MATERIAL_MODEL_API_KEY", "test-key")
+    monkeypatch.setenv("MATERIAL_MODEL_STREAM", "1" if stream else "0")
+    evidence = {"pageId": "p1", "quote": "S001"}
+    facts = {"studentId": "S001", "identityEvidence": [evidence], "observations": []}
+    organized = {**facts, "unresolved": [], "ruleFacts": facts}
+    content = json.dumps(organized)
+
+    def handler(request):
+        assert json.loads(request.content)["stream"] is stream
+        choice = {"finish_reason": finish_reason}
+        if stream:
+            choice["delta"] = {"content": content}
+            event = json.dumps({"choices": [choice]})
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=f"data: {event}\n\ndata: [DONE]\n\n",
+            )
+        choice["message"] = {"content": content}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    patch_model(monkeypatch, handler)
+    context = {"student_id": "S001"}
+    if stream:
+        with pytest.raises(PipelineError, match="模型整理结果未正常结束"):
+            organize_materials(context, [])
+    else:
+        assert organize_materials(context, []) == organized
 
 
 def test_practice_evidence_survives_missing_prerequisite():
@@ -98,6 +145,133 @@ def test_material_pipeline_score_and_bundle_contract():
     assert bundle["input_context"]["sources"][0]["review_status"] == "pending"
 
 
+@pytest.mark.parametrize(
+    ("submission_quote", "coverage_period", "coverage_date", "expected_score"),
+    [
+        ("2025—2026学年全年投稿清单完整，共零项。", "2025—2026学年", None, "30.00"),
+        (
+            "2025—2026学年至10月31日的投稿清单完整，共零项。",
+            "2025—2026学年",
+            None,
+            None,
+        ),
+        ("2026-09-01 投稿清单完整，共零项。", None, "2026-09-01", None),
+        (
+            "2026—2027学年至2026-09-01的投稿清单完整，共零项。",
+            "2026—2027学年",
+            "2026-09-01",
+            None,
+        ),
+        (
+            "截至2026-09-01，2025—2026学年全年投稿清单完整，共零项。",
+            "2025—2026学年",
+            "2026-09-01",
+            "30.00",
+        ),
+        ("2025—2026学年第一学期投稿清单完整，共零项。", "2025—2026学年", None, None),
+        ("投稿全年清单完整，共零项。", None, None, None),
+        ("投稿全年清单完整，共零项。", "2025—2026学年", None, None),
+        ("2024—2025学年投稿清单完整，共零项。", "2024—2025学年", None, None),
+        (
+            "2025—2026学年至2025-10-31的投稿清单完整，共零项。",
+            "2025—2026学年",
+            "2025-10-31",
+            None,
+        ),
+        (
+            "2025—2026学年截至2025年12月5日的投稿清单完整，共零项。",
+            "2025—2026学年",
+            "2025-12-05",
+            "30.00",
+        ),
+        (
+            "2025—2026学年至10月31日的投稿清单完整，共零项。",
+            "2025—2026学年",
+            "2025-12-05",
+            None,
+        ),
+    ],
+)
+def test_coverage_requires_evidence_in_the_evaluation_period(
+    submission_quote,
+    coverage_period,
+    coverage_date,
+    expected_score,
+):
+    page_id = "report:p1"
+    identity = "学号 S001"
+    event_quote = "2025-10-17 完成科研训练。"
+    old_event_quote = "2024-10-17 未完成另一学年同名科研训练。"
+    training_quote = "2025—2026学年全年训练清单完整，共一项。"
+    old_training_quote = "2024—2025学年训练清单不完整。"
+    pages = [
+        {
+            "id": page_id,
+            "text": "\n".join(
+                (
+                    identity,
+                    event_quote,
+                    old_event_quote,
+                    training_quote,
+                    old_training_quote,
+                    submission_quote,
+                )
+            ),
+            "quality": "accepted",
+        }
+    ]
+    records = [
+        ("event", "training", "2025-10-17", None, True, event_quote),
+        ("old-event", "training", "2024-10-17", None, False, old_event_quote),
+        (
+            "training-list",
+            "training_complete",
+            None,
+            "2025—2026学年",
+            True,
+            training_quote,
+        ),
+        (
+            "old-training-list",
+            "training_complete",
+            None,
+            "2024—2025学年",
+            None,
+            old_training_quote,
+        ),
+        (
+            "submission-list",
+            "submission_complete",
+            coverage_date,
+            coverage_period,
+            True,
+            submission_quote,
+        ),
+    ]
+    facts = {
+        "studentId": "S001",
+        "identityEvidence": [{"pageId": page_id, "quote": identity}],
+        "observations": [
+            {
+                "id": fact_id,
+                "metric": metric,
+                "eventId": "same-type",
+                "date": event_date,
+                "coveragePeriod": period,
+                "value": value,
+                "evidence": [{"pageId": page_id, "quote": quote}],
+            }
+            for fact_id, metric, event_date, period, value, quote in records
+        ],
+    }
+    context = {"student_id": "S001", "academic_year": 2025, "cutoff": "2025-12-05"}
+    evaluation = score_rules(facts, context, pages)
+    dimension = evaluation["dimensions"]["D2"]
+    assert dimension["score"] == expected_score
+    assert "old-event" not in dimension["factIds"]
+    assert "old-training-list" not in dimension["factIds"]
+
+
 def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
     submission_env, monkeypatch  # noqa: F811
 ):
@@ -106,10 +280,9 @@ def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
     ident, _, draft = paper(submission_env)
     url = f"/api/v1/submissions/{ident}/material-pipeline"
     options = {"period": "2025-2026", "consent": True}
-    text = (
-        f"Student {ids['student1']} completed research training this year. "
-        "Complete annual record: one training event and zero submissions."
-    )
+    training_text = "On 2026-02-01, completed research training."
+    coverage_text = "Complete record for the full 2025-2026 academic year: one training event and zero submissions."
+    text = f"Student {ids['student1']}. {training_text} {coverage_text}"
 
     writer = PdfWriter()
     first = writer.add_blank_page(width=300, height=300)
@@ -150,11 +323,12 @@ def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
     monkeypatch.setenv("MATERIAL_MODEL_BASE_URL", "https://example.test/v1")
     monkeypatch.setenv("MATERIAL_MODEL_NAME", "test-model")
     monkeypatch.setenv("MATERIAL_MODEL_API_KEY", "test-key")
+    monkeypatch.delenv("MATERIAL_MODEL_STREAM", raising=False)
     mocked_requests = []
     revoke_during_model_request = False
 
-    def organize(endpoint, **options):
-        mocked_requests.append(endpoint)
+    def organize(request):
+        mocked_requests.append(str(request.url))
         if revoke_during_model_request:
             with app.state.sessions() as session:
                 relation = session.scalar(
@@ -165,14 +339,18 @@ def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
                 )
                 relation.valid_to = "2000-01-01T00:00:00+00:00"
                 session.commit()
-        assert options["timeout"] == 120 and options["follow_redirects"] is False
-        source = json.loads(options["json"]["messages"][1]["content"])
+        assert request.headers["authorization"] == "Bearer test-key"
+        body = json.loads(request.content)
+        assert body["stream"] is True
+        assert body["model"] == "test-model"
+        assert body["response_format"] == {"type": "json_object"}
+        source = json.loads(body["messages"][1]["content"])
         assert [(page["id"], page["text"]) for page in source["pages"]] == [
             (f"{file_id}:p1", text),
             (f"{file_id}:p2", ""),
         ]
         identity = {"pageId": f"{file_id}:p1", "quote": ids["student1"]}
-        training = {"pageId": f"{file_id}:p1", "quote": "completed research training"}
+        training = {"pageId": f"{file_id}:p1", "quote": training_text}
         observation = {
             "id": "training",
             "metric": "training",
@@ -181,40 +359,44 @@ def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
             "date": "2026-02-01",
             "evidence": [training],
         }
-        coverage = {"pageId": f"{file_id}:p1", "quote": "Complete annual record"}
+        coverage = {
+            **observation,
+            "date": None,
+            "coveragePeriod": "2025-2026",
+            "evidence": [{"pageId": f"{file_id}:p1", "quote": coverage_text}],
+        }
         facts = {
             "studentId": ids["student1"],
             "identityEvidence": [identity],
             "observations": [
                 observation,
                 {
-                    **observation,
+                    **coverage,
                     "id": "training-list",
                     "metric": "training_complete",
-                    "evidence": [coverage],
                 },
                 {
-                    **observation,
+                    **coverage,
                     "id": "submission-list",
                     "metric": "submission_complete",
-                    "evidence": [coverage],
                 },
             ],
         }
         organized = {**facts, "observations": [], "unresolved": [], "ruleFacts": facts}
+        content = json.dumps(organized)
+        events = [
+            {"choices": [{"delta": {"content": content[:101]}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": content[101:]}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ]
         return httpx.Response(
             200,
-            json={
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {"content": json.dumps(organized)},
-                    }
-                ]
-            },
+            headers={"content-type": "text/event-stream"},
+            text="".join(f"data: {json.dumps(event)}\n\n" for event in events)
+            + "data: [DONE]\n\n",
         )
 
-    monkeypatch.setattr(httpx, "post", organize)
+    patch_model(monkeypatch, organize)
     assert TestClient(app).post(url, json=options).status_code == 401
     assert teacher.post(url, json=options).status_code == 404
     assert student.post(url, json={"period": "2025-2026"}).status_code == 422
@@ -243,7 +425,15 @@ def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
         ("native", "accepted"),
         ("native", "failed"),
     ]
-    quote = "completed research training"
+    assert [fact["date"] for fact in result["bundle"]["facts"]["observations"]] == [
+        "2026-02-01",
+        None,
+        None,
+    ]
+    assert [
+        fact.get("coveragePeriod") for fact in result["bundle"]["facts"]["observations"]
+    ] == [None, "2025-2026", "2025-2026"]
+    quote = training_text
     start = text.index(quote)
     assert result["bundle"]["evidenceIndex"][:1] == [
         {

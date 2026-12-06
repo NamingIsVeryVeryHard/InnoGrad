@@ -50,6 +50,20 @@ export INNOGRAD_TEACHER_TOKEN='<当前教师的session值>'
 
 如果项目已有 DSH patch 文件，把 `mcp-innograd` 插件加入现有 `insert` 列表。不要重复创建相同的 `id`。
 
+在教师专用的 DSH Web 实例中，可以在同一 patch 中加入以下标准会话配置。教师按姓名或学号提问，DSH 使用上面注册的 MCP 查询，在答复里展示画像页链接。这个配置会替换该实例标准模式的插件列表。
+
+```yaml
+- id: preset-standard
+  config:
+    id: standard
+    order: 1
+    plugins:
+      - id: persona
+        name: '@deepseek-ai/dsh-persona'
+        config:
+          prefix: 你是教师的研究生培养助手。根据授权的查询结果回答。教师询问画像时，附上本次返回的画像页链接。对未涵盖的数据说明范围；查不到指定学生时，请教师澄清。
+```
+
 启动 DSH Web。
 
 ```sh
@@ -173,7 +187,7 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 
 姓名匹配到多名学生时，工具返回 `candidates`。让教师根据候选中的学号选择学生，再用选中的 `student_id` 重新调用工具。
 
-在 DSH Web 中打开原件前，先在同一个浏览器中登录 InnoGrad。然后点击画像或论文列表中的 `files[].download_url`。浏览器使用 InnoGrad 登录 Cookie 下载文件。
+教师可以直接问「明天要和这名学生谈一谈，帮我看看最近的成长情况」。`portrait.portrait_url` 打开该生的成长画像，`records[].files[].download_url` 下载支撑某条成果的原件。浏览器需要登录同一个有指导权限的 InnoGrad 教师账号，打开链接时服务端会重新核对权限。
 
 如果客户端代码自己下载文件，请使用当前教师的 Bearer token 发起 `GET` 请求。
 

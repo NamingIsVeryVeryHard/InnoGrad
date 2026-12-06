@@ -1,12 +1,12 @@
 """Optional model suggestions. Failure never becomes a fake successful score."""
 import json
-import os
 import time
 from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .annual import DIMENSIONS, score_annual
 from .rules import score_scholarship, totals, clean
+from ..model_client.requests import assessment_headers
 from ..submissions.review import Check, Evidence, validate_evidence
 
 
@@ -57,10 +57,10 @@ class ScholarshipSuggestion(Strict):
 
 
 def request_structured(config, payload, instruction):
+    headers = assessment_headers(config)
     if config["mode"] == "chat":
         from ..model_client.transport import chat_json
-        return chat_json(config, payload, instruction)
-    headers = {"Authorization": "Bearer " + os.environ["AI_API_KEY"]} if os.getenv("AI_API_KEY") else {}
+        return chat_json(config, payload, instruction, headers=headers)
     url = config["base_url"].rstrip("/") + "/review"
     body = {"schema_version": "1.0", "instruction": instruction, "input": payload}
     with httpx.Client(timeout=httpx.Timeout(90, connect=10), follow_redirects=False) as client:
@@ -191,12 +191,16 @@ def suggest(pack, config, blocks, progress=None):
                 "rules": rules, "output_schema": ScholarshipSuggestion.model_json_schema()}
         instruction = common + (
             "客观分论文28、专利6、竞赛6已锁定，不得修改。只评7个主观小分："
-            "方向strategy0-12，智能教育相关8-10，明确国家/学校战略10-12；"
+            "方向strategy0-12，智能教育相关8-10，明确国家/学校战略10-12。"
+            "战略对接须有对应的表单原文；项目行政级别只用于importance，不能据此推断战略对接。"
             "贡献contribution0-12，负责人10-12、核心7-9、一般4-6、模糊1-3；"
             "importance0-10，国家重大9-10、省部7-8、研究院校级5-6、一般2-4；"
-            "completion0-6，上线结题5-6、原型3-4、在研1-2。"
+            "completion0-6，已上线或已结题均可作为5-6分的依据，仅有原型3-4、在研1-2。"
             "student_work0-8：主席书记4/项、班长团支书3/项、部长秘书2/项、委员1.5/项、一般1/项；"
             "social_service0-4按志愿公益服务投入；application0-8：国家平台7-8、上线5-6、试点3-4、潜力1-2。"
+            "research_reason分别说明项目结题状态和成果实际应用阶段，并保留原文已明确的状态。"
+            "按材料已证实的应用阶段定档，直接列出支撑该档位的原文事实。未涉及的更高档位无需逐项排除；"
+            "只有原文明示‘未上线’等否定信息，才可将其作为项目事实写入理由。"
             "strategy/contribution/importance/completion/application仅从research_application提取；"
             "student_work/social_service仅从student_service提取。空白或无必须0，平均成绩不计分。")
         value, repaired = validated_request(config, data, instruction, ScholarshipSuggestion.model_validate)
@@ -228,6 +232,8 @@ def suggest(pack, config, blocks, progress=None):
         "未给课程学分要求不得判不达标。文献阅读50篇和投稿1次是建议。"
         "每一项肯定事实必须在source_ids中选择直接支持该事实的原文片段编号（例如B0001），不得创造编号。"
         "不要自行输出quote、evidence或文件标识，程序会从对应编号取回原文和页码。每项通常选1至3个真正相关片段。"
+        "科研训练的basis应写明材料记载的已完成训练和实际投稿。有实际投稿记录时，写明投稿事实及原文所载投稿日期。"
+        "逐字保留所引事件的日期及其精度，核对日期与事件的对应关系。原文未注明日期时，不补写日期。"
         "parser含rapidocr的片段来自图片识别，可能有错字、断行或表格错位；数字或姓名不确定时说明需核对，不臆造修正。"
         "grade_known只有报告明确写明博士年级时为true，不依据学号或当前年份猜测。goal_count只统计明确本年度目标，下一年度计划不能冒充本年度完成。"
         "无法提取应标记false并说明，不能假定完成。AI辅助写作仅输出风险提示，不作身份或作弊认定。")

@@ -100,8 +100,9 @@ _DEFINITIONS = {
     "list_papers": (_ListInput, "分页列出论文申报记录或去重学生。列出「这些论文」时照传上一轮统计的筛选条件，"
                     "包括年份和学位。仅在教师选定某个分组时使用该组的 drilldown.arguments。"
                     "items 中的 student_id 可查画像，files 中的 download_url 指向原件。"),
-    "get_student_portrait": (_PortraitInput, "用学生 ID、姓名或学号中的一项查询学生画像及已归档论文原件。"
-                             "如匹配多人，展示 candidates 中的学号供教师区分，再用选中的 student_id 查询。"),
+    "get_student_portrait": (_PortraitInput, "按教师提供的姓名、学号或学生 ID 查询成长画像。"
+                             "回答画像问题时附上 portrait.portrait_url 的 Markdown 链接，原件链接仅用于下载附件。"
+                             "匹配多人时请教师根据 candidates 中的学号区分，再查询所选学生。"),
     **{name: (category.model, category.description) for name, category in ACHIEVEMENT_TOOLS.items()},
 }
 TOOLS = [
@@ -149,13 +150,15 @@ def _payload(result, params, base_url):
     portrait = result.portrait.model_dump(
         exclude={"portrait_url": True, "records": {"__all__": {"source_id", "field_pointers"}}}, exclude_none=True,
     )
+    portrait["portrait_url"] = f"{base_url}/prototype/?student={portrait['student_id']}#portraits"
     portrait["grade"] = portrait.pop("year")
     for record in portrait["records"]:
         for file in record["files"]:
             file["download_url"] = base_url + file["download_url"]
     return data | {
         "portrait": portrait,
-        "summary": f"{portrait['student_name']}的画像中有 {portrait['counts']['paper_records']} 条论文记录。",
+        "summary": (f"{portrait['student_name']}的画像中有 {portrait['counts']['paper_records']} 条论文记录。"
+                    f"[查看这位学生的成长画像]({portrait['portrait_url']})"),
     }
 
 

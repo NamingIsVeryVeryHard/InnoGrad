@@ -74,6 +74,50 @@ export function achievementStatusSummary(kind, form, taskPeriod = "") {
   return taskPeriod || "—";
 }
 
+function orderedMembers(members) {
+  return [...members].sort((a, b) => (a?.order || 0) - (b?.order || 0));
+}
+
+export function memberNames(members) {
+  return Array.isArray(members)
+    ? orderedMembers(members)
+        .map((member) => (typeof member === "string" ? member : member?.name))
+        .join("\n")
+    : String(members || "");
+}
+
+export function updateTeamMembers(text, previous) {
+  const names = text
+    .split(/[\r\n,，、]+/)
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (!Array.isArray(previous))
+    return names.map((name, index) => ({ name, order: index + 1 }));
+  if (text === memberNames(previous)) return previous;
+
+  const byName = new Map();
+  for (const member of orderedMembers(previous)) {
+    const name = typeof member === "string" ? member : member?.name;
+    const matches = byName.get(name) || [];
+    matches.push(member);
+    byName.set(name, matches);
+  }
+  const nameCounts = new Map();
+  for (const name of names)
+    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  for (const [name, members] of byName) {
+    if (members.length !== nameCounts.get(name)) byName.delete(name);
+  }
+  return names.map((name, index) => {
+    const member = byName.get(name)?.shift();
+    return {
+      ...(typeof member === "object" ? member : {}),
+      name,
+      order: index + 1,
+    };
+  });
+}
+
 function holdersToText(holders) {
   if (Array.isArray(holders)) return holders.join("\n");
   return String(holders || "");

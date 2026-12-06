@@ -51,6 +51,9 @@ class Observation(BaseModel):
     event_id: str = Field(alias="eventId", min_length=1, max_length=300)
     value: bool | None
     date: str | None
+    coverage_period: str | None = Field(
+        default=None, alias="coveragePeriod", min_length=1, max_length=100
+    )
     evidence: list[Evidence] = Field(min_length=1, max_length=20)
 
     @field_validator("date")

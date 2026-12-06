@@ -26,6 +26,7 @@ from .db import (
     connect,
     now,
 )
+from .model_client.innoagent import InnoAgentError
 from .submissions.review import Check, analyze
 from .submissions import commands
 
@@ -160,6 +161,8 @@ def run_ai(factory, root=None, processor=None):
         if result.rowcount != 1:
             return False
         ident, pack, config = job.id, job.input_pack, job.config
+        if config.get("mode") == "innoagent" and not is_assessment:
+            pack = {**pack, "kind": session.get(Submission, job.submission_id).kind}
     started = time.monotonic()
     phases = []
     partial = {}
@@ -218,7 +221,9 @@ def run_ai(factory, root=None, processor=None):
         }
     except Exception as exc:
         # Only expose fixed categories and HTTP status, never response or document content.
-        if isinstance(exc, httpx.HTTPStatusError):
+        if isinstance(exc, InnoAgentError):
+            reason = str(exc)
+        elif isinstance(exc, httpx.HTTPStatusError):
             reason = f"模型服务拒绝请求（HTTP {exc.response.status_code}）"
         elif isinstance(exc, httpx.TimeoutException):
             reason = "等待模型服务响应超时"

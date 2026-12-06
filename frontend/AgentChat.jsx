@@ -73,7 +73,7 @@ export function AgentChat() {
       setTeacherSession(canAsk ? next : null);
       setDraft("");
       setMessages([]);
-      setOpen(false);
+      if (!next?.initial) setOpen(false);
       setWide(false);
     };
     element.addEventListener("agent:reply", receive);
