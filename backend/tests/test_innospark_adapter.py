@@ -5,9 +5,10 @@ import time
 import httpx
 import pytest
 
-from app import model_transport, assessment_agent
-from app.annual_assessment import DIMENSIONS, annual_requirements
-from app.model_settings import load_model_settings
+from app.model_client import transport as model_transport
+from app.assessments import agent as assessment_agent
+from app.assessments.annual import DIMENSIONS, annual_requirements
+from app.model_client.settings import load_model_settings
 
 
 def config():
@@ -100,7 +101,7 @@ def test_annual_repairs_schema_once_then_scores(monkeypatch):
 
 
 def test_assessment_uses_single_semantic_pipeline(monkeypatch):
-    from app import review
+    from app.submissions import review
     monkeypatch.setattr(review, "invoke_model", lambda *a: pytest.fail("must not call generic model first"))
     monkeypatch.setattr(assessment_agent, "suggest", lambda *a: {"total": 70, "facts": []})
     pack = {"files": [], "snapshot": {"form": {"title": "测试", "summary": "测试", "plan": "测试"}, "requirements": annual_requirements()}}

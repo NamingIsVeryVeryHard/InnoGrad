@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .model_settings import load_model_settings
+from .model_client.settings import load_model_settings
 
 load_model_settings()
 
@@ -22,7 +22,7 @@ from fastapi import APIRouter
 
 from .access import authenticated, get_session, scope_ids
 from .access import router as access_router
-from .assessment_api import router as assessment_router
+from .assessments.api import router as assessment_router
 from .cultivation import router as cultivation_router
 from .db import (
     AIJob,
@@ -37,8 +37,8 @@ from .db import (
     WorkerHeartbeat,
     connect,
 )
-from .growth import router as growth_router
-from .materials import router as materials_router
+from .growth.api import router as growth_router
+from .materials.api import router as materials_router
 from .submissions import commands
 from .submissions.api import router as submissions_router
 from .teacher_agent.api import (

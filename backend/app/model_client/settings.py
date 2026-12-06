@@ -5,7 +5,7 @@ from dotenv import dotenv_values, load_dotenv
 
 
 def load_model_settings(env_file=None):
-    env_file = Path(env_file or Path(__file__).resolve().parents[1] / ".env")
+    env_file = Path(env_file or Path(__file__).resolve().parents[2] / ".env")
     load_dotenv(env_file)
     source = os.getenv("AI_CONFIG_FILE", "")
     if source and os.getenv("AI_MODE", "rules") != "rules":

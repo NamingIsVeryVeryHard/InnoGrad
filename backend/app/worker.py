@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import and_, or_, select, update
 
 from .access import can_read
-from .assessment_rules import ASSESSMENT_KINDS
+from .assessments.rules import ASSESSMENT_KINDS
 from .db import (
     AIJob,
     Archive,
@@ -26,7 +26,7 @@ from .db import (
     connect,
     now,
 )
-from .review import Check, analyze
+from .submissions.review import Check, analyze
 from .submissions import commands
 
 
@@ -289,7 +289,7 @@ def drain(factory, limit=100):
 
 
 def main():
-    from .model_settings import load_model_settings
+    from .model_client.settings import load_model_settings
 
     load_model_settings()
     parser = argparse.ArgumentParser()

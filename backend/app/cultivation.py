@@ -17,8 +17,8 @@ from .db import (
     uid,
     now,
 )
-from .annual_assessment import annual_requirements
-from .assessment_rules import BUILTIN_RULES
+from .assessments.annual import annual_requirements
+from .assessments.rules import BUILTIN_RULES
 from .access import (
     active_supervision,
     Input,

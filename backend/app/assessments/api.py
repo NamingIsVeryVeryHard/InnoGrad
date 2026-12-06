@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from pydantic import Field
 from sqlalchemy import and_, func, select
 
-from .access import (
+from ..access import (
     Input,
     audit,
     authenticated,
@@ -20,9 +20,9 @@ from .access import (
     replay,
     supervised_students,
 )
-from .annual_assessment import DIMENSIONS, PROFILE_NAMES, PROFILES
-from .assessment_rules import ASSESSMENT_KINDS, SCORE_FIELDS
-from .db import (
+from .annual import DIMENSIONS, PROFILE_NAMES, PROFILES
+from .rules import ASSESSMENT_KINDS, SCORE_FIELDS
+from ..db import (
     Archive,
     AssessmentReview,
     Assignment,
@@ -32,8 +32,8 @@ from .db import (
     User,
     Version,
 )
-from .submissions import commands
-from .submissions.queries import assessment_job_status, latest_suggestion
+from ..submissions import commands
+from ..submissions.queries import assessment_job_status, latest_suggestion
 
 router = APIRouter()
 

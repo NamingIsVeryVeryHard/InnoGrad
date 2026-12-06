@@ -8,9 +8,9 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from app import document_ocr
-from app.materials import parse_file
-from app.assessment_agent import safe_error
+from app.ocr import client as document_ocr
+from app.materials.parsing import parse_file
+from app.assessments.agent import safe_error
 
 
 def metadata(path, media_type="application/pdf"):

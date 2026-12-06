@@ -13,13 +13,13 @@ from sqlalchemy.orm import Session, aliased, load_only
 
 from ..access import active_supervision, can_read, relation, scope_ids
 from ..db import AIJob, Archive, Decision, File, PortraitSnapshot, StudentProfile, Submission, Supervision, User, Version, now
-from ..growth import FIELDS
+from ..growth.portraits import FIELDS
 from .contract import (
     METRIC_CATALOG, PAPER_STATUS_DATE_FIELD, SUBJECT_FIELDS, BreakdownRow, ClarificationPrompt,
     DisambiguationCandidate, EvidenceFile, EvidenceLinks, EvidenceSource, FieldPointer, ForbiddenRoleError,
     MetricCard, Pagination, PaperQuerySpec, PaperRecordItem, PortraitCounts,
     PortraitPaperRecord, QueryPatch, ResourceNotFoundError, ResultEnvelope, ResultSummary, StudentPortraitPanel,
-    StudentSummaryItem, TeacherRef, VisibleReviewStatus,
+    StudentSummaryItem, TeacherRef, VisibleReviewStatus, year_aliases,
 )
 
 
@@ -66,7 +66,11 @@ def _roster(session, ids, filters):
     columns = [column.label(field) for field, column in _STUDENT_COLUMNS.items()]
     query = _students(ids, *columns).where(User.role == "student").order_by(User.name, User.id)
     for predicate in filters:
-        if predicate.field in _STUDENT_COLUMNS:
+        if predicate.field == "year":
+            values = predicate.value if predicate.operator == "in" else [predicate.value]
+            aliases = {alias for value in values for alias in year_aliases(value)}
+            query = query.where(_STUDENT_COLUMNS["year"].in_(sorted(aliases)))
+        elif predicate.field in _STUDENT_COLUMNS:
             query = query.where(_sql_filter(_STUDENT_COLUMNS[predicate.field], predicate))
     return {row["student_id"]: row for row in session.execute(query).mappings()}
 
@@ -228,7 +232,9 @@ def _metrics(papers):
 def _breakdown(papers, spec):
     groups = defaultdict(list)
     for paper in papers:
-        groups[tuple(getattr(paper.item, field) for field in spec.group_by)].append(paper)
+        values = tuple(year_aliases(paper.item.year)[0] if field == "year" else getattr(paper.item, field)
+                       for field in spec.group_by)
+        groups[values].append(paper)
     breakdown = []
     for values, records in sorted(groups.items()):
         key = dict(zip(spec.group_by, values))
@@ -300,14 +306,14 @@ def _page(papers, spec, roster):
                                          total=len(groups), has_more=end < len(groups))
 
 
-def _evidence_files(session, papers):
+def _evidence_files(session, file_ids_by_submission):
     files_by_submission = {}
-    file_ids = {fid for paper in papers for fid in paper.file_ids}
+    file_ids = {fid for ids in file_ids_by_submission.values() for fid in ids}
     if file_ids:
         query = (select(File.id, File.submission_id, File.name, File.media_type, File.size, File.sha256)
                  .join(Submission, Submission.id == File.submission_id)
                  .where(File.id.in_(file_ids), File.owner_id == Submission.student_id, File.status == "ready",
-                        File.submission_id.in_({paper.item.submission_id for paper in papers})))
+                        File.submission_id.in_(file_ids_by_submission)))
         for row in session.execute(query):
             files_by_submission[row.submission_id, row.id] = EvidenceFile(
                 file_id=row.id, name=row.name, media_type=row.media_type, size=row.size, sha256=row.sha256,
@@ -327,7 +333,7 @@ def _verification(item):
 
 
 def _sources(session, papers):
-    files_by_submission = _evidence_files(session, papers)
+    files_by_submission = _evidence_files(session, {paper.item.submission_id: paper.file_ids for paper in papers})
     sources = {}
     for paper in papers:
         item = paper.item

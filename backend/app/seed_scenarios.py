@@ -31,8 +31,8 @@ from .db import (
     now,
 )
 from .access import password_hash
-from .growth import ensure_snapshot
-from .growth import warning_candidates
+from .growth.portraits import ensure_snapshot
+from .growth.warnings import warning_candidates
 
 BATCH = "innograd-synthetic-cohort-v1"
 STUDENTS = [

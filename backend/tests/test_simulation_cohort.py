@@ -12,7 +12,8 @@ from app.db import (
     WarningAction,
     StudentProfile,
 )
-from app.growth import dashboard_data, warnings_for
+from app.growth.overview import dashboard_data
+from app.growth.warnings import warnings_for
 from app.access import verify
 from test_workflow import env
 

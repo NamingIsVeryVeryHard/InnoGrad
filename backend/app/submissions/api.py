@@ -18,15 +18,17 @@ from ..access import (
     audit,
     authenticated,
     error,
+    find_login,
     finish,
     get_session,
     get_sub,
+    login_user,
     relation,
     replay,
 )
-from ..agent_runtime import job_config
-from ..assessment_rules import ASSESSMENT_KINDS
-from ..document_ocr import ocr_available
+from ..model_client.requests import job_config
+from ..assessments.rules import ASSESSMENT_KINDS
+from ..ocr.client import ocr_available
 from ..db import (
     AIJob,
     Assignment,
@@ -239,12 +241,13 @@ async def upload(
 
 
 @router.get("/api/v1/files/{ident}/download")
-def download(
-    ident: str,
-    request: Request,
-    user=Depends(authenticated),
-    session=Depends(get_session),
-):
+def download(ident: str, request: Request, session=Depends(get_session)):
+    authorization = request.headers.get("Authorization")
+    if authorization is None:
+        user = authenticated(request, session)
+    else:
+        scheme, _, token = authorization.partition(" ")
+        user = login_user(session, find_login(session, token if scheme.lower() == "bearer" else None))
     row = session.get(File, ident)
     if not row:
         error(404, "文件不存在")
@@ -571,7 +574,7 @@ def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_sessi
     current = sub.current_version_id == row.version_id and (
         sub.status == "pending_review" or used_for_archive
     )
-    from ..review import assess
+    from .review import assess
     from .queries import material_outcome
 
     return {

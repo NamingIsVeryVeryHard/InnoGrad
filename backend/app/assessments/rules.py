@@ -80,7 +80,7 @@ class MidtermForm(StrictForm):
 
 def requirements(kind):
     if kind == "midterm":
-        from .annual_assessment import annual_requirements
+        from .annual import annual_requirements
         return annual_requirements()
     if kind != "scholarship":
         raise ValueError("不支持的评审类别")
@@ -211,7 +211,7 @@ def totals(scores):
 def preview(kind, form, rules):
     if kind == "scholarship":
         return score_scholarship(form)
-    from .annual_assessment import DIMENSIONS
+    from .annual import DIMENSIONS
     return {"rule_version": rules["version"], "source": "pending", "total": None,
             "dimensions": [{"name": name, "information": None, "target": None, "score": None,
                             "weight": rules["weights"][name], "basis": "尚未完成语义审核"}
@@ -220,7 +220,7 @@ def preview(kind, form, rules):
 
 
 def final_result(kind, body, rules):
-    from .annual_assessment import DIMENSIONS, js_round
+    from .annual import DIMENSIONS, js_round
 
     if kind == "scholarship":
         if set(body.scores) != set(SCORE_FIELDS) or body.dimensions:

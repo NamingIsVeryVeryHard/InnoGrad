@@ -8,8 +8,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..access import can_read, relation
-from ..agent_runtime import job_config
-from ..assessment_rules import ASSESSMENT_KINDS, final_result
+from ..model_client.requests import job_config
+from ..assessments.rules import ASSESSMENT_KINDS, final_result
 from ..db import (
     AIJob,
     Archive,
@@ -335,7 +335,7 @@ def decide(session, actor, submission_id, expected_lock, version_id, outcome, op
     if sub.status != "pending_review" or sub.current_version_id != version_id:
         raise CommandError(409, "该版本不再等待复核")
     if os.getenv("REVIEW_WORKFLOW", "manual") == "agent":
-        from ..review import assess
+        from .review import assess
 
         latest = session.scalar(latest_review_job(sub.id, version_id))
         if not latest or assess(latest)[0] != "exception":
@@ -429,7 +429,7 @@ def _record_decision(
 
 
 def apply_auto_decision(session, job):
-    from ..review import assess
+    from .review import assess
 
     if job.config.get("workflow") != "agent":
         return
@@ -594,7 +594,7 @@ def open_progress_update(session, actor, submission_id, expected_lock, reason):
 
 
 def archive_approved(session, event):
-    from ..growth import ensure_snapshot
+    from ..growth.portraits import ensure_snapshot
 
     decision = session.get(Decision, event.payload["decision_id"])
     version = session.get(Version, event.payload["version_id"])

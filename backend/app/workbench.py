@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from .access import authenticated, get_session, get_sub, supervised_students
 from .db import Assignment, FollowUp, StudentProfile, Submission, Task, User, Version
-from .growth import warnings_for
+from .growth.warnings import warnings_for
 
 router = APIRouter(prefix="/api/v1/workbench")
 

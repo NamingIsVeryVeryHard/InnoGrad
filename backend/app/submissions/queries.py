@@ -5,7 +5,7 @@ from collections import defaultdict
 from sqlalchemy import and_, func, select
 
 from ..access import supervised_students
-from ..assessment_rules import preview
+from ..assessments.rules import preview
 from ..db import (
     AIJob,
     Archive,
@@ -16,7 +16,7 @@ from ..db import (
     Submission,
     Version,
 )
-from ..review import assess
+from .review import assess
 
 
 def latest_review_job(submission_id, version_id):

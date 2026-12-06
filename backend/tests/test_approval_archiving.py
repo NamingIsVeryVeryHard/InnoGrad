@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from app import growth
+from app.growth import portraits
 from app.db import (
     AIJob,
     Archive,
@@ -264,9 +264,9 @@ def test_archive_interruption_and_concurrent_retry_preserve_frozen_files(
         original(*args)
         raise RuntimeError("interrupted before archive commit")
 
-    original = growth.ensure_snapshot
+    original = portraits.ensure_snapshot
     with monkeypatch.context() as patch:
-        patch.setattr(growth, "ensure_snapshot", interrupted)
+        patch.setattr(portraits, "ensure_snapshot", interrupted)
         with pytest.raises(RuntimeError, match="interrupted before archive commit"):
             drain(app.state.sessions)
     assert student.get(url).json()["status"] == "approved"

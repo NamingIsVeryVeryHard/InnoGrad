@@ -1,4 +1,4 @@
-"""Teacher browser routes and stateless Streamable HTTP for the MCP paper tool."""
+"""教师浏览器路由，以及供 Pi 和 DSH 使用的无状态 MCP 接口。"""
 
 import json
 from functools import cached_property
@@ -7,11 +7,12 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..access import authenticated, get_session
+from ..access import authenticated, find_login, get_session, login_user
 from ..db import User
 from .contract import (
     MCP_QUERY_TOOL,
@@ -31,13 +32,14 @@ from .contract import (
     export_schemas,
 )
 from .conversation import ActorContext, TeacherQueryEngine
+from .dsh_tools import TOOLS as DSH_TOOLS, call_tool
 from .planner import PlanRequest, PlanResult, QueryPlanner, build_planner, teacher_agent_config
 
 
 PREFIX = "/api/v1/teacher-agent"
 router = APIRouter(prefix=PREFIX, tags=["teacher-agent"])
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=100)]
-TurnBearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
+McpBearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 
 
 class _ConfiguredPlanner:
@@ -129,7 +131,7 @@ def query(
 
 @router.post("/mcp")
 @router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
-async def mcp(request: Request, authorization: TurnBearer, engine: TeacherEngine) -> Response:
+async def mcp(request: Request, authorization: McpBearer, engine: TeacherEngine) -> Response:
     return await handle_mcp(request, engine, authorization.credentials if authorization else None)
 
 @router.post("/conversations", status_code=201)
@@ -236,6 +238,31 @@ async def _call_paper_tool(engine, request_id, params, token):
     return _result(request_id, _tool_result({**view, "metric_refs": references}))
 
 
+def _list_tools(sessions, token):
+    if not token:
+        return [PAPER_TOOL]
+    with sessions() as session:
+        login = find_login(session, token)
+        if login is None:
+            return [PAPER_TOOL]
+        ActorContext.from_user(login_user(session, login))
+        return DSH_TOOLS
+
+
+def _call_dsh_tool(sessions, token, name, arguments, base_url):
+    with sessions.begin() as session:
+        user = login_user(session, find_login(session, token))
+        ActorContext.from_user(user)
+        try:
+            return _tool_result(call_tool(session, user, name, arguments, base_url))
+        except ValidationError as error:
+            issues = [{"field": ".".join(map(str, issue["loc"])), "message": issue["msg"]}
+                      for issue in error.errors(include_input=False, include_url=False)]
+            return _tool_result({"code": "INVALID_ARGUMENTS", "issues": issues}, is_error=True)
+        except TeacherAgentError as error:
+            return _tool_result({"code": error.code, "message": str(error)}, is_error=True)
+
+
 async def handle_mcp(request: Request, engine: TeacherQueryEngine, token: str | None) -> Response:
     if "origin" in request.headers:
         return _error(None, -32600, "Origin not allowed", status=403)
@@ -280,7 +307,15 @@ async def handle_mcp(request: Request, engine: TeacherQueryEngine, token: str | 
     if method == "ping":
         return _result(request_id, {})
     if method == "tools/list":
-        return _result(request_id, {"tools": [PAPER_TOOL]})
+        tools = await run_in_threadpool(_list_tools, engine.sessions, token)
+        return _result(request_id, {"tools": tools})
     if method == "tools/call":
+        name = params.get("name")
+        if any(tool["name"] == name for tool in DSH_TOOLS):
+            result = await run_in_threadpool(
+                _call_dsh_tool, engine.sessions, token, name, params.get("arguments", {}),
+                str(request.base_url).rstrip("/"),
+            )
+            return _result(request_id, result)
         return await _call_paper_tool(engine, request_id, params, token)
     return _error(request_id, -32601, "Method not found")

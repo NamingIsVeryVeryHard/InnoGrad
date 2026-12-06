@@ -12,7 +12,7 @@ from urllib.parse import urlparse, urlsplit
 from typing import Any, Literal
 from functools import partial
 
-from .. import assessment_rules
+from ..assessments import rules as assessment_rules
 
 SubmissionKind = Literal[
     "paper",

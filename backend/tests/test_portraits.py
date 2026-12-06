@@ -174,7 +174,7 @@ def test_correction_preserves_old_snapshot_and_duplicate_event(env):
 
 def test_portrait_failure_rolls_back_archive(env, monkeypatch):
     from test_workflow import submitted
-    from app import growth
+    from app.growth import portraits
     import pytest
 
     app, c, ids = env
@@ -189,18 +189,18 @@ def test_portrait_failure_rolls_back_archive(env, monkeypatch):
             "opinion": "合成测试通过",
         },
     )
-    original = growth.ensure_snapshot
+    original = portraits.ensure_snapshot
 
     def broken(*args):
         raise RuntimeError("synthetic failure")
 
-    monkeypatch.setattr("app.growth.ensure_snapshot", broken)
+    monkeypatch.setattr(portraits, "ensure_snapshot", broken)
     with pytest.raises(RuntimeError):
         drain(app.state.sessions)
     assert (
         c["student1"].get(f"/api/v1/submissions/{ident}").json()["status"] == "approved"
     )
-    monkeypatch.setattr("app.growth.ensure_snapshot", original)
+    monkeypatch.setattr(portraits, "ensure_snapshot", original)
     drain(app.state.sessions)
     assert (
         c["student1"].get(f"/api/v1/submissions/{ident}").json()["status"] == "archived"

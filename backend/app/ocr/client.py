@@ -36,9 +36,9 @@ def recognize(path, pages=None, timeout=OCR_BUDGET_SECONDS):
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "app.ocr_worker"], input=json.dumps(payload),
+            [sys.executable, "-m", "app.ocr.worker"], input=json.dumps(payload),
             text=True, encoding="utf-8", capture_output=True,
-            cwd=Path(__file__).resolve().parents[1], env=environment,
+            cwd=Path(__file__).resolve().parents[2], env=environment,
             timeout=min(timeout, OCR_BUDGET_SECONDS), **options,
         )
     except subprocess.TimeoutExpired as exc:

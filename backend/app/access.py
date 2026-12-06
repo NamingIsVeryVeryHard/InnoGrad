@@ -39,18 +39,22 @@ def error(code, message):
     raise HTTPException(code, message)
 
 
-def authenticated(request: Request, session=Depends(get_session)):
-    token = request.cookies.get("session", "")
-    login = (
-        session.get(LoginSession, hashlib.sha256(token.encode()).hexdigest())
-        if token
-        else None
-    )
-    if not login or login.expires_at < now():
+def find_login(session, token):
+    return session.get(LoginSession, hashlib.sha256(token.encode()).hexdigest()) if token else None
+
+
+def login_user(session, login):
+    if login is None or login.expires_at <= now():
         error(401, "请重新登录")
     user = session.get(User, login.user_id)
-    if not user or not user.enabled:
+    if user is None or not user.enabled:
         error(401, "账号不可用")
+    return user
+
+
+def authenticated(request: Request, session=Depends(get_session)):
+    login = find_login(session, request.cookies.get("session"))
+    user = login_user(session, login)
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         if not hmac.compare_digest(request.headers.get("X-CSRF-Token", ""), login.csrf):
             error(403, "请求校验失败，请重新登录")
@@ -88,6 +92,23 @@ def relation(session, teacher, student):
             active_supervision(),
         )
     )
+
+
+def visible_student(session, user, student_id):
+    student = session.get(User, student_id)
+    if (
+        student
+        and student.role == "student"
+        and (
+            student_id == user.id
+            or (
+                user.role in ("manager", "teacher")
+                and relation(session, user.id, student_id)
+            )
+        )
+    ):
+        return student
+    return None
 
 
 def can_read(session, user, sub):
@@ -194,10 +215,7 @@ def login(
 
 @router.get("/api/v1/me")
 def me(request: Request, user=Depends(authenticated), session=Depends(get_session)):
-    login = session.get(
-        LoginSession,
-        hashlib.sha256(request.cookies["session"].encode()).hexdigest(),
-    )
+    login = find_login(session, request.cookies["session"])
     return {
         "id": user.id,
         "name": user.name,
@@ -213,10 +231,7 @@ def logout(
     user=Depends(authenticated),
     session=Depends(get_session),
 ):
-    login = session.get(
-        LoginSession,
-        hashlib.sha256(request.cookies["session"].encode()).hexdigest(),
-    )
+    login = find_login(session, request.cookies["session"])
     session.delete(login)
     session.commit()
     response.delete_cookie("session")

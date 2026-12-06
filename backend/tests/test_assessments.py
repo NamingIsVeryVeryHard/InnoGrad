@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 from test_workflow import post
-from app.assessment_rules import score_scholarship, SCORE_FIELDS
-from app.annual_assessment import DIMENSIONS, PROFILES, annual_requirements, score_annual
-from app.review import assess
+from app.assessments.rules import score_scholarship, SCORE_FIELDS
+from app.assessments.annual import DIMENSIONS, PROFILES, annual_requirements, score_annual
+from app.submissions.review import assess
 from app.db import Supervision, Version
 from app.worker import drain, run_ai
 from app.db import AIJob
@@ -253,7 +253,7 @@ def test_rule_snapshot_is_frozen_and_revocation_blocks_export(app_env):
 
 
 def test_agent_scholarship_does_not_fill_empty_columns(monkeypatch):
-    from app import assessment_agent
+    from app.assessments import agent as assessment_agent
     monkeypatch.setattr(assessment_agent,"request_structured",lambda *a: {
         "strategy":12,"contribution":12,"importance":10,"completion":6,
         "student_work":8,"social_service":4,"application":8,"research_reason":"fake","service_reason":"fake"})
@@ -263,7 +263,7 @@ def test_agent_scholarship_does_not_fill_empty_columns(monkeypatch):
 
 
 def test_agent_facts_without_citations_rejected(monkeypatch):
-    from app import assessment_agent
+    from app.assessments import agent as assessment_agent
     monkeypatch.setattr(assessment_agent,"request_structured",lambda *a:{"dimensions":facts(),"ai_writing_note":"不作确定判定"})
     with pytest.raises(ValueError,match="原文引用"):
         assessment_agent.suggest({"snapshot":{"requirements":annual_requirements(),"form":midterm()}},{},[{"file_id":"f","page_number":1,"paragraph_id":None,"text":"synthetic"}])

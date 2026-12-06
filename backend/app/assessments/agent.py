@@ -5,9 +5,9 @@ import time
 from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from .annual_assessment import DIMENSIONS, score_annual
-from .assessment_rules import score_scholarship, totals, clean
-from .review import Check, Evidence, validate_evidence
+from .annual import DIMENSIONS, score_annual
+from .rules import score_scholarship, totals, clean
+from ..submissions.review import Check, Evidence, validate_evidence
 
 
 class Strict(BaseModel):
@@ -58,7 +58,7 @@ class ScholarshipSuggestion(Strict):
 
 def request_structured(config, payload, instruction):
     if config["mode"] == "chat":
-        from .model_transport import chat_json
+        from ..model_client.transport import chat_json
         return chat_json(config, payload, instruction)
     headers = {"Authorization": "Bearer " + os.environ["AI_API_KEY"]} if os.getenv("AI_API_KEY") else {}
     url = config["base_url"].rstrip("/") + "/review"
@@ -72,7 +72,7 @@ def request_structured(config, payload, instruction):
 
 
 def safe_error(exc):
-    from .document_ocr import DocumentTextError
+    from ..ocr.client import DocumentTextError
     if isinstance(exc, DocumentTextError):
         return str(exc) + "；本次尚未进入模型评分，请查看材料解析提示。"
     if isinstance(exc, httpx.HTTPStatusError):
@@ -96,7 +96,7 @@ def safe_error(exc):
 def validated_request(config, payload, instruction, validator):
     """One schema/citation repair, distinct from the bounded transport retry."""
     candidate = None
-    from .model_transport import report_progress
+    from ..model_client.transport import report_progress
     config = {**config, "_deadline": time.monotonic() + min(240, max(30, config.get("timeout_seconds", 180)))}
     for attempt in range(2):
         try:
@@ -201,7 +201,7 @@ def suggest(pack, config, blocks, progress=None):
             "student_work/social_service仅从student_service提取。空白或无必须0，平均成绩不计分。")
         value, repaired = validated_request(config, data, instruction, ScholarshipSuggestion.model_validate)
         parsed = value.model_dump()
-        from .assessment_rules import rounded
+        from .rules import rounded
         for key in ("strategy", "contribution", "importance", "completion", "application", "student_work", "social_service"):
             source = form["student_service"] if key in ("student_work", "social_service") else form["research_application"]
             base["scores"][key] = rounded(parsed[key]) if clean(source) else 0
@@ -211,7 +211,7 @@ def suggest(pack, config, blocks, progress=None):
         base["repaired"] = repaired
         base["warnings"] = ["模型只辅助后两类主观分；教师须核定。论文署名及官网检索尚非自动核验。"] + base["warnings"][1:]
         return base
-    from .document_ocr import DocumentTextError
+    from ..ocr.client import DocumentTextError
     if not blocks:
         raise DocumentTextError("附件未提取到可用于评审的正文，扫描件OCR可能未完成或图像不清晰")
     if sum(len(b["text"]) for b in blocks) > 180000:

@@ -8,8 +8,8 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import select
 
 from app.db import Supervision
-from app.materials import to_bundle
-from app.review import score_rules
+from app.materials.pipeline import to_bundle
+from app.materials.scoring import score_rules
 from test_workflow import env as submission_env, paper, post  # noqa: F401
 
 
