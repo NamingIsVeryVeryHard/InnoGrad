@@ -12,6 +12,7 @@ from ..model_client.requests import job_config
 from ..assessments.rules import ASSESSMENT_KINDS, final_result
 from ..db import (
     AIJob,
+    AnnualReview,
     Archive,
     AssessmentReview,
     Audit,
@@ -27,13 +28,14 @@ from ..db import (
     now,
     uid,
 )
+from . import annual
 from .forms import (
     ACHIEVEMENT_KINDS,
     default_requirements_for_kind,
     normalize_file_roles,
     validate_submission_form,
 )
-from .queries import latest_review_job, latest_suggestion
+from .queries import latest_review_job, latest_suggestion, operations_jobs
 
 
 class CommandError(Exception):
@@ -70,8 +72,18 @@ def _files_by_id(session, ids):
     }
 
 
-def _review_job(sub, version, actor_id, files, *, on_submit=False):
+def _review_job(
+    sub,
+    version,
+    actor_id,
+    files,
+    *,
+    on_submit=False,
+    clarifications=None,
+    workflow=None,
+):
     pack = {
+        "kind": sub.kind,
         "version_id": version.id,
         "snapshot": version.snapshot,
         "files": [
@@ -85,13 +97,26 @@ def _review_job(sub, version, actor_id, files, *, on_submit=False):
             for row in files
         ],
     }
+    if clarifications:
+        pack["clarifications"] = clarifications
     error = None
     try:
         config = job_config(ordinary=sub.kind not in ASSESSMENT_KINDS)
+        if workflow:
+            config["workflow"] = workflow
+        if (
+            sub.kind == "annual"
+            and config["workflow"] == "agent"
+            and config["mode"] not in annual.SEMANTIC_REVIEW_MODES
+        ):
+            raise ValueError("年度 Agent 服务未配置")
     except ValueError as exc:
         if not on_submit:
             raise CommandError(422, "AI 服务配置不完整，请联系管理员") from exc
-        config = {"mode": "disabled", "workflow": version.snapshot["review_workflow"]}
+        config = {
+            "mode": "disabled",
+            "workflow": workflow or version.snapshot["review_workflow"],
+        }
         error = "Agent 服务待配置或配置无效；材料已保存，配置完成后可重新启动审核"
     return AIJob(
         id=uid(),
@@ -118,11 +143,19 @@ def _visible_submission(session, actor, submission_id, *, owner=False):
     return sub, current_actor
 
 
-def submit(session, actor, submission_id, expected_lock, root):
+def submit(session, actor, submission_id, expected_lock, root, supplement=None):
     sub, actor = _visible_submission(session, actor, submission_id, owner=True)
     actor_id = actor.id
-    if sub.status not in ("draft", "returned"):
+    if not annual.can_edit(session, sub):
         raise CommandError(409, "当前状态不能提交")
+    current = (
+        session.get(Version, sub.current_version_id) if sub.current_version_id else None
+    )
+    _, prior_job, prior_issues = _annual_history(session, sub, current)
+    routed = current and annual.enabled(sub, current.snapshot, prior_job)
+    workflow = "agent" if routed else os.getenv("REVIEW_WORKFLOW", "manual")
+    if supplement and not routed:
+        raise CommandError(409, "只有启用 Agent 审核的年度报告可以提交疑点补证")
     draft = sub.draft
     task = session.get(Task, sub.task_id) if sub.task_id else None
     ids = list(dict.fromkeys(draft.get("file_ids", [])))
@@ -147,6 +180,36 @@ def submit(session, actor, submission_id, expected_lock, root):
         ):
             raise CommandError(422, "附件不可用或无权引用")
 
+    clarifications = []
+    if routed:
+        unresolved = [
+            i for i in prior_issues if i["state"] in ("needs_evidence", "returned")
+        ]
+        form_changed = form != current.snapshot["form"]
+        for issue in unresolved:
+            clarifications.append(
+                {
+                    "rule_id": issue["id"],
+                    "file_id": None,
+                    "page_number": None,
+                    "statement": issue["student_note"]
+                    or "请复核前一版本尚未核实的项目。",
+                    "form_changed": form_changed,
+                    "carried_issue": not issue["student_note"],
+                }
+            )
+        if supplement:
+            _active_issue(
+                unresolved,
+                supplement["issue_id"],
+                states=("needs_evidence", "returned"),
+            )
+            clarifications = [
+                i for i in clarifications if i["rule_id"] != supplement["issue_id"]
+            ]
+            clarifications.append(
+                {**_clarification(supplement, ids), "form_changed": form_changed}
+            )
     refs = []
     for ref_id in dict.fromkeys(draft.get("reference_ids", [])):
         ref = session.get(Submission, ref_id)
@@ -185,7 +248,7 @@ def submit(session, actor, submission_id, expected_lock, root):
         submission_id=sub.id,
         number=number,
         snapshot={
-            "review_workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+            "review_workflow": workflow,
             "correction_id": correction_id,
             "form": form,
             "file_ids": ids,
@@ -210,8 +273,18 @@ def submit(session, actor, submission_id, expected_lock, root):
     session.add(version)
     session.flush()
     job = _review_job(
-        sub, version, actor_id, [files[fid] for fid in ids], on_submit=True
+        sub,
+        version,
+        actor_id,
+        [files[fid] for fid in ids],
+        on_submit=True,
+        clarifications=clarifications,
+        workflow=workflow,
     )
+    session.add(job)
+    if annual.enabled(sub, version.snapshot, job):
+        session.flush()
+        session.add(AnnualReview(version_id=version.id, job_id=job.id))
     event = Outbox(
         id=uid(),
         kind="submission.version_created",
@@ -220,7 +293,6 @@ def submit(session, actor, submission_id, expected_lock, root):
     )
     session.add_all(
         [
-            job,
             event,
             Audit(actor_id=actor_id, action="version.submitted", object_id=version.id),
         ]
@@ -235,12 +307,308 @@ def submit(session, actor, submission_id, expected_lock, root):
     }
 
 
+def _annual_history(session, sub, version):
+    if not version or sub.kind != "annual":
+        return None, None, []
+    review, job = annual.review_job(session, sub, version)
+    issues = (
+        review.issues
+        if review
+        else (
+            annual.issues_from_report(job)
+            if job
+            and job.status == "succeeded"
+            and annual.report_complete(job.result or {})
+            else []
+        )
+    )
+    return review, job, issues
+
+
+def _active_issue(issues, issue_id, states=("needs_evidence",)):
+    for issue in issues:
+        if issue["id"] == issue_id and issue["state"] in states:
+            return issue
+    raise CommandError(409, "该疑点已变化或不能执行此操作")
+
+
+def _clarification(body, file_ids):
+    file_id = body.get("file_id")
+    page = body.get("page_number")
+    paragraph = body.get("paragraph_id")
+    if file_id and file_id not in file_ids:
+        raise CommandError(422, "请选择该提交版本的原件")
+    if (page is not None or paragraph) and not file_id:
+        raise CommandError(422, "指定原文位置时必须选择附件")
+    return {
+        "rule_id": body["issue_id"],
+        "statement": body["note"],
+        "file_id": file_id,
+        "page_number": page,
+        **({"paragraph_id": paragraph} if paragraph else {}),
+    }
+
+
+def _annual_current(session, actor, submission_id, version_id, *, student):
+    sub, actor = _visible_submission(session, actor, submission_id, owner=student)
+    if not student and not annual.adjudicator(actor, sub.reviewer_id):
+        raise CommandError(403, "没有争议项裁定权限")
+    if sub.current_version_id != version_id or sub.status != "pending_review":
+        raise CommandError(409, "该版本已变化或已处理")
+    version = session.get(Version, version_id)
+    review, job, issues = _annual_history(session, sub, version)
+    if not job or not annual.enabled(sub, version.snapshot, job):
+        raise CommandError(409, "该版本未启用年度报告分流")
+    return sub, version, review, job, issues
+
+
+def _save_annual(session, review, job, issues):
+    if review is None:
+        review = AnnualReview(version_id=job.version_id, job_id=job.id)
+        session.add(review)
+    else:
+        review.job_id = job.id
+    annual.set_issues(review, issues)
+    return review
+
+
+def supplement_annual(session, actor, submission_id, body):
+    sub, version, review, prior, issues = _annual_current(
+        session, actor, submission_id, body.version_id, student=True
+    )
+    issue = _active_issue(issues, body.issue_id)
+    if prior.status != "succeeded":
+        raise CommandError(409, "系统正在处理该版本，请稍后刷新")
+    clarification = _clarification(body.model_dump(), version.snapshot["file_ids"])
+    clarifications = {
+        item["rule_id"]: item for item in prior.input_pack.get("clarifications", [])
+    }
+    clarifications[body.issue_id] = clarification
+    cas(session, sub, body.expected_lock_version)
+    files = _files_by_id(session, version.snapshot["file_ids"])
+    job = _review_job(
+        sub,
+        version,
+        actor.id,
+        [files[fid] for fid in version.snapshot["file_ids"]],
+        on_submit=True,
+        workflow="agent",
+        clarifications=list(clarifications.values()),
+    )
+    session.add(job)
+    session.flush()
+    _save_annual(
+        session,
+        review,
+        job,
+        [
+            {**item, "student_note": body.note} if item is issue else item
+            for item in issues
+        ],
+    )
+    session.add(
+        Audit(actor_id=actor.id, action="annual_review.supplemented", object_id=job.id)
+    )
+    return {"id": job.id, "status": job.status, "lock_version": sub.lock_version}
+
+
+def appeal_annual(session, actor, submission_id, body):
+    sub, version, review, job, issues = _annual_current(
+        session, actor, submission_id, body.version_id, student=True
+    )
+    issue = _active_issue(issues, body.issue_id)
+    if annual.workflow_state(sub.status, review, job) not in (
+        "needs_evidence",
+        "disputed",
+    ):
+        raise CommandError(409, "系统正在处理该版本，请稍后刷新")
+    cas(session, sub, body.expected_lock_version)
+    _save_annual(
+        session,
+        review,
+        job,
+        [
+            {**item, "state": "disputed", "student_note": body.note}
+            if item is issue
+            else item
+            for item in issues
+        ],
+    )
+    session.add(
+        Audit(actor_id=actor.id, action="annual_review.appealed", object_id=version.id)
+    )
+    return {"state": "disputed", "lock_version": sub.lock_version}
+
+
+def decide_annual(session, actor, submission_id, body):
+    sub, version, review, job, issues = _annual_current(
+        session, actor, submission_id, body.version_id, student=False
+    )
+    issue = _active_issue(issues, body.issue_id, states=("disputed",))
+    cas(session, sub, body.expected_lock_version)
+    decision = dict(
+        outcome=body.outcome,
+        opinion=body.opinion,
+        reviewer_id=actor.id,
+        created_at=now(),
+    )
+    issues = [
+        {**item, "state": body.outcome, "decision": decision} if item is issue else item
+        for item in issues
+    ]
+    if job.status == "succeeded" and body.outcome == "approved":
+        issues = annual.issues_from_report(job, issues)
+    review = _save_annual(session, review, job, issues)
+    _finish_annual(session, sub, job, issues, actor_id=actor.id)
+    session.add(
+        Audit(actor_id=actor.id, action="annual_review.decided", object_id=version.id)
+    )
+    return {
+        "state": annual.workflow_state(sub.status, review, job),
+        "status": sub.status,
+        "lock_version": sub.lock_version,
+    }
+
+
+def _finish_annual(session, sub, job, issues, *, actor_id=None):
+    if any(issue["state"] == "disputed" for issue in issues):
+        return
+    if any(issue["state"] == "returned" for issue in issues):
+        if actor_id is not None:
+            _record_decision(
+                session,
+                sub,
+                sub.lock_version,
+                job.version_id,
+                "returned",
+                "争议项已裁定，请按分项意见修改。",
+                actor_id=actor_id,
+            )
+        return
+    if job.status != "succeeded" or any(
+        issue["state"] == "needs_evidence" for issue in issues
+    ):
+        return
+    if actor_id is None:
+        student = session.get(User, sub.student_id)
+        reviewer = session.get(User, sub.reviewer_id)
+        if (
+            not student
+            or not student.enabled
+            or not reviewer
+            or not reviewer.enabled
+            or not relation(session, sub.reviewer_id, sub.student_id)
+        ):
+            job.status = "failed"
+            job.error = "账号或指导授权已变化，请技术运维检查后重试"
+            return
+    _record_decision(
+        session,
+        sub,
+        sub.lock_version,
+        job.version_id,
+        "approved",
+        "当前版本的审核和争议项处理已完成。",
+        actor_id=actor_id,
+        job_id=job.id if actor_id is None else None,
+    )
+
+
+def apply_annual_result(session, sub, job):
+    if job.status != "succeeded":
+        return
+    version = session.get(Version, job.version_id)
+    review, prior = annual.review_job(session, sub, version)
+    if not prior or prior.id != job.id:
+        return
+    # 草稿保存可以更新锁号。只要版本与作业仍是当前的，审核结果就能继续落盘。
+    claimed = session.execute(
+        update(Submission)
+        .where(
+            Submission.id == sub.id,
+            Submission.current_version_id == job.version_id,
+            Submission.status == "pending_review",
+        )
+        .values(lock_version=Submission.lock_version + 1)
+    )
+    if not claimed.rowcount:
+        return
+    session.refresh(sub)
+    if review:
+        session.refresh(review)
+        if review.job_id != job.id:
+            return
+    _, current, issues = _annual_history(session, sub, version)
+    if not current or current.id != job.id:
+        return
+    new_issues = annual.issues_from_report(job, issues)
+    _save_annual(session, review, job, new_issues)
+    _finish_annual(session, sub, job, new_issues)
+
+
+def retry_annual_operations(session, actor, job_id):
+    job = session.scalar(operations_jobs().where(AIJob.id == job_id))
+    if not job:
+        raise CommandError(409, "该运维作业已处理或不属于当前版本")
+    try:
+        config = job_config()
+    except ValueError as exc:
+        raise CommandError(422, "请先恢复 Agent 服务配置") from exc
+    if config["mode"] not in annual.SEMANTIC_REVIEW_MODES:
+        raise CommandError(422, "请先恢复 Agent 服务配置")
+    sub = session.get(Submission, job.submission_id)
+    review = session.get(AnnualReview, job.version_id)
+    if not annual.needs_operations(review, job):
+        raise CommandError(409, "该版本当前无需技术运维处理")
+    if (
+        not _update_submission(
+            session,
+            sub,
+            sub.lock_version,
+            Submission.current_version_id == job.version_id,
+            Submission.status == "pending_review",
+        )
+        or session.scalar(operations_jobs().where(AIJob.id == job_id)) is None
+    ):
+        raise CommandError(409, "该运维作业已处理或不属于当前版本")
+    retry = AIJob(
+        id=uid(),
+        submission_id=sub.id,
+        version_id=job.version_id,
+        requested_by=actor.id,
+        input_pack=job.input_pack,
+        input_hash=job.input_hash,
+        config={**config, "workflow": "agent"},
+        status="queued",
+    )
+    session.add(retry)
+    session.flush()
+    _save_annual(session, review, retry, review.issues if review else [])
+    session.add(
+        Audit(
+            actor_id=actor.id,
+            action="annual_review.operations_retried",
+            object_id=retry.id,
+        )
+    )
+    return {"id": retry.id, "status": "queued"}
+
+
 def rerun_review(session, actor, submission_id, version_id):
     sub, actor = _visible_submission(session, actor, submission_id)
     actor_id = actor.id
     version = session.get(Version, version_id)
     if not version or version.submission_id != sub.id:
         raise CommandError(404, "提交版本不存在")
+    prior = (
+        annual.review_job(session, sub, version)[1] if sub.kind == "annual" else None
+    )
+    if annual.enabled(sub, version.snapshot, prior):
+        if version_id != sub.current_version_id or sub.status != "pending_review":
+            raise CommandError(409, "已处理的年度报告版本仅供查阅")
+        if prior and prior.status in ("queued", "running"):
+            return {"id": prior.id, "status": prior.status}
+        raise CommandError(409, "请通过年度报告补证或运维队列发起复审")
     if sub.kind in ASSESSMENT_KINDS:
         active = session.scalar(
             latest_review_job(sub.id, version.id).where(
@@ -252,6 +620,13 @@ def rerun_review(session, actor, submission_id, version_id):
     ids = version.snapshot["file_ids"]
     files = _files_by_id(session, ids)
     job = _review_job(sub, version, actor_id, [files[fid] for fid in ids])
+    if annual.enabled(sub, version.snapshot, job):
+        if version.id != sub.current_version_id or sub.status != "pending_review":
+            raise CommandError(409, "已处理的年度报告版本仅供查阅")
+        if actor.id != sub.student_id and not annual.adjudicator(
+            actor, sub.reviewer_id
+        ):
+            raise CommandError(403, "无权启动此版本的年度审核")
     cas(session, sub, sub.lock_version)
     session.add_all(
         [job, Audit(actor_id=actor_id, action="ai.requested", object_id=job.id)]
@@ -334,6 +709,8 @@ def decide(session, actor, submission_id, expected_lock, version_id, outcome, op
         raise CommandError(422, "复核结论无效")
     if sub.status != "pending_review" or sub.current_version_id != version_id:
         raise CommandError(409, "该版本不再等待复核")
+    if annual.state_for(session, sub) is not None:
+        raise CommandError(409, "请通过年度报告的争议项裁定入口处理")
     if os.getenv("REVIEW_WORKFLOW", "manual") == "agent":
         from .review import assess
 
@@ -431,9 +808,12 @@ def _record_decision(
 def apply_auto_decision(session, job):
     from .review import assess
 
+    sub = session.get(Submission, job.submission_id)
+    if sub and annual.enabled(sub, job.input_pack["snapshot"], job):
+        apply_annual_result(session, sub, job)
+        return
     if job.config.get("workflow") != "agent":
         return
-    sub = session.get(Submission, job.submission_id)
     if (
         not sub
         or sub.kind in ASSESSMENT_KINDS

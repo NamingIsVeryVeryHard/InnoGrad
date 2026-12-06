@@ -314,7 +314,7 @@ export async function enhanceRecord({
       exportState.append(check);
     });
   }
-  if (!r.current_version_id) return;
+  if (!r.current_version_id || r.annual_review) return;
   const ai = el("section", null, "version");
   ai.append(el("h3", "AI Agent 辅助初审"));
   box.append(ai);

@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from .access import authenticated, get_session, get_sub, supervised_students
 from .db import Assignment, FollowUp, StudentProfile, Submission, Task, User, Version
 from .growth.warnings import warnings_for
+from .submissions import annual
+from .submissions.queries import current_review_rows
 
 router = APIRouter(prefix="/api/v1/workbench")
 
@@ -64,7 +66,7 @@ def _form_value(user, field):
     )
 
 
-def _preview(session, user, allowed, statuses):
+def _preview(session, user, allowed, statuses, annual_views):
     ordered = (
         select(Submission.id)
         .where(allowed, Submission.status.in_(statuses))
@@ -113,6 +115,11 @@ def _preview(session, user, allowed, statuses):
             "version_number": row.version_number,
             "has_files": bool(row.file_ids),
             "form": {field: row[field] for field in fields if row[field]},
+            **(
+                {"annual_review": annual_views[row.id]}
+                if row.id in annual_views
+                else {}
+            ),
         }
         for row in rows
     ]
@@ -224,10 +231,34 @@ def summary(
     ):
         status_counts[status] = count
         archived += effective
+    annual_views = {}
+    todo_allowed = and_(allowed, annual.todo_scope(user))
+    rows = current_review_rows(
+        session,
+        todo_allowed,
+        annual.current_scope(),
+        Submission.status.in_(("pending_review", "returned")),
+    )
+    for sub, version, review, job in rows:
+        view = annual.projection(user, sub, version, review, job)
+        if view and (
+            user.role != "student"
+            or view["can_supplement"]
+            or view["state"] == "returned"
+        ):
+            annual_views[sub.id] = view
+    if user.role == "student":
+        todo_allowed = and_(
+            allowed, or_(~annual.current_scope(), Submission.id.in_(annual_views))
+        )
     todos = {
         key: {
-            "count": sum(status_counts.get(status, 0) for status in statuses),
-            "items": _preview(session, user, allowed, statuses),
+            "count": session.scalar(
+                select(func.count())
+                .select_from(Submission)
+                .where(todo_allowed, Submission.status.in_(statuses))
+            ),
+            "items": _preview(session, user, todo_allowed, statuses, annual_views),
         }
         for key, statuses in TODO_STATUSES.items()
     }

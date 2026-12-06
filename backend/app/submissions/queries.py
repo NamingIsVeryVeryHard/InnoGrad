@@ -8,6 +8,7 @@ from ..access import supervised_students
 from ..assessments.rules import preview
 from ..db import (
     AIJob,
+    AnnualReview,
     Archive,
     Correction,
     Decision,
@@ -17,6 +18,7 @@ from ..db import (
     Version,
 )
 from ..model_client.requests import SEMANTIC_REVIEW_MODES
+from . import annual
 from .review import assess
 
 
@@ -101,31 +103,73 @@ def latest_job_ids(visible):
     )
 
 
+def current_review_rows(session, *conditions):
+    visible = (
+        select(Submission.id, Submission.current_version_id)
+        .where(*conditions, Submission.current_version_id.is_not(None))
+        .cte("visible")
+    )
+    latest = latest_job_ids(visible)
+    return session.execute(
+        select(Submission, Version, AnnualReview, AIJob)
+        .join(visible, visible.c.id == Submission.id)
+        .join(Version, Version.id == Submission.current_version_id)
+        .outerjoin(AnnualReview, AnnualReview.version_id == Version.id)
+        .outerjoin(
+            latest, and_(latest.c.submission_id == visible.c.id, latest.c.rank == 1)
+        )
+        .outerjoin(AIJob, AIJob.id == func.coalesce(AnnualReview.job_id, latest.c.id))
+        .order_by(Submission.created_at.desc())
+    )
+
+
 def review_queue(session, user):
     allowed = Submission.student_id == user.id
     if user.role in ("teacher", "manager"):
         allowed = allowed | Submission.student_id.in_(supervised_students(user))
-    visible = (
-        select(
-            Submission.id,
-            Submission.current_version_id,
-            Submission.created_at,
-            Submission.status,
+    rows = current_review_rows(session, allowed, annual.todo_scope(user))
+    result = []
+    for sub, version, review, job in rows:
+        view = annual.projection(user, sub, version, review, job)
+        entry = (
+            queue_entry(sub.id, version.id, sub.status, job)
+            if not view
+            else {
+                "submission_id": sub.id,
+                "version_id": version.id,
+                "job_id": job.id if job else None,
+                "job_status": job.status if job else None,
+                "simulation": bool(job and job.config.get("simulation")),
+                "mode": job.config.get("mode") if job else None,
+                "error": job.error if job else None,
+                "business_status": sub.status,
+                **annual.queue_fields(view),
+            }
         )
-        .where(allowed, Submission.current_version_id.is_not(None))
-        .cte("visible")
+        result.append(entry)
+    return result
+
+
+def operations_jobs():
+    latest = (
+        latest_review_job(Submission.id, Submission.current_version_id)
+        .with_only_columns(AIJob.id)
+        .correlate(Submission)
+        .scalar_subquery()
     )
-    latest = latest_job_ids(visible)
-    rows = session.execute(
-        select(visible.c.id, visible.c.current_version_id, visible.c.status, AIJob)
-        .select_from(visible)
-        .outerjoin(
-            latest, and_(latest.c.submission_id == visible.c.id, latest.c.rank == 1)
+    return (
+        select(AIJob)
+        .join(Submission, Submission.current_version_id == AIJob.version_id)
+        .outerjoin(AnnualReview, AnnualReview.version_id == AIJob.version_id)
+        .where(
+            Submission.status == "pending_review",
+            annual.current_scope(),
+            AIJob.id == func.coalesce(AnnualReview.job_id, latest),
+            (AIJob.status.in_(("failed", "cancelled")))
+            | (~AIJob.config["mode"].as_string().in_(SEMANTIC_REVIEW_MODES))
+            | (AnnualReview.version_id.is_(None) & (AIJob.status == "succeeded")),
         )
-        .outerjoin(AIJob, AIJob.id == latest.c.id)
-        .order_by(visible.c.created_at.desc())
     )
-    return [queue_entry(sid, vid, status, job) for sid, vid, status, job in rows]
 
 
 def queue_entry(sid, vid, status, job):
@@ -140,6 +184,7 @@ def queue_entry(sid, vid, status, job):
         "institution_required": assess(job)[0] == "exception" if job else False,
         "error": job.error if job else None,
         "business_status": status,
+        "annual_review": None,
     }
 
 
@@ -211,9 +256,36 @@ def serialize_page(session, user, rows):
         if archive_ids
         else {}
     )
+    annual_ids = [
+        sub.current_version_id
+        for sub in rows
+        if sub.kind == "annual" and sub.current_version_id
+    ]
+    reviews = (
+        {
+            review.version_id: review
+            for review in session.scalars(
+                select(AnnualReview).where(AnnualReview.version_id.in_(annual_ids))
+            )
+        }
+        if annual_ids
+        else {}
+    )
     result = []
     for sub in rows:
         archive = archives.get(sub.effective_archive_id)
+        current = by_version.get(sub.current_version_id)
+        review = reviews.get(sub.current_version_id)
+        job = max(
+            (
+                j
+                for j in jobs[sub.id]
+                if j.version_id == sub.current_version_id
+                and (not review or j.id == review.job_id)
+            ),
+            key=lambda j: (j.created_at, j.id),
+            default=None,
+        )
         result.append(
             _record(
                 user,
@@ -227,6 +299,7 @@ def serialize_page(session, user, rows):
                 archive,
                 by_version[archive.version_id] if archive else None,
             )
+            | {"annual_review": annual.projection(user, sub, current, review, job)}
         )
     return result
 

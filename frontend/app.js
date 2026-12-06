@@ -5,12 +5,18 @@ import {
 import { memberNames, updateTeamMembers } from "./prototype/achievements-ui.js";
 import { isAssessment } from "./prototype/assessment-ui.js";
 import { enhanceRecord } from "./workflow.js";
+import {
+  recordStatusLabel,
+  renderAnnualOperations,
+  renderAnnualReview,
+} from "./annual-review.js";
 import { fieldLabels, formatValue } from "./teacher-chat/field-labels.js";
 let me = null,
   csrf = "",
   people = [],
   records = [],
   tasks = [],
+  annualOperations = [],
   selected = null;
 const $ = (id) => document.getElementById(id);
 const states = {
@@ -88,10 +94,11 @@ function person(id) {
   return people.find((p) => p.id === id)?.name || id;
 }
 async function refresh() {
-  [people, records, tasks] = await Promise.all([
+  [people, records, tasks, annualOperations] = await Promise.all([
     api("/people"),
     api("/submissions"),
     api("/me/tasks"),
+    me.role === "operator" ? api("/annual-review/operations") : [],
   ]);
   render();
   if (selected) await openRecord(selected);
@@ -124,10 +131,29 @@ function render() {
     me.role === "student" ? "我的材料与进度" : "审核与培养工作台";
   $("newPaper").hidden = me.role !== "student";
   $("manager").hidden = me.role !== "manager";
+  $("annualOperations").replaceChildren(
+    ...(me.role === "operator"
+      ? [
+          renderAnnualOperations(annualOperations, {
+            api,
+            reload: refresh,
+            run: guard,
+            buttonClass: "secondary",
+          }),
+        ]
+      : []),
+  );
   $("stats").replaceChildren(
     ...[
       ["材料记录", records.length],
-      ["待复核", records.filter((r) => r.status === "pending_review").length],
+      [
+        "待复核",
+        records.filter((r) =>
+          r.annual_review
+            ? r.annual_review.can_decide
+            : r.status === "pending_review",
+        ).length,
+      ],
       ["已归档", records.filter((r) => r.status === "archived").length],
     ].map(([title, value]) => {
       const n = el("div", null, "stat");
@@ -154,7 +180,7 @@ function render() {
       n.append(
         el(
           "small",
-          (states[r.status] || r.status) + " · " + person(r.student_id),
+          recordStatusLabel(r, states) + " · " + person(r.student_id),
         ),
       );
       n.onclick = () => guard(() => openRecord(r.id));
@@ -219,7 +245,9 @@ async function openRecord(id, fromChat = false) {
   selected = id;
   const r = await api("/submissions/" + id);
   const editable =
-    me.id === r.student_id && ["draft", "returned"].includes(r.status);
+    me.id === r.student_id &&
+    !r.annual_review &&
+    ["draft", "returned"].includes(r.status);
   const campusPage = isAssessment(r.kind)
     ? r.kind
     : editable && CAMPUS_ACHIEVEMENT_PAGES[r.kind];
@@ -231,7 +259,7 @@ async function openRecord(id, fromChat = false) {
   }
   const box = $("detail");
   box.replaceChildren(
-    el("span", states[r.status] || r.status, "pill"),
+    el("span", recordStatusLabel(r, states), "pill"),
     el(
       "h2",
       (KIND_SHORT_TITLES[r.kind] || "培养材料") + " · " + person(r.student_id),
@@ -241,6 +269,22 @@ async function openRecord(id, fromChat = false) {
       "当前版本 " + r.versions.length + " · 复核教师 " + person(r.reviewer_id),
     ),
   );
+  if (r.annual_review) {
+    box.append(
+      renderAnnualReview(r, {
+        student: me.id === r.student_id,
+        primaryClass: "",
+        api,
+        run: guard,
+        reload: refresh,
+        edit: () =>
+          location.assign(
+            `/prototype/?record=${encodeURIComponent(r.id)}&edit=1#tasks`,
+          ),
+        buttonClass: "secondary",
+      }),
+    );
+  }
   if (editable) {
     const form = el("form");
     form.id = "draftForm";
@@ -394,11 +438,15 @@ async function openRecord(id, fromChat = false) {
         submit.disabled = true;
         try {
           await save();
-          await api("/submissions/" + id + "/submit", {
+          const submitted = await api("/submissions/" + id + "/submit", {
             method: "POST",
             body: JSON.stringify({ expected_lock_version: lock }),
           });
-          message("提交成功，已进入人工待办");
+          message(
+            submitted.annual_review || r.kind === "annual"
+              ? "提交成功，请查看审核进度"
+              : "提交成功，已进入审核流程",
+          );
           await refresh();
         } finally {
           submit.disabled = false;
@@ -416,19 +464,28 @@ async function openRecord(id, fromChat = false) {
         "提交版本 " +
           v.number +
           " · " +
-          new Date(v.created_at).toLocaleString(),
+          new Date(v.created_at).toLocaleString("zh-CN"),
       ),
     );
     if (
       (fromChat && r.kind === "paper") ||
+      r.kind === "annual" ||
       r.kind === "competition" ||
       r.kind === "exchange"
     ) {
       const fields = el("dl");
+      const labels =
+        r.kind === "annual"
+          ? { ...fieldLabels, title: "报告标题", summary: "研究进展与总结" }
+          : fieldLabels;
       for (const [field, value] of Object.entries(v.snapshot.form)) {
-        if (Object.hasOwn(fieldLabels, field) && value)
+        if (
+          (r.kind === "annual" || Object.hasOwn(labels, field)) &&
+          value != null &&
+          value !== ""
+        )
           fields.append(
-            el("dt", fieldLabels[field]),
+            el("dt", Object.hasOwn(labels, field) ? labels[field] : field),
             el("dd", formatValue(value)),
           );
       }
@@ -436,7 +493,8 @@ async function openRecord(id, fromChat = false) {
     } else part.append(el("pre", JSON.stringify(v.snapshot.form, null, 2)));
     for (const fid of v.snapshot.file_ids) {
       if (!/^[A-Za-z0-9-]+$/.test(fid)) continue;
-      const a = el("a", "下载原件 " + fid.slice(0, 8));
+      const name = r.files?.find((file) => file.id === fid)?.name;
+      const a = el("a", name ? `下载原件 · ${name}` : "下载原件");
       a.href = "/api/v1/files/" + fid + "/download";
       a.target = "_blank";
       const p = el("p");
@@ -456,6 +514,7 @@ async function openRecord(id, fromChat = false) {
     box.append(part);
   }
   if (
+    !r.annual_review &&
     me.role === "teacher" &&
     r.reviewer_id === me.id &&
     r.status === "pending_review"
@@ -498,7 +557,7 @@ async function openRecord(id, fromChat = false) {
     message,
     guard,
   });
-  if (r.status === "approved")
+  if (!r.annual_review && r.status === "approved")
     box.append(
       el(
         "p",

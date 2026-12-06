@@ -6,6 +6,7 @@ const { webcrypto } = require("node:crypto");
 
 let achievementsUi;
 let assessmentUi;
+let annualReviewUi;
 let renderGrowth;
 let renderWarnings;
 let fieldLabels;
@@ -14,6 +15,7 @@ let formatValue;
 before(async () => {
   achievementsUi = await import("../achievements-ui.js");
   assessmentUi = await import("../assessment-ui.js");
+  annualReviewUi = await import("../../annual-review.js");
   ({ renderGrowth, renderWarnings } = await import("../growth-ui.js"));
   ({ fieldLabels, formatValue } =
     await import("../../teacher-chat/field-labels.js"));
@@ -35,6 +37,7 @@ function setup(fetch = async () => ({ ok: true, json: async () => [] })) {
     formatValue,
     ...achievementsUi,
     ...assessmentUi,
+    ...annualReviewUi,
     AbortController,
     crypto: webcrypto,
     structuredClone,

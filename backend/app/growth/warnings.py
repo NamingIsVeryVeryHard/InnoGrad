@@ -27,6 +27,7 @@ from ..db import (
     WarningAction,
     uid,
 )
+from ..submissions.annual import enabled as annual_routing_enabled
 from ..submissions.queries import latest_job_ids
 from ..submissions.review import assess
 
@@ -65,6 +66,7 @@ def warning_candidates(session, student_ids, instant=None):
     scope = select(
         Submission.id,
         Submission.current_version_id,
+        Submission.kind,
         Submission.student_id,
         Submission.task_id,
         Submission.status,
@@ -126,6 +128,9 @@ def warning_candidates(session, student_ids, instant=None):
         if sub.status == "pending_review":
             job = jobs.get(sub.id)
             if job is None:
+                continue
+            # 年度分流已经给具体处理人派单，成长提醒无需再要求教师复核整份报告。
+            if annual_routing_enabled(sub, job.input_pack.get("snapshot", {}), job):
                 continue
             outcome, reason = assess(job)
             if outcome == "exception":

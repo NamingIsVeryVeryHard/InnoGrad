@@ -251,6 +251,16 @@ class AIJob(Base):
     finished_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
+class AnnualReview(Base):
+    __tablename__ = "annual_reviews"
+    version_id: Mapped[str] = mapped_column(
+        ForeignKey("submission_versions.id"), primary_key=True
+    )
+    job_id: Mapped[str] = mapped_column(ForeignKey("ai_jobs.id"))
+    issues: Mapped[list] = mapped_column(JSON, default=list)
+    disputed: Mapped[bool] = mapped_column(default=False)
+
+
 class ReviewChange(Base):
     __tablename__ = "review_changes"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)

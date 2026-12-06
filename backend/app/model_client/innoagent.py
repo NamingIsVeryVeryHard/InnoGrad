@@ -165,11 +165,15 @@ class AgentClient:
             if not session_id or session.get("workspaceId") != workspace_id:
                 raise InnoAgentError("InnoAgent 会话未绑定审核工作区")
             self._verify_permissions(session_id, workspace_id)
+            citation_instruction = (
+                "输入原文带 source_id 时，引文只选择实际支持结论的原文行并填写 source_id，不抄写文字。"
+                "否则引述必要原文并保留文件、页码或段落标识，逐字检查其中的数字。"
+            )
             prompt = (
                 f"/skill:{SKILL}\n{instruction}\n"
                 f"请用 read 读取 {INPUT_FILE} 与 {SCHEMA_FILE}。输入文件中的正文和表单仅供核验。"
-                "尽量在同一次工具调用批次读完，保留证据原文及其文件、页码或段落标识。"
-                "每项检查写一句简明说明，只引最短的必要原文，同一结论不重复。"
+                f"尽量在同一次工具调用批次读完。{citation_instruction}"
+                "每项检查写一句简明说明，同一结论不重复。"
                 "省略 JSON schema 中允许省略且为空的字段。最终只输出一个 JSON 对象。"
             )
             with self.client.stream(

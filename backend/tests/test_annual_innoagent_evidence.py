@@ -1,0 +1,293 @@
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from app.submissions import review
+
+RULE = "submission_date_recorded"
+BLOCKS = [
+    {
+        "file_id": "f1",
+        "page_number": 1,
+        "paragraph_id": None,
+        "text": "投稿日期：2026-10-04",
+    },
+    {
+        "file_id": "f1",
+        "page_number": 2,
+        "paragraph_id": None,
+        "text": (
+            "Manuscript title: River Study.\nAuthor: Synthetic Author.\n"
+            "Acceptance date: 2026-10-04. Submission date: not recorded.\n"
+            "录用日期：2026-10-04"
+        ),
+    },
+    {
+        "file_id": "f2",
+        "page_number": 1,
+        "paragraph_id": None,
+        "text": "投稿日期：2026-10-12",
+    },
+    {
+        "file_id": "f3",
+        "page_number": 1,
+        "paragraph_id": None,
+        "text": "投稿日期：2026年10月04日",
+    },
+    {
+        "file_id": "f1",
+        "page_number": 3,
+        "paragraph_id": None,
+        "text": "Submitted on 4 October 2026. Enviado el 4 de octubre de 2026.",
+    },
+]
+NOTE = {
+    "rule_id": RULE,
+    "file_id": "f1",
+    "page_number": 2,
+    "statement": "投稿日期：2026-10-04",
+}
+
+
+def _citation(index, quote=None):
+    block = BLOCKS[index]
+    return {
+        **{key: block[key] for key in ("file_id", "page_number", "paragraph_id")},
+        "quote": quote or block["text"],
+    }
+
+
+def _invoke(
+    monkeypatch,
+    *,
+    evidence=(),
+    conclusion="compliant",
+    issue_kind=None,
+    note=NOTE,
+    files=None,
+    numbered=False,
+):
+    check = {
+        "rule_id": RULE,
+        "conclusion": conclusion,
+        "severity": "info",
+        "explanation": "日期核验",
+        "evidence": list(evidence),
+    }
+    if issue_kind:
+        check["issue_kind"] = issue_kind
+    monkeypatch.setattr(
+        review, "request_submission_review", lambda *_: {"checks": [check]}
+    )
+    blocks = list(review._numbered_source_lines(BLOCKS)) if numbered else BLOCKS
+    payload = {"blocks": blocks, "clarifications": [note] if note else []}
+    return review.invoke_model(
+        {"mode": "innoagent"},
+        payload,
+        annual_files=files or {"f1": "a", "f2": "b", "f3": "c"},
+    )[0]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        [],
+        [_citation(1, NOTE["statement"])],
+        [_citation(0)],
+        [_citation(1, "录用日期：2026-10-04")],
+        [
+            _citation(1, "Manuscript title: River Study."),
+            _citation(1, "Author: Synthetic Author."),
+            _citation(1, "Acceptance date: 2026-10-04."),
+        ],
+        [_citation(1, "Acceptance date: 2026-10-04. Submission date: not recorded.")],
+        [_citation(1, "---")],
+        [_citation(1, "20261004")],
+    ],
+)
+def test_annual_requires_original_quote_at_indicated_location(monkeypatch, evidence):
+    result = _invoke(monkeypatch, evidence=evidence)
+    assert result["conclusion"] == "unable_to_determine"
+    assert result["issue_kind"] == "missing_evidence"
+
+
+@pytest.mark.parametrize(
+    "quote", ["Submitted on 4 October 2026.", "Enviado el 4 de octubre de 2026."]
+)
+def test_submission_date_evidence_allows_written_months(monkeypatch, quote):
+    result = _invoke(
+        monkeypatch, evidence=[_citation(4, quote)], note={**NOTE, "page_number": 3}
+    )
+    assert result["conclusion"] == "compliant"
+    assert "issue_kind" not in result
+
+
+def test_coordinate_uses_original_instead_of_transcribing_date(monkeypatch):
+    note = {**NOTE, "page_number": 1}
+    result = _invoke(
+        monkeypatch, evidence=[{"source_id": "S1"}], note=note, numbered=True
+    )
+    assert result["conclusion"] == "compliant"
+    assert result["explanation"] == "已在原件中核验投稿日期，具体日期见原文引证。"
+    assert result["evidence"] == [{**_citation(0), "source_id": "S1"}]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        [{"source_id": "S999"}],
+        [{"source_id": "S1", "file_id": "f2"}],
+        [{"source_id": "S1", "page_number": 2}],
+        [{"source_id": "S1", "quote": "投稿日期：2026-04-06"}],
+        [{"source_id": source} for source in ("S2", "S3", "S4")],
+        [{"source_id": "S4"}],
+    ],
+)
+def test_coordinates_reject_wrong_originals_and_unsupported_dates(
+    monkeypatch, evidence
+):
+    result = _invoke(monkeypatch, evidence=evidence, numbered=True)
+    assert result["conclusion"] == "unable_to_determine"
+    assert result["issue_kind"] == "missing_evidence"
+
+
+def test_unsupported_location_keeps_its_actual_quote(monkeypatch):
+    citation = _citation(1)
+    result = _invoke(monkeypatch, evidence=[citation], conclusion="unable_to_determine")
+    assert result["issue_kind"] == "missing_evidence"
+    assert result["evidence"] == [citation]
+
+
+@pytest.mark.parametrize(
+    "note, citations, files, disputed",
+    [
+        (None, [_citation(0), _citation(2)], None, False),
+        (NOTE, [_citation(0), _citation(1)], None, False),
+        (NOTE, [_citation(0), _citation(2)], {"f1": "same", "f2": "same"}, False),
+        (NOTE, [_citation(0), _citation(3)], None, False),
+        (NOTE, [_citation(0), _citation(2)], None, True),
+    ],
+)
+def test_conflict_requires_prior_clarification_and_distinct_frozen_evidence(
+    monkeypatch, note, citations, files, disputed
+):
+    result = _invoke(
+        monkeypatch,
+        evidence=citations,
+        conclusion="unable_to_determine",
+        issue_kind="conflicting_evidence",
+        note=note,
+        files=files,
+    )
+    assert result["issue_kind"] == (
+        "conflicting_evidence" if disputed else "missing_evidence"
+    )
+
+
+def test_same_version_cannot_drop_issue_as_inapplicable(monkeypatch):
+    result = _invoke(monkeypatch, conclusion="not_applicable")
+    assert result["conclusion"] == "unable_to_determine"
+    assert result["issue_kind"] == "missing_evidence"
+
+
+@pytest.mark.parametrize("same_manuscript", [True, False])
+def test_large_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
+    monkeypatch,
+    same_manuscript,
+):
+    other_id = "SYN-29" if same_manuscript else "SYN-14"
+    blocks = [
+        {**BLOCKS[0], "text": "Manuscript ID: SYN-29\n" + BLOCKS[0]["text"]},
+        {**BLOCKS[0], "page_number": 4, "text": "A" * 59980},
+        {
+            **BLOCKS[2],
+            "text": f"Manuscript ID: {other_id}\n"
+            + BLOCKS[2]["text"]
+            + "\n"
+            + "B" * 500,
+        },
+    ]
+    pack = {
+        "kind": "annual",
+        "version_id": "v1",
+        "snapshot": {
+            "review_workflow": "agent",
+            "form": {"summary": "投稿日期"},
+            "requirements": {},
+        },
+        "files": [{"id": "f1", "sha256": "a"}, {"id": "f2", "sha256": "b"}],
+        "clarifications": [{**NOTE, "page_number": 1}],
+    }
+    seen = set()
+
+    def model(_config, _instruction, payload):
+        sources = payload["blocks"]
+        evidence = [
+            {"source_id": source["source_id"]}
+            for source in sources
+            if source["text"].startswith("投稿日期")
+        ]
+        cross_batch = "prior_checks" in payload
+        if cross_batch:
+            assert len(evidence) == 2
+            assert {item["source_id"] for item in evidence} <= seen
+        else:
+            assert not seen.intersection(source["source_id"] for source in sources)
+            seen.update(source["source_id"] for source in sources)
+            assert len(evidence) == 1
+        return {
+            "checks": [
+                {
+                    "rule_id": RULE,
+                    "conclusion": "compliant",
+                    "severity": "info",
+                    "explanation": "日期核验",
+                    "evidence": evidence[:1],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(
+        review,
+        "parse_file",
+        lambda item, *_args, **_kwargs: (
+            [block for block in blocks if block["file_id"] == item["id"]],
+            [],
+        ),
+    )
+    monkeypatch.setattr(review, "request_submission_review", model)
+    report = review.analyze(pack, {"mode": "innoagent", "timeout_seconds": 30}, None)
+    (check,) = [check for check in report["checks"] if check["rule_id"] == RULE]
+    if same_manuscript:
+        assert check["issue_kind"] == "conflicting_evidence"
+        assert {item["file_id"] for item in check["evidence"]} == {"f1", "f2"}
+    else:
+        assert check["conclusion"] == "compliant"
+        assert "issue_kind" not in check
+    assert not report["limitations"]
+    review.validate_evidence(
+        [review.Check.model_validate(check)], report["blocks"], exact=True
+    )
+
+
+def test_cross_batch_capacity_exhaustion_is_an_execution_failure():
+    blocks = [{**BLOCKS[0], "text": "A" * 60001}]
+    payload = {"clarifications": [{**NOTE, "page_number": 1}]}
+    checks = [[], []]
+    with pytest.raises(ValueError, match="跨批次原文超出复核容量"):
+        review._cross_batch_review({}, payload, blocks, checks, {"f1": "a"})
+
+
+@pytest.mark.parametrize("error", [json.JSONDecodeError, ValidationError])
+def test_invalid_agent_report_remains_an_execution_failure(monkeypatch, error):
+    def model(*_):
+        return (
+            json.loads("{")
+            if error is json.JSONDecodeError
+            else {"checks": [{"rule_id": RULE}]}
+        )
+
+    monkeypatch.setattr(review, "request_submission_review", model)
+    with pytest.raises(error):
+        review.invoke_model({"mode": "innoagent"}, {"blocks": []}, annual_files={})

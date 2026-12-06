@@ -1,0 +1,1177 @@
+const assert = require("node:assert/strict");
+const { execFileSync, spawn } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+const { mkdir, readFile } = require("node:fs/promises");
+const { createServer } = require("node:http");
+const path = require("node:path");
+const { createInterface } = require("node:readline");
+const { after, before, test } = require("node:test");
+const { chromium } = require("playwright");
+
+const api = "/api/v1";
+const backend = path.resolve(__dirname, "../../../backend");
+const evidenceDir = process.env.VISUAL_ACCEPTANCE_DIR;
+const nativeUrl = process.env.INNOGRAD_NATIVE_REVIEW_URL;
+const testPython =
+  process.env.INNOGRAD_TEST_PYTHON ||
+  path.join(backend, ".venv", "bin", "python");
+const issueId = "submission_date_recorded";
+const studentNote = "请核对通知书第 2 页的投稿日期。";
+const controlledTest = nativeUrl ? test.skip : test;
+const modelInputs = [];
+const failedVersions = new Set();
+let model,
+  server,
+  origin,
+  credentials,
+  browser,
+  blocked,
+  release,
+  resumeRecovery;
+
+function pdf(name, ...pages) {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  for (const [index, text] of pages.entries()) {
+    const stream = `BT /F1 16 Tf 45 750 Td (${text}) Tj ET\n`;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`,
+      `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
+    );
+  }
+  let source = "%PDF-1.4\n";
+  const offsets = [];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(source.length);
+    source += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const start = source.length;
+  source += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  source += offsets
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
+  source += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${start}\n%%EOF\n`;
+  return { name, mimeType: "application/pdf", buffer: Buffer.from(source) };
+}
+
+const page1 =
+  "Synthetic journal submission acknowledgement for InnoGrad acceptance";
+const date1 = "Manuscript submission date: 2026-05-18";
+const date2 = "Manuscript submission date: 2026-05-19";
+const noDate =
+  "Receipt issued on 2026-06-01. This document lists no submission date.";
+const primary = pdf("投稿通知书.pdf", page1, date1);
+const noProof = pdf("无投稿日期通知书.pdf", page1, noDate);
+const contradiction = pdf("编辑部提交记录.pdf", page1, date2);
+const replacement = pdf(
+  "V2-最终原件.pdf",
+  "Replacement evidence for the second frozen version",
+  date1,
+);
+
+function mockReview(input) {
+  const { blocks, form, clarifications } = input;
+  const cite = (block) => {
+    assert.ok(block.source_id);
+    return { source_id: block.source_id };
+  };
+  const references = blocks.filter((block) => block.page_number === 1);
+  assert.ok(references.length);
+  const hint = clarifications.find((item) => item.rule_id === issueId);
+  const indicated = blocks.find(
+    (block) =>
+      block.file_id === hint?.file_id && block.page_number === hint.page_number,
+  );
+  const dates = blocks.filter((block) =>
+    /^Manuscript submission date:/m.test(block.text),
+  );
+  const supports =
+    form.summary.startsWith("齐全") ||
+    form.summary.startsWith("恢复") ||
+    form.summary.startsWith("持续") ||
+    form.summary.startsWith("新版") ||
+    indicated?.text.includes(date1);
+  const conflict =
+    hint && new Set(dates.map((block) => block.text.trim())).size > 1;
+  return {
+    checks: [
+      {
+        rule_id: "acknowledgement_present",
+        conclusion: "compliant",
+        severity: "info",
+        explanation: "已核对每份附件的通知书首页。",
+        evidence: references.map(cite),
+      },
+      {
+        rule_id: issueId,
+        conclusion: supports && !conflict ? "compliant" : "unable_to_determine",
+        severity: "info",
+        explanation: conflict
+          ? "两份有效证明的投稿日期相互冲突。"
+          : supports
+            ? "原件支持申报的投稿日期。"
+            : hint
+              ? "指定页没有投稿日期。"
+              : "未找到投稿日期。",
+        suggestion:
+          supports && !conflict
+            ? ""
+            : "请提供记录投稿日期的通知书或指出原文位置。",
+        evidence: conflict
+          ? dates.map(cite)
+          : [cite(indicated || (supports ? dates[0] : references[0]))],
+        ...(conflict
+          ? { issue_kind: "conflicting_evidence" }
+          : !supports
+            ? { issue_kind: "missing_evidence" }
+            : {}),
+      },
+    ],
+  };
+}
+
+before(
+  async () => {
+    model = createServer(async (request, response) => {
+      try {
+        assert.equal(request.url, "/review");
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { schema_version, input } = JSON.parse(Buffer.concat(chunks));
+        assert.equal(schema_version, "1.0");
+        assert.equal(input.kind, "annual");
+        modelInputs.push(input);
+        const count = modelInputs.filter(
+          (body) => body.version_id === input.version_id,
+        ).length;
+        if (input.form.summary.startsWith("旧版")) {
+          await new Promise((resolve) => {
+            release = resolve;
+            blocked = input.version_id;
+          });
+        }
+        if (
+          (input.form.summary.startsWith("恢复") && count === 1) ||
+          (input.form.summary.startsWith("持续") &&
+            !failedVersions.has(input.version_id))
+        ) {
+          response.writeHead(503).end();
+          return;
+        }
+        if (input.form.summary.startsWith("恢复") && count === 2) {
+          await new Promise((resolve) => {
+            resumeRecovery = resolve;
+          });
+        }
+        response
+          .writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify(mockReview(input)));
+      } catch (error) {
+        response.writeHead(500).end();
+        process.stderr.write(error.stack + "\n");
+      }
+    });
+    await new Promise((resolve, reject) => {
+      model.once("error", reject);
+      model.listen(0, "127.0.0.1", resolve);
+    });
+    server = spawn(
+      testPython,
+      [
+        path.join(__dirname, "annual_review_browser_server.py"),
+        nativeUrl || `http://127.0.0.1:${model.address().port}`,
+        ...(nativeUrl ? ["--native"] : []),
+      ],
+      {
+        cwd: backend,
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    );
+    const config = await new Promise((resolve, reject) => {
+      const output = createInterface({ input: server.stdout });
+      output.once("line", (line) => {
+        try {
+          resolve(JSON.parse(line));
+        } catch (error) {
+          reject(error);
+        }
+      });
+      server.once("error", reject);
+      server.once("exit", (code) =>
+        reject(new Error(`测试服务已退出（${code}）`)),
+      );
+    });
+    origin = `http://127.0.0.1:${config.port}`;
+    credentials = config.credentials;
+    await eventually(async () =>
+      assert.ok((await fetch(origin + "/health")).ok),
+    );
+    browser = await chromium.launch();
+    if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+  },
+  { timeout: 30_000 },
+);
+
+after(async () => {
+  release?.();
+  resumeRecovery?.();
+  try {
+    await browser?.close();
+  } finally {
+    if (server?.pid && server.exitCode === null && server.signalCode === null) {
+      await new Promise((resolve) => {
+        server.once("exit", resolve);
+        server.kill();
+      });
+    }
+    if (model?.listening) await new Promise((resolve) => model.close(resolve));
+  }
+});
+
+async function eventually(check, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  while (true) {
+    try {
+      return await check();
+    } catch (error) {
+      if (Date.now() >= end) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+}
+
+async function json(response, status = 200) {
+  assert.equal(response.status(), status, await response.text());
+  return response.json();
+}
+
+async function login(t, username, entry = "/prototype/") {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 1000 },
+  });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.goto(origin + entry);
+  const form = page.locator(entry === "/" ? "#loginForm" : "#auth-form");
+  await form.locator("[name=username]").fill(username);
+  await form.locator('input[type="password"]').fill(credentials[username]);
+  await form.locator("button").click();
+  await page
+    .locator(entry === "/" ? "#identity button" : ".campus-masthead")
+    .waitFor();
+  return page;
+}
+
+async function get(page, endpoint, status) {
+  return json(await page.request.get(origin + api + endpoint), status);
+}
+
+async function action(page, endpoint, click, method = "POST", status = 200) {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === api + endpoint &&
+        response.request().method() === method,
+    ),
+    click(),
+  ]);
+  return json(response, status);
+}
+
+async function createTask(student, manager, title) {
+  const [owner, people] = await Promise.all([
+    get(student, "/me"),
+    get(manager, "/people"),
+  ]);
+  const managerForm = manager.locator("#taskForm");
+  await managerForm.locator("[name=title]").fill(title);
+  await managerForm.locator("[name=period]").fill("2026");
+  await managerForm.locator("[name=deadline]").fill("2099-12-31T23:00");
+  await managerForm
+    .locator("[name=reviewer_id]")
+    .selectOption(
+      people.find(
+        (person) => person.role === "teacher" && person.name !== "合成协同导师",
+      ).id,
+    );
+  await managerForm.locator(`[name=student_ids][value="${owner.id}"]`).check();
+  return action(
+    manager,
+    "/cultivation-tasks",
+    () => managerForm.locator("button").click(),
+    "POST",
+    201,
+  );
+}
+
+async function submit(student, manager, title, files) {
+  const task = await createTask(student, manager, title);
+  await student.locator('.nav[data-page="tasks"]').click();
+  await student.locator(`.task-card [data-action="task:${task.id}"]`).click();
+  const { id } = await action(
+    student,
+    "/submissions",
+    () => student.locator(`[data-action="start-task:${task.id}"]`).click(),
+    "POST",
+    201,
+  );
+  const form = student.locator("#edit-form");
+  await form.locator("[name=title]").fill(title);
+  await form
+    .locator("[name=summary]")
+    .fill(`${title}。本年度投稿一份合成稿件。`);
+  await form.locator("[name=plan]").fill("下一阶段核对实验数据。");
+  const originals = [];
+  for (const file of files) {
+    originals.push(
+      await action(
+        student,
+        `/submissions/${id}/files`,
+        () => form.locator("#attachments").setInputFiles(file),
+        "POST",
+        201,
+      ),
+    );
+    await form
+      .locator("#attached")
+      .getByText(file.name, { exact: true })
+      .waitFor();
+  }
+  const version = await action(
+    student,
+    `/submissions/${id}/submit`,
+    () => form.locator("[value=submit]").click(),
+    "POST",
+    202,
+  );
+  await student.locator("[data-annual-review]").waitFor();
+  return { id, taskId: task.id, version, originals };
+}
+
+async function state(page, id, target) {
+  return eventually(async () => {
+    const record = await get(page, `/submissions/${id}`);
+    assert.equal(record.annual_review?.state, target);
+    return record;
+  });
+}
+
+async function display(page, label) {
+  const section = page.locator("[data-annual-review]");
+  const previous = await section.elementHandle();
+  await section.getByRole("button", { name: "刷新审核进度" }).click();
+  await previous.waitForElementState("hidden", { timeout: 10_000 });
+  await section.getByRole("status").filter({ hasText: label }).waitFor();
+  return section;
+}
+
+async function noTodo(page, submissionId) {
+  await page.locator('.nav[data-page="dashboard"]').click();
+  const todo = page.locator(".dashboard-grid .card").first();
+  await todo.getByText("0 项", { exact: true }).waitFor();
+  await page
+    .locator(".hero")
+    .getByText(/0 份材料待我审核/)
+    .waitFor();
+  const badge = page.locator('.nav[data-page="reviews"] .count');
+  assert.equal(await badge.count(), 0);
+  assert.equal(
+    await todo.locator(`[data-action="record:${submissionId}"]`).count(),
+    0,
+  );
+  await page.locator('.nav[data-page="reviews"]').click();
+  await page.getByText("暂无审核任务", { exact: true }).waitFor();
+  assert.equal(await badge.count(), 0);
+  assert.ok(
+    (await get(page, "/review-queue")).every(
+      (row) => row.submission_id !== submissionId,
+    ),
+  );
+}
+
+async function screenshot(page, name) {
+  if (evidenceDir)
+    await page.screenshot({ path: path.join(evidenceDir, name + ".png") });
+}
+
+async function supplement(student, document, note = studentNote) {
+  const issue = student.locator(`[data-annual-issue="${issueId}"]`);
+  await issue.getByText("已交过证明，标出原文位置", { exact: true }).click();
+  const form = issue.locator('[data-annual-action="supplement"]');
+  await form.locator("[name=note]").fill(note);
+  await form.locator("[name=file_id]").selectOption(document.originals[0].id);
+  await form.locator("[name=page_number]").fill("2");
+  return action(
+    student,
+    `/submissions/${document.id}/annual-review/supplement`,
+    () => form.getByRole("button").click(),
+    "POST",
+    202,
+  );
+}
+
+async function rootReviewCount(teacher) {
+  await action(
+    teacher,
+    "/submissions",
+    () => teacher.locator("#refresh").click(),
+    "GET",
+  );
+  return teacher
+    .locator("#stats .stat")
+    .filter({ hasText: "待复核" })
+    .locator("strong");
+}
+
+// 原生与受控验收共用页面操作，原生样本复用后端两页通知书对照。
+test(
+  "绿色控制台正式提交、同版补证、教师逐项裁定与跨入口回读",
+  { timeout: nativeUrl ? 900_000 : 90_000 },
+  async (t) => {
+    const [student, manager, teacher] = await Promise.all([
+      login(t, "student1", "/"),
+      login(t, "manager", "/"),
+      login(t, "teacher", "/"),
+    ]);
+    const baseline = Number(await (await rootReviewCount(teacher)).innerText());
+    const data = nativeUrl
+      ? JSON.parse(
+          execFileSync(
+            testPython,
+            [
+              "-c",
+              `
+import base64, json
+from benchmarks.annual_innoagent_acceptance import FORM, STUDENT_NOTE, SUBMITTED, ACCEPTED, notice_pdf
+print(json.dumps(dict(summary=FORM['summary'], note=STUDENT_NOTE, cases=[dict(line=line, data=base64.b64encode(notice_pdf(line)).decode()) for line in (SUBMITTED, ACCEPTED)])))
+`,
+            ],
+            { cwd: backend, encoding: "utf8" },
+          ),
+        )
+      : null;
+    for (const [idx, target] of ["archived", "needs_evidence"].entries()) {
+      await t.test(
+        idx ? "仅有录用或签发日期，学生可申请老师处理" : "有投稿日期，同版归档",
+        async (t) => {
+          const title = `绿色入口原件核对 ${idx + 1}`;
+          const fixture = data
+            ? {
+                name: "通知书.pdf",
+                mimeType: "application/pdf",
+                buffer: Buffer.from(data.cases[idx].data, "base64"),
+              }
+            : [primary, noProof][idx];
+          const line = data?.cases[idx].line || [date1, noDate][idx];
+          await createTask(student, manager, title);
+          await student.locator("#refresh").click();
+          const task = student.locator("#tasks > div").filter({
+            has: student.getByRole("heading", { name: title, exact: true }),
+          });
+          const { id } = await action(
+            student,
+            "/submissions",
+            () => task.getByRole("button", { name: "填写报告" }).click(),
+            "POST",
+            201,
+          );
+          const form = student.locator("#draftForm");
+          await form
+            .locator("[name=summary]")
+            .fill(data?.summary || "本年度申报了一项合成投稿记录。");
+          const file = await action(
+            student,
+            `/submissions/${id}/files`,
+            () => form.locator("input[type=file]").setInputFiles(fixture),
+            "POST",
+            201,
+          );
+          await form.getByText(`已关联附件 ${file.id.slice(0, 8)}`).waitFor();
+          const submit = await action(
+            student,
+            `/submissions/${id}/submit`,
+            () => form.getByRole("button", { name: "确认并正式提交" }).click(),
+            "POST",
+            202,
+          );
+          const section = student.locator("#detail [data-annual-review]");
+          const status = section.getByRole("status");
+          await status
+            .filter({ hasText: "待补充证明" })
+            .waitFor({ timeout: nativeUrl ? 370_000 : 20_000 });
+          const initial = await get(student, `/ai-jobs/${submit.ai_job_id}`);
+          assert.equal(initial.mode, nativeUrl ? "innoagent" : "agent");
+          assert.equal(initial.status, "succeeded");
+          assert.equal(
+            await (await rootReviewCount(teacher)).innerText(),
+            String(baseline),
+          );
+          const reviewJob = await supplement(
+            student,
+            { id, originals: [file] },
+            data?.note || studentNote,
+          );
+          assert.notEqual(reviewJob.id, submit.ai_job_id);
+          await eventually(
+            async () => {
+              const job = await get(student, `/ai-jobs/${reviewJob.id}`);
+              assert.equal(
+                job.status,
+                "succeeded",
+                `${job.status} ${job.error || ""}`,
+              );
+            },
+            nativeUrl ? 370_000 : 20_000,
+          );
+          const record = await state(student, id, target);
+          assert.equal(record.current_version_id, submit.version_id);
+          assert.equal(record.versions.length, 1);
+          await display(student, idx ? "待补充证明" : "已归档");
+          await section.getByText(/本次审核报告 · V1/).click();
+          const citation = section
+            .locator("details[open] blockquote")
+            .filter({ hasText: line })
+            .first();
+          await citation.waitFor();
+          const originalLink = citation
+            .locator("..")
+            .getByRole("link", { name: /第 2 页/ });
+          assert.equal(
+            await originalLink.getAttribute("href"),
+            `${api}/files/${file.id}/download#page=2`,
+          );
+          if (!idx) {
+            const [download] = await Promise.all([
+              student.waitForEvent("download"),
+              originalLink.click(),
+            ]);
+            assert.deepEqual(
+              await readFile(await download.path()),
+              fixture.buffer,
+            );
+          }
+          await citation.scrollIntoViewIfNeeded();
+          await screenshot(
+            student,
+            idx ? "root-student-missing" : "root-student-archived",
+          );
+          assert.equal(
+            await (await rootReviewCount(teacher)).innerText(),
+            String(baseline),
+          );
+          t.diagnostic(
+            `${initial.mode} V1 ${submit.version_id} 初审 ${submit.ai_job_id} 复审 ${reviewJob.id} 第 2 页 ${line} → ${target}`,
+          );
+          if (!idx) return;
+          const issue = section.locator(`[data-annual-issue="${issueId}"]`);
+          await issue
+            .getByText("对结果有异议，请老师处理", { exact: true })
+            .click();
+          const appeal = issue.locator('[data-annual-action="appeal"]');
+          const note = "请裁定第 2 页通知书能否证明投稿日期。";
+          await appeal.locator("textarea").fill(note);
+          await action(student, `/submissions/${id}/annual-review/appeal`, () =>
+            appeal.getByRole("button").click(),
+          );
+          const count = await rootReviewCount(teacher);
+          await eventually(async () =>
+            assert.equal(await count.innerText(), String(baseline + 1)),
+          );
+          await teacher
+            .locator("#records button")
+            .filter({ hasText: "待老师处理" })
+            .click();
+          const disputed = teacher.locator(`[data-annual-issue="${issueId}"]`);
+          await disputed.getByText(note, { exact: false }).waitFor();
+          const decision = disputed.locator('[data-annual-action="decision"]');
+          const opinion = "请补交载有投稿日期的回执。";
+          await decision.locator("textarea").fill(opinion);
+          await decision.locator("select").selectOption("returned");
+          await decision.scrollIntoViewIfNeeded();
+          await screenshot(teacher, "root-teacher-decision");
+          await action(
+            teacher,
+            `/submissions/${id}/annual-review/decision`,
+            () => decision.getByRole("button").click(),
+          );
+          await eventually(async () =>
+            assert.equal(await count.innerText(), String(baseline)),
+          );
+          await student.goto(`${origin}/prototype/?record=${id}#tasks`);
+          const result = student.locator("#dialog [data-annual-review]");
+          await result
+            .getByRole("status")
+            .filter({ hasText: "已退回修改" })
+            .waitFor();
+          await result.getByText(opinion, { exact: true }).waitFor();
+          await screenshot(student, "campus-student-decision");
+        },
+      );
+    }
+  },
+);
+
+async function disputedTeacher(teacher, id) {
+  await teacher.locator('.nav[data-page="dashboard"]').click();
+  const todo = teacher.locator(".dashboard-grid .card").first();
+  await todo.locator(`[data-action="record:${id}"]`).waitFor();
+  await teacher
+    .locator(".hero")
+    .getByText(/1 份材料待我审核/)
+    .waitFor();
+  const badge = teacher.locator('.nav[data-page="reviews"] .count');
+  assert.equal(await badge.textContent(), "1");
+  await teacher.locator('.nav[data-page="reviews"]').click();
+  await teacher.getByText(/1 份材料待处理/).waitFor();
+  assert.equal(await badge.textContent(), "1");
+  await teacher
+    .locator(`[data-action="record:${id}"]`)
+    .getByText("查看争议项", { exact: false })
+    .click();
+  return display(teacher, "待老师处理");
+}
+
+controlledTest(
+  "齐全材料从校园端提交后自动归档，无额外确认或教师待办",
+  { timeout: 30_000 },
+  async (t) => {
+    const [student, manager, teacher] = await Promise.all([
+      login(t, "student1"),
+      login(t, "manager", "/"),
+      login(t, "teacher"),
+    ]);
+    const document = await submit(student, manager, "齐全材料", [primary]);
+    const section = student.locator("[data-annual-review]");
+    await section.getByRole("status").filter({ hasText: "已归档" }).waitFor();
+    const record = await state(student, document.id, "archived");
+    assert.equal(await section.locator("form").count(), 0);
+    assert.equal(
+      record.effective_archive.version_id,
+      document.version.version_id,
+    );
+    assert.equal(record.decisions.length, 1);
+    await noTodo(teacher, document.id);
+  },
+);
+
+controlledTest(
+  "同样的第 2 页说明重新读取原件，有日期归档、无日期保留疑点",
+  { timeout: 50_000 },
+  async (t) => {
+    const [student, manager, teacher] = await Promise.all([
+      login(t, "student1"),
+      login(t, "manager", "/"),
+      login(t, "teacher"),
+    ]);
+    for (const [label, fixture, target, source] of [
+      ["原文支持", primary, "archived", date1],
+      ["原文缺证", noProof, "needs_evidence", noDate],
+    ]) {
+      const document = await submit(student, manager, label, [fixture]);
+      const first = await state(student, document.id, "needs_evidence");
+      await display(student, "待补充证明");
+      const issue = student.locator(`[data-annual-issue="${issueId}"]`);
+      await issue.getByRole("heading", { name: "论文投稿日期" }).waitFor();
+      assert.ok(!(await issue.innerText()).includes(issueId));
+      await issue
+        .getByText("已交过证明，标出原文位置", { exact: true })
+        .waitFor();
+      if (target === "archived")
+        await screenshot(student, "annual-student-evidence");
+      await student.locator("#dialog [data-close]").last().click();
+      await student.locator('.nav[data-page="dashboard"]').click();
+      const todo = student.locator(".dashboard-grid .card").first();
+      await todo.locator(`[data-action="record:${document.id}"]`).click();
+      await supplement(student, document);
+      const reviewed = await eventually(async () => {
+        const record = await state(student, document.id, target);
+        assert.notEqual(
+          record.annual_review.job_id,
+          first.annual_review.job_id,
+        );
+        return record;
+      });
+      const [initial, request] = modelInputs.filter(
+        (input) => input.version_id === document.version.version_id,
+      );
+      assert.deepEqual(initial.clarifications, []);
+      assert.deepEqual(request.clarifications, [
+        {
+          rule_id: issueId,
+          file_id: document.originals[0].id,
+          page_number: 2,
+          statement: studentNote,
+        },
+      ]);
+      const indicated = request.blocks.find(
+        (block) =>
+          block.file_id === document.originals[0].id && block.page_number === 2,
+      );
+      assert.equal(indicated.text.trim(), source);
+      assert.equal(reviewed.current_version_id, document.version.version_id);
+      assert.equal(reviewed.versions.length, 1);
+      const section = await display(
+        student,
+        target === "archived" ? "已归档" : "待补充证明",
+      );
+      if (target === "needs_evidence") {
+        await section.getByText("核对说明与原件", { exact: true }).click();
+        await section
+          .getByText("指定页没有投稿日期。", { exact: true })
+          .waitFor();
+        await section
+          .getByText("请提供记录投稿日期的通知书或指出原文位置。", {
+            exact: true,
+          })
+          .waitFor();
+        const unresolved = section.locator(`[data-annual-issue="${issueId}"]`);
+        await unresolved.getByText(noDate, { exact: true }).waitFor();
+        const original = unresolved.getByRole("link", { name: /第 2 页/ });
+        assert.equal(
+          await original.getAttribute("href"),
+          `${api}/files/${document.originals[0].id}/download#page=2`,
+        );
+        assert.equal(reviewed.effective_archive, null);
+      } else {
+        await section.getByText(/本次审核报告 · V1/).click();
+        await section.getByText(date1, { exact: true }).waitFor();
+        const job = await get(
+          student,
+          `/ai-jobs/${reviewed.annual_review.job_id}`,
+        );
+        const check = job.result.checks.find(
+          (item) => item.rule_id === issueId,
+        );
+        assert.deepEqual(check.evidence, [
+          {
+            source_id: indicated.source_id,
+            file_id: document.originals[0].id,
+            page_number: 2,
+            paragraph_id: null,
+            quote: date1,
+          },
+        ]);
+      }
+      await noTodo(teacher, document.id);
+      await student.locator("#dialog [data-close]").last().click();
+    }
+  },
+);
+
+controlledTest(
+  "原件冲突由学生核对并修正，只有主动申诉才进入老师待办",
+  { timeout: 50_000 },
+  async (t) => {
+    const [student, manager, teacher, observer, campusManager] =
+      await Promise.all([
+        login(t, "student1"),
+        login(t, "manager", "/"),
+        login(t, "teacher"),
+        login(t, "observer"),
+        login(t, "manager"),
+      ]);
+    for (const kind of ["冲突", "申诉"]) {
+      const document = await submit(
+        student,
+        manager,
+        kind,
+        kind === "冲突" ? [primary, contradiction] : [noProof],
+      );
+      await state(student, document.id, "needs_evidence");
+      await display(student, "待补充证明");
+      await noTodo(teacher, document.id);
+      await noTodo(campusManager, document.id);
+      if (kind === "冲突") {
+        await supplement(student, document);
+        const conflict = await state(student, document.id, "needs_evidence");
+        assert.equal(conflict.current_version_id, document.version.version_id);
+        assert.equal(conflict.effective_archive, null);
+        await student.locator("#dialog [data-close]").last().click();
+        await student.locator('.nav[data-page="dashboard"]').click();
+        await student
+          .locator(`.dashboard-grid .card`)
+          .first()
+          .locator(`[data-action="record:${document.id}"]`)
+          .click();
+        const conflictItem = student.locator(
+          `[data-annual-issue="${issueId}"]`,
+        );
+        await conflictItem
+          .getByText("说明本次申报对应哪份证明", { exact: true })
+          .waitFor();
+        for (const text of [date1, date2])
+          await conflictItem.getByText(text, { exact: true }).waitFor();
+        assert.equal(
+          await conflictItem.getByRole("link", { name: /第 2 页/ }).count(),
+          2,
+        );
+        await screenshot(student, "annual-student-conflicting-dates");
+        await conflictItem
+          .getByText("说明本次申报对应哪份证明", { exact: true })
+          .click();
+        const clarify = conflictItem.locator(
+          '[data-annual-action="supplement"]',
+        );
+        const note = "请再核对编辑部提交记录第 2 页。";
+        await clarify.locator("[name=note]").fill(note);
+        await clarify
+          .locator("[name=file_id]")
+          .selectOption(document.originals[1].id);
+        await clarify.locator("[name=page_number]").fill("2");
+        const nextJob = await action(
+          student,
+          `/submissions/${document.id}/annual-review/supplement`,
+          () => clarify.getByRole("button").click(),
+          "POST",
+          202,
+        );
+        await eventually(async () =>
+          assert.equal(
+            (await get(student, `/ai-jobs/${nextJob.id}`)).status,
+            "succeeded",
+          ),
+        );
+        const stillOpen = await state(student, document.id, "needs_evidence");
+        assert.equal(stillOpen.current_version_id, document.version.version_id);
+        const repeated = modelInputs
+          .filter((input) => input.version_id === document.version.version_id)
+          .at(-1);
+        assert.deepEqual(repeated.clarifications, [
+          {
+            rule_id: issueId,
+            file_id: document.originals[1].id,
+            page_number: 2,
+            statement: note,
+          },
+        ]);
+        await display(student, "待补充证明");
+        await noTodo(teacher, document.id);
+        await noTodo(campusManager, document.id);
+        await conflictItem
+          .getByRole("button", { name: "修改报告或上传新证明" })
+          .click();
+        const edit = student.locator("#edit-form");
+        await edit
+          .locator("[name=summary]")
+          .fill("新版已移除误附的另一份记录，以本次投稿通知书为准。");
+        await edit
+          .locator("#attached .file")
+          .filter({ hasText: contradiction.name })
+          .getByRole("button", { name: "移除关联" })
+          .click();
+        await edit.locator("[name=supplement_issue_id]").selectOption(issueId);
+        await edit
+          .locator("[name=supplement_note]")
+          .fill("原来附上了另一份通知。请核对保留的投稿通知书第 2 页。");
+        const corrected = await action(
+          student,
+          `/submissions/${document.id}/submit`,
+          () => edit.getByRole("button", { name: "提交新版并复审" }).click(),
+          "POST",
+          202,
+        );
+        const archived = await state(student, document.id, "archived");
+        assert.equal(
+          archived.effective_archive.version_id,
+          corrected.version_id,
+        );
+        assert.deepEqual(archived.effective_archive.snapshot.file_ids, [
+          document.originals[0].id,
+        ]);
+        await display(student, "已归档");
+        await noTodo(teacher, document.id);
+        await noTodo(campusManager, document.id);
+        await student.locator("#dialog [data-close]").last().click();
+        continue;
+      }
+      await student.goto(origin + "/");
+      await student
+        .locator("#records")
+        .getByRole("button", { name: /^申诉/ })
+        .click();
+      const issue = student.locator(`[data-annual-issue="${issueId}"]`);
+      await issue
+        .getByText("对结果有异议，请老师处理", { exact: true })
+        .click();
+      const appeal = issue.locator('[data-annual-action="appeal"]');
+      await appeal
+        .locator("[name=note]")
+        .fill("请人工核对编辑部通知与申报日期。");
+      await action(
+        student,
+        `/submissions/${document.id}/annual-review/appeal`,
+        () => appeal.getByRole("button").click(),
+        "POST",
+        200,
+      );
+      const disputed = await state(student, document.id, "disputed");
+      await noTodo(observer, document.id);
+      const observerRecord = await get(observer, `/submissions/${document.id}`);
+      assert.equal(observerRecord.annual_review.can_decide, false);
+      assert.deepEqual(observerRecord.annual_review.issues, []);
+      const me = await get(observer, "/me");
+      const forbidden = await observer.request.post(
+        `${origin}${api}/submissions/${document.id}/annual-review/decision`,
+        {
+          headers: {
+            "X-CSRF-Token": me.csrf_token,
+            "Idempotency-Key": randomUUID(),
+          },
+          data: {
+            issue_id: issueId,
+            version_id: disputed.current_version_id,
+            expected_lock_version: disputed.lock_version,
+            outcome: "approved",
+            opinion: "未获授权的裁定",
+          },
+        },
+      );
+      assert.match((await json(forbidden, 403)).detail, /没有争议项裁定权限/);
+      const review = await disputedTeacher(teacher, document.id);
+      const item = review.locator(`[data-annual-issue="${issueId}"]`);
+      assert.equal(
+        await review.locator('[data-annual-action="decision"]').count(),
+        1,
+      );
+      assert.equal(
+        await review
+          .locator('[data-annual-issue="acknowledgement_present"]')
+          .count(),
+        0,
+      );
+      await item
+        .getByText("请人工核对编辑部通知与申报日期。", { exact: false })
+        .waitFor();
+      await item.getByText(page1, { exact: true }).waitFor();
+      await screenshot(teacher, "annual-teacher-appeal");
+      const decision = item.locator('[data-annual-action="decision"]');
+      assert.equal(await decision.locator("select").inputValue(), "");
+      assert.equal(
+        await decision.locator("select").evaluate((el) => el.checkValidity()),
+        false,
+      );
+      assert.ok(
+        !(await item.innerText()).includes("请提供记录投稿日期的通知书"),
+      );
+      await decision.locator("[name=outcome]").selectOption("returned");
+      await decision.locator("[name=opinion]").fill(`合成裁定说明：${kind}`);
+      await action(
+        teacher,
+        `/submissions/${document.id}/annual-review/decision`,
+        () => decision.getByRole("button").click(),
+        "POST",
+        200,
+      );
+      await state(student, document.id, "returned");
+      const section = await display(student, "已退回修改");
+      await section
+        .getByText(`合成裁定说明：${kind}`, { exact: true })
+        .waitFor();
+      await teacher.locator("#dialog [data-close]").last().click();
+      await noTodo(teacher, document.id);
+      await section.getByRole("button", { name: "按意见修改报告" }).click();
+      const edit = student.locator("#edit-form");
+      await edit
+        .locator("[name=summary]")
+        .fill("新版补充：已替换为含有投稿日期的通知书。");
+      await edit.locator("[name=supplement_issue_id]").selectOption(issueId);
+      await edit
+        .locator("[name=supplement_note]")
+        .fill("根据裁定补交投稿通知书。");
+      await edit.getByRole("button", { name: "移除关联" }).click();
+      await action(
+        student,
+        `/submissions/${document.id}/files`,
+        () => edit.locator("#attachments").setInputFiles(replacement),
+        "POST",
+        201,
+      );
+      await edit.getByText(replacement.name, { exact: true }).waitFor();
+      const revised = await action(
+        student,
+        `/submissions/${document.id}/submit`,
+        () => edit.getByRole("button", { name: "提交新版并复审" }).click(),
+        "POST",
+        202,
+      );
+      const archive = await state(student, document.id, "archived");
+      assert.equal(archive.effective_archive.version_id, revised.version_id);
+      const request = modelInputs.find(
+        (input) => input.version_id === revised.version_id,
+      );
+      assert.equal(
+        request.clarifications[0].statement,
+        "根据裁定补交投稿通知书。",
+      );
+      await noTodo(teacher, document.id);
+    }
+  },
+);
+
+controlledTest(
+  "暂时故障继续原版本，持续故障进入运维队列，重放重试只归档一次",
+  { timeout: 60_000 },
+  async (t) => {
+    const [student, manager, teacher, operator, campusOperator] =
+      await Promise.all([
+        login(t, "student1"),
+        login(t, "manager", "/"),
+        login(t, "teacher"),
+        login(t, "operator", "/"),
+        login(t, "operator", "/prototype/#settings"),
+      ]);
+    const recovering = await submit(student, manager, "恢复服务", [primary]);
+    t.after(() => resumeRecovery?.());
+    const retrying = await state(student, recovering.id, "retrying");
+    const retryStatus = await display(student, "系统正在重试");
+    await retryStatus.getByText(/无需重交/).waitFor();
+    assert.equal(await retryStatus.locator("form").count(), 0);
+    assert.equal(retrying.annual_review.job_id, recovering.version.ai_job_id);
+    await noTodo(teacher, recovering.id);
+    await eventually(() => assert.equal(typeof resumeRecovery, "function"));
+    resumeRecovery();
+    const archived = await state(student, recovering.id, "archived");
+    assert.equal(archived.current_version_id, recovering.version.version_id);
+    assert.equal(
+      modelInputs.filter(
+        (input) => input.version_id === recovering.version.version_id,
+      ).length,
+      2,
+    );
+    await display(student, "已归档");
+    await noTodo(teacher, recovering.id);
+    await student.locator("#dialog [data-close]").last().click();
+
+    const persistent = await submit(student, manager, "持续故障", [primary]);
+    const incident = await state(student, persistent.id, "operations");
+    const section = await display(student, "技术运维处理中");
+    await section.getByText(/无需重交/).waitFor();
+    assert.equal(await section.locator("form").count(), 0);
+    await noTodo(teacher, persistent.id);
+    await operator.locator("#refresh").click();
+    const jobSelector = `[data-annual-operation="${incident.annual_review.job_id}"]`;
+    await operator
+      .locator(jobSelector)
+      .getByText(/已尝试 3 次/)
+      .waitFor();
+    await campusOperator
+      .getByRole("button", { name: "刷新状态", exact: true })
+      .click();
+    const job = campusOperator.locator(jobSelector);
+    await job.getByText(/已尝试 3 次/).waitFor();
+    await screenshot(campusOperator, "annual-operator-incident");
+    failedVersions.add(persistent.version.version_id);
+    const endpoint = `/annual-review/operations/${incident.annual_review.job_id}/retry`;
+    const [response] = await Promise.all([
+      campusOperator.waitForResponse(
+        (item) =>
+          item.url().endsWith(endpoint) && item.request().method() === "POST",
+      ),
+      job.getByRole("button", { name: "重新排队" }).click(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    const first = await response.json();
+    const headers = await response.request().allHeaders();
+    const replay = await campusOperator.request.post(origin + api + endpoint, {
+      headers: {
+        "X-CSRF-Token": headers["x-csrf-token"],
+        "Idempotency-Key": headers["idempotency-key"],
+      },
+    });
+    assert.deepEqual(await json(replay, response.status()), first);
+    const result = await state(student, persistent.id, "archived");
+    assert.equal(result.decisions.length, 1);
+    assert.equal(
+      result.effective_archive.version_id,
+      persistent.version.version_id,
+    );
+    assert.equal(result.versions.length, 1);
+    await job.waitFor({ state: "detached" });
+    await display(student, "已归档");
+    await noTodo(teacher, persistent.id);
+  },
+);
+
+controlledTest(
+  "V2 先提交、V1 后返回，历史可查且下载原件与 V2 逐字节一致",
+  { timeout: 45_000 },
+  async (t) => {
+    const [student, manager, teacher] = await Promise.all([
+      login(t, "student1"),
+      login(t, "manager", "/"),
+      login(t, "teacher"),
+    ]);
+    const document = await submit(student, manager, "旧版等待", [primary]);
+    t.after(() => release?.());
+    await eventually(() => assert.equal(blocked, document.version.version_id));
+    await display(student, "系统审核中");
+    await student
+      .locator("[data-annual-review]")
+      .getByRole("button", { name: "修改报告或上传新证明" })
+      .click();
+    const edit = student.locator("#edit-form");
+    await edit.locator("[name=summary]").fill("新版附件已更换，核对冻结版本。");
+    await edit.getByRole("button", { name: "移除关联" }).click();
+    const file = await action(
+      student,
+      `/submissions/${document.id}/files`,
+      () => edit.locator("#attachments").setInputFiles(replacement),
+      "POST",
+      201,
+    );
+    await edit.getByText(replacement.name, { exact: true }).waitFor();
+    const revised = await action(
+      student,
+      `/submissions/${document.id}/submit`,
+      () => edit.getByRole("button", { name: "提交新版并复审" }).click(),
+      "POST",
+      202,
+    );
+    assert.notEqual(revised.version_id, document.version.version_id);
+    assert.equal(
+      (await state(student, document.id, "reviewing")).current_version_id,
+      revised.version_id,
+    );
+    release();
+    const archive = await state(student, document.id, "archived");
+    assert.equal(archive.versions.length, 2);
+    assert.deepEqual(archive.versions[0].snapshot.file_ids, [
+      document.originals[0].id,
+    ]);
+    assert.deepEqual(archive.effective_archive.snapshot.file_ids, [file.id]);
+    assert.equal(archive.effective_archive.version_id, revised.version_id);
+    assert.equal(archive.decisions.length, 1);
+    const section = await display(student, "已归档");
+    await section.getByText(/历史审核 · V1/).click();
+    await section.getByText("未找到投稿日期。", { exact: true }).waitFor();
+    const oldJob = await get(student, `/ai-jobs/${document.version.ai_job_id}`);
+    assert.equal(oldJob.historical_only, true);
+    await student.locator("#dialog [data-close]").last().click();
+    await student.locator('.nav[data-page="archives"]').click();
+    await student
+      .locator(`.table-wrap [data-action="record:${document.id}"]`)
+      .click();
+    await student
+      .locator("#dialog")
+      .getByText(/有效认定 V2/)
+      .waitFor();
+    await screenshot(student, "annual-version-archive");
+    const [download] = await Promise.all([
+      student.waitForEvent("download"),
+      student
+        .locator("#dialog .file")
+        .filter({ hasText: replacement.name })
+        .getByRole("button", { name: "下载原件" })
+        .click(),
+    ]);
+    assert.deepEqual(await readFile(await download.path()), replacement.buffer);
+    await noTodo(teacher, document.id);
+  },
+);

@@ -31,6 +31,7 @@ from ..assessments.rules import ASSESSMENT_KINDS
 from ..ocr.client import ocr_available
 from ..db import (
     AIJob,
+    AnnualReview,
     Assignment,
     ExportJob,
     File,
@@ -42,14 +43,20 @@ from ..db import (
     now,
     uid,
 )
-from . import commands
+from . import annual, commands
 from .commands import cas
 from .forms import (
     AttachmentRole,
     SubmissionKind,
     normalize_file_roles,
 )
-from .queries import assessment_job_status, review_queue, serialize, submissions_page
+from .queries import (
+    assessment_job_status,
+    operations_jobs,
+    review_queue,
+    serialize,
+    submissions_page,
+)
 
 router = APIRouter()
 
@@ -94,10 +101,36 @@ class Submit(Input):
     expected_lock_version: int = Field(ge=0)
 
 
+class SupplementNote(Input):
+    issue_id: str = Field(min_length=1, max_length=100)
+    note: str = Field(min_length=1, max_length=2000)
+    file_id: str | None = Field(default=None, max_length=36)
+    page_number: int | None = Field(default=None, ge=1)
+    paragraph_id: str | None = Field(default=None, max_length=100)
+
+
+class SubmitVersion(Submit):
+    supplement: SupplementNote | None = None
+
+
+class Supplement(Submit, SupplementNote):
+    version_id: str
+
+
+class Appeal(Submit):
+    version_id: str
+    issue_id: str = Field(min_length=1, max_length=100)
+    note: str = Field(min_length=1, max_length=2000)
+
+
 class Review(Submit):
     version_id: str
     outcome: Literal["approved", "returned"]
     opinion: str = Field(min_length=1, max_length=5000)
+
+
+class AnnualDecision(Review):
+    issue_id: str = Field(min_length=1, max_length=100)
 
 
 @router.post("/api/v1/submissions", status_code=201)
@@ -158,7 +191,7 @@ def draft(
     ident: str, body: Draft, user=Depends(authenticated), session=Depends(get_session)
 ):
     sub = get_sub(session, user, ident, owner=True)
-    if sub.status not in ("draft", "returned"):
+    if not annual.can_edit(session, sub):
         error(409, "当前状态不可修改工作稿")
     if len(json.dumps(body.form, ensure_ascii=False)) > 100000:
         error(422, "表单内容过大")
@@ -188,7 +221,7 @@ async def upload(
     session=Depends(get_session),
 ):
     sub = get_sub(session, user, ident, owner=True)
-    if sub.status not in ("draft", "returned"):
+    if not annual.can_edit(session, sub):
         error(409, "当前版本不可增加附件")
     data = await file.read(50 * 1024 * 1024 + 1)
     if not data or len(data) > 50 * 1024 * 1024:
@@ -247,7 +280,9 @@ def download(ident: str, request: Request, session=Depends(get_session)):
         user = authenticated(request, session)
     else:
         scheme, _, token = authorization.partition(" ")
-        user = login_user(session, find_login(session, token if scheme.lower() == "bearer" else None))
+        user = login_user(
+            session, find_login(session, token if scheme.lower() == "bearer" else None)
+        )
     row = session.get(File, ident)
     if not row:
         error(404, "文件不存在")
@@ -274,7 +309,30 @@ def download(ident: str, request: Request, session=Depends(get_session)):
 @router.post("/api/v1/submissions/{ident}/submit", status_code=202)
 def submit(
     ident: str,
-    body: Submit,
+    body: SubmitVersion,
+    request: Request,
+    user=Depends(authenticated),
+    session=Depends(get_session),
+):
+    get_sub(session, user, ident, owner=True)
+    old, idem = replay(session, request, user, body.model_dump(exclude_none=True))
+    if old is not None:
+        return old
+    result = commands.submit(
+        session,
+        user,
+        ident,
+        body.expected_lock_version,
+        request.app.state.file_root,
+        body.supplement.model_dump() if body.supplement else None,
+    )
+    return finish(session, idem, result)
+
+
+@router.post("/api/v1/submissions/{ident}/annual-review/supplement", status_code=202)
+def annual_supplement(
+    ident: str,
+    body: Supplement,
     request: Request,
     user=Depends(authenticated),
     session=Depends(get_session),
@@ -283,10 +341,39 @@ def submit(
     old, idem = replay(session, request, user, body.model_dump())
     if old is not None:
         return old
-    result = commands.submit(
-        session, user, ident, body.expected_lock_version, request.app.state.file_root
-    )
-    return finish(session, idem, result)
+    return finish(session, idem, commands.supplement_annual(session, user, ident, body))
+
+
+@router.post("/api/v1/submissions/{ident}/annual-review/appeal")
+def annual_appeal(
+    ident: str,
+    body: Appeal,
+    request: Request,
+    user=Depends(authenticated),
+    session=Depends(get_session),
+):
+    get_sub(session, user, ident, owner=True)
+    old, idem = replay(session, request, user, body.model_dump())
+    if old is not None:
+        return old
+    return finish(session, idem, commands.appeal_annual(session, user, ident, body))
+
+
+@router.post("/api/v1/submissions/{ident}/annual-review/decision")
+def annual_decision(
+    ident: str,
+    body: AnnualDecision,
+    request: Request,
+    user=Depends(authenticated),
+    session=Depends(get_session),
+):
+    sub = get_sub(session, user, ident)
+    if not annual.adjudicator(user, sub.reviewer_id):
+        error(403, "没有争议项裁定权限")
+    old, idem = replay(session, request, user, body.model_dump())
+    if old is not None:
+        return old
+    return finish(session, idem, commands.decide_annual(session, user, ident, body))
 
 
 @router.post("/api/v1/submissions/{ident}/decision")
@@ -521,6 +608,41 @@ def export_download(
     )
 
 
+@router.get("/api/v1/annual-review/operations")
+def annual_operations(user=Depends(authenticated), session=Depends(get_session)):
+    if user.role != "operator":
+        error(403, "仅技术运维可查看审核故障队列")
+    return [
+        dict(
+            job_id=job.id,
+            submission_id=job.submission_id,
+            version_id=job.version_id,
+            attempts=job.attempts,
+            error=job.error or "历史审核未完成版本处理，需重新审核",
+            finished_at=job.finished_at,
+        )
+        for job in session.scalars(operations_jobs().order_by(AIJob.created_at))
+        if annual.needs_operations(session.get(AnnualReview, job.version_id), job)
+    ]
+
+
+@router.post("/api/v1/annual-review/operations/{job_id}/retry", status_code=202)
+def annual_operations_retry(
+    job_id: str,
+    request: Request,
+    user=Depends(authenticated),
+    session=Depends(get_session),
+):
+    if user.role != "operator":
+        error(403, "仅技术运维可重新启动故障审核")
+    old, idem = replay(session, request, user, {})
+    if old is not None:
+        return old
+    return finish(
+        session, idem, commands.retry_annual_operations(session, user, job_id)
+    )
+
+
 @router.get("/api/v1/ai/capabilities")
 def ai_capabilities(user=Depends(authenticated)):
     try:
@@ -577,9 +699,42 @@ def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_sessi
     from .review import assess
     from .queries import material_outcome
 
+    version = session.get(Version, row.version_id)
+    review = None
+    historical_issues = None
+    if annual.enabled(sub, version.snapshot, row):
+        active_review, active_job = annual.review_job(session, sub, version)
+        current = (
+            sub.current_version_id == row.version_id
+            and active_job is not None
+            and active_job.id == row.id
+        )
+        if current:
+            review = annual.projection(user, sub, version, active_review, active_job)
+        if (
+            active_job is not None
+            and active_job.id == row.id
+            and active_review is not None
+            and (user.id == sub.student_id or annual.adjudicator(user, sub.reviewer_id))
+        ):
+            historical_issues = (
+                active_review.issues
+                if user.id == sub.student_id
+                else [
+                    item
+                    for item in active_review.issues
+                    if item["state"] != "needs_evidence"
+                ]
+            )
+    fields = annual.queue_fields(review) if review else None
     return {
-        "institution_required": assess(row)[0] == "exception",
-        "material_review": material_outcome(row),
+        "institution_required": fields["institution_required"]
+        if fields
+        else (
+            assess(row)[0] == "exception"
+            and not annual.enabled(sub, version.snapshot, row)
+        ),
+        "material_review": fields["outcome"] if fields else material_outcome(row),
         "id": row.id,
         "version_id": row.version_id,
         "status": assessment_job_status(row),
@@ -589,6 +744,11 @@ def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_sessi
         "error": row.error,
         "historical_only": not current,
         "input_hash": row.input_hash,
+        **(
+            {"annual_issues": historical_issues}
+            if historical_issues is not None
+            else {}
+        ),
     }
 
 
@@ -603,6 +763,9 @@ def cancel_ai(
     if not row:
         error(404, "初审任务不存在")
     sub = get_sub(session, user, row.submission_id)
+    version = session.get(Version, row.version_id)
+    if annual.enabled(sub, version.snapshot, row):
+        error(409, "年度报告由系统持续审核，可通过提交新版替换当前版本")
     if user.id not in (row.requested_by, sub.reviewer_id) and user.role != "manager":
         error(403, "无取消权限")
     old, idem = replay(session, request, user, {})
@@ -611,7 +774,9 @@ def cancel_ai(
     changed = session.execute(
         update(AIJob)
         .where(AIJob.id == ident, AIJob.status.in_(["queued", "running"]))
-        .values(status="cancelled", result=None, execution_token=None, finished_at=now())
+        .values(
+            status="cancelled", result=None, execution_token=None, finished_at=now()
+        )
     )
     if not changed.rowcount:
         error(409, "任务已经结束")

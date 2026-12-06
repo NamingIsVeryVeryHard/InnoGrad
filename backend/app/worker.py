@@ -28,7 +28,7 @@ from .db import (
 )
 from .model_client.innoagent import InnoAgentError
 from .submissions.review import Check, analyze
-from .submissions import commands
+from .submissions import annual, commands
 
 
 def process_exports(factory, limit=20):
@@ -120,7 +120,7 @@ def run_ai(factory, root=None, processor=None):
         )
         job = session.scalar(
             select(AIJob)
-            .where(candidate, AIJob.attempts < 3)
+            .where(candidate, AIJob.attempts < annual.MAX_ATTEMPTS)
             .order_by(AIJob.created_at)
             .limit(1)
         )
@@ -130,12 +130,13 @@ def run_ai(factory, root=None, processor=None):
                 .where(
                     AIJob.status == "running",
                     AIJob.lease_until < now(),
-                    AIJob.attempts >= 3,
+                    AIJob.attempts >= annual.MAX_ATTEMPTS,
                 )
                 .values(
                     status="failed",
-                    error="执行中断超过恢复上限，需人工处理",
+                    error="执行中断超过恢复上限",
                     execution_token=None,
+                    lease_until=None,
                     finished_at=now(),
                 )
             )
@@ -147,7 +148,7 @@ def run_ai(factory, root=None, processor=None):
         token = secrets.token_hex(24)
         result = session.execute(
             update(AIJob)
-            .where(AIJob.id == job.id, candidate, AIJob.attempts < 3)
+            .where(AIJob.id == job.id, candidate, AIJob.attempts < annual.MAX_ATTEMPTS)
             .values(
                 status="running",
                 execution_token=token,
@@ -160,9 +161,13 @@ def run_ai(factory, root=None, processor=None):
         )
         if result.rowcount != 1:
             return False
-        ident, pack, config = job.id, job.input_pack, job.config
-        if config.get("mode") == "innoagent" and not is_assessment:
-            pack = {**pack, "kind": session.get(Submission, job.submission_id).kind}
+        ident, pack, config, attempts = job.id, job.input_pack, job.config, job.attempts
+        sub = session.get(Submission, job.submission_id)
+        is_annual = sub is not None and annual.enabled(sub, pack["snapshot"], job)
+        if sub and (
+            is_annual or config.get("mode") == "innoagent" and not is_assessment
+        ):
+            pack = {**pack, "kind": sub.kind}
     started = time.monotonic()
     phases = []
     partial = {}
@@ -209,6 +214,8 @@ def run_ai(factory, root=None, processor=None):
             raise ValueError("Invalid approval field")
         for check in result["checks"]:
             Check.model_validate(check)
+        if is_annual:
+            annual.validate_report(result)
         assessment_error = result.get("assessment_error")
         stage = "scoring_failed" if assessment_error else "completed"
         progress(stage)
@@ -238,14 +245,16 @@ def run_ai(factory, root=None, processor=None):
         else:
             reason = "后台审核执行异常"
         values = {
-            "status": "failed",
+            "status": "queued"
+            if is_annual and attempts < annual.MAX_ATTEMPTS
+            else "failed",
             "result": {
                 **partial,
                 "progress": {"stage": "scoring_failed", "events": phases[-40:]},
             }
             if is_assessment
             else None,
-            "error": reason + "，请联系教师复核",
+            "error": reason if is_annual else reason + "，请联系教师复核",
         }
     with factory.begin() as session:
         completed = session.execute(
@@ -255,7 +264,12 @@ def run_ai(factory, root=None, processor=None):
                 AIJob.status == "running",
                 AIJob.execution_token == token,
             )
-            .values(**values, finished_at=now(), execution_token=None, lease_until=None)
+            .values(
+                **values,
+                finished_at=None if values["status"] == "queued" else now(),
+                execution_token=None,
+                lease_until=None,
+            )
         )
         if completed.rowcount == 1:
             completed_job = session.get(AIJob, ident)
