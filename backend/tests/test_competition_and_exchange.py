@@ -3,14 +3,13 @@ import json
 from sqlalchemy import select
 import pytest
 
-from app.achievement_forms import (
+from app.submissions.forms import (
     canonicalize_competition_form,
     canonicalize_exchange_form,
 )
-from app.agent import analyze, invoke_model
-from app.auto_review import assess
+from app.review import analyze, assess, invoke_model
 from app.db import Supervision
-from app.jobs import run_ai
+from app.worker import run_ai
 from app.worker import drain
 from test_workflow import env, post
 
@@ -700,7 +699,7 @@ def test_agent_analyze_and_instruction_cover_competition_and_exchange(
                 request=httpx.Request("POST", url),
             )
 
-    monkeypatch.setattr("app.agent.httpx.Client", DummyClient)
+    monkeypatch.setattr("app.agent_runtime.httpx.Client", DummyClient)
     invoke_model(
         {"mode": "chat", "base_url": "http://127.0.0.1:9000/v1", "model": "test"},
         {"version_id": "v1", "form": comp_pack["snapshot"]["form"], "blocks": []},

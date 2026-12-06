@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from test_workflow import post
 
-from app.jobs import run_ai
-from app.software_copyright_form import (
+from app.worker import run_ai
+from app.submissions.forms import (
     canonicalize_software_copyright_form,
     missing_software_copyright_fields,
 )

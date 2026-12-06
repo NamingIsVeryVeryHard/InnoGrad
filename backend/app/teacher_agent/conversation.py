@@ -1,37 +1,173 @@
+"""Teacher query conversations, recorded results, and per-turn grants."""
+
 import hashlib
 import json
+import os
 import secrets
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+import sys
+from collections.abc import Callable
+from contextlib import AbstractContextManager, contextmanager
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from threading import Lock
+from time import monotonic
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from ..access import scope_ids
 from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
-from ..workspace import scope_ids
-from .budget import TurnBudget
 from .contract import (
-    ClarificationPrompt, ClarifyAction, ConversationDetail, ConversationSummary, PaperQuerySpec,
-    PatchSpecAction, PublicationStatusFilter, QueryPatch, ReplaceSpecAction, ResultEnvelope, TurnResponse,
-    TurnTimelineItem, UnsupportedAction, apply_patch, validate_query_spec,
+    AgentResultViewChangedError, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
+    ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError, PaperQuerySpec,
+    PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, PublicationStatusFilter,
+    QueryPatch, ReplaceSpecAction, ResourceNotFoundError, ResultEnvelope, RetryableToolInputError,
+    TeacherAgentError, TurnBudget, TurnResponse, TurnTimelineItem, UnsupportedAction, apply_patch, validate_query_spec,
 )
-from .errors import (
-    AgentResultViewChangedError, ConcurrencyConflictError, ForbiddenRoleError, IdempotencyConflictError,
-    PlannerInvalidOutputError, PlannerUnavailableError, ResourceNotFoundError, RetryableToolInputError,
-    TeacherAgentError,
-)
-from .grants import ActiveTurnGrant, InMemoryTurnGrantStore, TurnGrantStore
-from .papers import materialize
 from .planner import PlanRequest, build_planner, requests_only_published, requests_scholarship
 from .privacy import (
-    SELECTED_STUDENT, agent_clarification_subjects, agent_tool_view, free_text_filter, planner_view, prepare_agent_question,
-    prepare_question, render_agent_response, resolve_agent_spec, resolve_subjects,
-    roster, safe_agent_clarification, safe_language, student_ids, subject_filter, with_subject,
+    SELECTED_STUDENT, agent_clarification_subjects, agent_tool_view, extract_visual_artifact, free_text_filter,
+    planner_view, prepare_agent_question, prepare_question, render_agent_response, resolve_agent_spec, resolve_subjects,
+    safe_agent_clarification, safe_language, student_ids, subject_filter, with_subject,
 )
-from .visual import extract_visual_artifact
+from .queries import materialize, roster
+
+
+@dataclass
+class ActiveTurnGrant:
+    teacher_id: str
+    conversation_id: str
+    turn_id: str
+    version: int
+    scope_digest: str
+    selected: list[str]
+    budget: TurnBudget
+    calls: list[dict] = field(default_factory=list)
+    call_ids: list[str] = field(default_factory=list)
+    tool_failures: int = 0
+    clarification_subjects: list[str] | None = None
+    only_published: bool = False
+
+    @property
+    def query_count(self) -> int:
+        return len(self.calls)
+
+
+class TurnGrantStore(Protocol):
+    def issue(self, key: str, grant: ActiveTurnGrant) -> None: ...
+
+    def claim(self, key: str) -> AbstractContextManager[ActiveTurnGrant]: ...
+
+    def finalize(self, key: str) -> AbstractContextManager[ActiveTurnGrant]: ...
+
+    def revoke(self, key: str) -> None: ...
+
+
+@dataclass
+class _GrantEntry:
+    grant: ActiveTurnGrant
+    expires_at: float
+    lock: Lock = field(default_factory=Lock)
+    accepting: bool = True
+
+
+_SINGLE_WORKER = "教师查询的内存授权仅支持单个 API worker"
+_GRANT_ENDED = "本轮查询授权已结束"
+
+
+def _check_single_worker():
+    options = sys.argv[1:]
+    configured = [os.getenv("WEB_CONCURRENCY", "1")]
+    configured.extend(options[index + 1] for index, value in enumerate(options[:-1]) if value == "--workers")
+    configured.extend(value.split("=", 1)[1] for value in options if value.startswith("--workers="))
+    try:
+        if any(int(value) != 1 for value in configured):
+            raise ValueError
+    except ValueError:
+        raise PlannerConfigError(_SINGLE_WORKER) from None
+
+
+class InMemoryTurnGrantStore:
+    def __init__(self, *, clock: Callable[[], float] = monotonic, ttl_seconds: float = 60):
+        _check_single_worker()
+        self._pid = os.getpid()
+        self._clock = clock
+        self._ttl = ttl_seconds
+        self._index = Lock()
+        self._by_key: dict[str, _GrantEntry] = {}
+        self._by_conversation: dict[str, str] = {}
+
+    def _check_process(self):
+        if os.getpid() != self._pid:
+            raise PlannerConfigError(_SINGLE_WORKER)
+
+    def issue(self, key, grant):
+        self._check_process()
+        while True:
+            with self._index:
+                if key in self._by_key:
+                    raise ConcurrencyConflictError("当前对话正在处理另一轮查询")
+                previous_key = self._by_conversation.get(grant.conversation_id)
+                if previous_key is None:
+                    self._register(key, grant)
+                    return
+                entry = self._by_key[previous_key]
+                if self._clock() < entry.expires_at:
+                    raise ConcurrencyConflictError("当前对话正在处理另一轮查询")
+            with entry.lock, self._index:
+                if self._by_key.get(previous_key) is entry:
+                    if key in self._by_key:
+                        raise ConcurrencyConflictError("当前对话正在处理另一轮查询")
+                    entry.accepting = False
+                    del self._by_key[previous_key]
+                    self._register(key, grant)
+                    return
+
+    def _register(self, key, grant):
+        self._by_key[key] = _GrantEntry(deepcopy(grant), self._clock() + self._ttl)
+        self._by_conversation[grant.conversation_id] = key
+
+    def _lookup(self, key):
+        self._check_process()
+        with self._index:
+            return self._by_key.get(key)
+
+    @contextmanager
+    def claim(self, key):
+        entry = self._lookup(key)
+        if entry is None:
+            raise ResourceNotFoundError(_GRANT_ENDED)
+        with entry.lock:
+            if not entry.accepting or self._clock() >= entry.expires_at:
+                raise ResourceNotFoundError(_GRANT_ENDED)
+            grant = deepcopy(entry.grant)
+            yield grant
+            entry.grant = deepcopy(grant)
+
+    @contextmanager
+    def finalize(self, key):
+        entry = self._lookup(key)
+        if entry is None:
+            raise ResourceNotFoundError(_GRANT_ENDED)
+        with entry.lock:
+            if not entry.accepting:
+                raise ResourceNotFoundError(_GRANT_ENDED)
+            entry.accepting = False
+            yield deepcopy(entry.grant)
+
+    def revoke(self, key):
+        entry = self._lookup(key)
+        if entry is None:
+            return
+        with entry.lock, self._index:
+            if self._by_key.get(key) is entry:
+                entry.accepting = False
+                del self._by_key[key]
+                del self._by_conversation[entry.grant.conversation_id]
 
 
 @dataclass(frozen=True)
@@ -340,7 +476,13 @@ class TeacherQueryEngine:
 
     @staticmethod
     def _replay_turn(session, user, conversation_id, receipt):
-        conversation = _owned(session, user, QueryConversation, conversation_id)
+        # A concurrent request can commit its turn and receipt after this session
+        # first loaded the conversation. Read the turn list after seeing the receipt.
+        conversation = session.scalar(select(QueryConversation).where(
+            QueryConversation.id == conversation_id, QueryConversation.teacher_id == user.id,
+        ).execution_options(populate_existing=True))
+        if conversation is None:
+            raise ResourceNotFoundError("记录不存在或无权访问")
         raw = next((item for item in conversation.turns_json if item["id"] == receipt["turn_id"]), None)
         if raw is None:
             raise ResourceNotFoundError("记录不存在或无权访问")

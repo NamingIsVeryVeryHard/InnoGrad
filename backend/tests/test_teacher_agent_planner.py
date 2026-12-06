@@ -9,15 +9,14 @@ import pytest
 from app.teacher_agent.contract import (
     PaperQuerySpec,
     PaperTimeRange,
-    PublicationStatusFilter,
-    StudentNameFilter,
-    StudentIdFilter,
-    export_paper_tool_input_schema,
-)
-from app.teacher_agent.errors import (
     PlannerConfigError,
     PlannerInvalidOutputError,
     PlannerUnavailableError,
+    PublicationStatusFilter,
+    StudentIdFilter,
+    StudentNameFilter,
+    TurnBudget,
+    export_paper_tool_input_schema,
 )
 from app.teacher_agent.planner import (
     CLARIFY,
@@ -442,8 +441,6 @@ def test_local_and_callback_errors_share_retry_budget(pi_runtime, issue_token, e
 
 
 def test_configured_query_budget_applies_to_prompt_and_stream(pi_runtime, issue_token, monkeypatch):
-    from app.teacher_agent.budget import TurnBudget
-
     create, _, _, prompts = pi_runtime
     monkeypatch.setenv("TEACHER_AGENT_MAX_QUERIES", "1")
     events = [
@@ -613,8 +610,6 @@ def test_transport_ending_without_terminal_event_remains_retryable(pi_runtime, i
 
 
 def test_turn_budget_reads_defaults_and_overrides(monkeypatch):
-    from app.teacher_agent.budget import TurnBudget
-
     for name in ("MAX_QUERIES", "MAX_TOOL_RETRIES", "MAX_TURN_RETRIES"):
         monkeypatch.delenv(f"TEACHER_AGENT_{name}", raising=False)
     assert TurnBudget.from_env() == TurnBudget(5, 2, 1)

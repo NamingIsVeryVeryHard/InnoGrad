@@ -4,12 +4,11 @@ import pytest
 from sqlalchemy import select
 
 from app.db import Archive, Base, Decision, File, PortraitSnapshot, Submission, User, Version, connect
-from app.policy import relation
+from app.access import relation
 from app.seed import seed
 from app.seed_scenarios import ident, seed_scenarios
-from app.teacher_agent.contract import PaperQuerySpec, apply_patch
-from app.teacher_agent.errors import ForbiddenRoleError, ResourceNotFoundError
-from app.teacher_agent.papers import materialize
+from app.teacher_agent.contract import ForbiddenRoleError, PaperQuerySpec, ResourceNotFoundError, apply_patch
+from app.teacher_agent.queries import materialize
 
 
 STAMP = "2026-11-19T02:00:00+00:00"

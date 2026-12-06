@@ -7,7 +7,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .annual_assessment import DIMENSIONS, score_annual
 from .assessment_rules import score_scholarship, totals, clean
-from .agent import Evidence, validate_evidence
+from .review import Check, Evidence, validate_evidence
 
 
 class Strict(BaseModel):
@@ -169,7 +169,6 @@ def validate_references(value, catalog, blocks, rules):
 
 def validate_annual(value, blocks, rules):
     parsed = AnnualFacts.model_validate(value)
-    from .agent import Check
     for f in parsed.dimensions:
         if (f.claim_present or f.observed_present or f.grade_known or f.goal_count or f.action_count or f.target_status == "达标") and not f.evidence:
             raise ValueError(f"评分事实缺少原文引用：{f.name}")

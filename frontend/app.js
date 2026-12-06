@@ -1,3 +1,5 @@
+import { KIND_SHORT_TITLES } from "./prototype/achievements-labels.js";
+import { isAssessment } from "./prototype/assessment-ui.js";
 import { enhanceRecord } from "./workflow.js";
 import { fieldLabels, formatValue } from "./teacher-chat/field-labels.js";
 let me = null,
@@ -13,22 +15,6 @@ const states = {
   returned: "待补正",
   approved: "已通过 · 等待归档",
   archived: "已归档",
-};
-const kindShortLabels = {
-  software_copyright: "软件著作权",
-  research_project: "科研项目",
-  paper: "论文申报",
-  annual: "年度报告",
-  competition: "竞赛与获奖",
-  exchange: "学术交流",
-};
-const kindFullLabels = {
-  software_copyright: "软件著作权申报",
-  research_project: "科研项目阶段成果",
-  paper: "论文成果申报",
-  annual: "年度培养材料",
-  competition: "竞赛与获奖申报",
-  exchange: "学术交流申报",
 };
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -148,12 +134,7 @@ function render() {
   $("records").replaceChildren(
     ...records.map((r) => {
       const form = r.draft?.form || r.versions.at(-1)?.snapshot.form || {};
-      const fallback =
-        {
-          annual: "年度报告",
-          software_copyright: "软件著作权申报",
-          research_project: "科研项目阶段成果",
-        }[r.kind] || "论文申报";
+      const fallback = KIND_SHORT_TITLES[r.kind] || "培养材料";
       const title =
         form.software_name ||
         form.project_name ||
@@ -190,6 +171,10 @@ function render() {
           guard(async () => {
             const existing = records.find((r) => r.task_id === t.id);
             if (existing) return openRecord(existing.id);
+            if (isAssessment(t.requirements?.kind)) {
+              location.assign("/prototype/#" + t.requirements.kind);
+              return;
+            }
             const r = await api("/submissions", {
               method: "POST",
               body: JSON.stringify({ kind: "annual", task_id: t.id }),
@@ -229,12 +214,16 @@ function render() {
 async function openRecord(id, fromChat = false) {
   selected = id;
   const r = await api("/submissions/" + id);
+  if (isAssessment(r.kind)) {
+    location.assign(`/prototype/?record=${encodeURIComponent(r.id)}#${r.kind}`);
+    return;
+  }
   const box = $("detail");
   box.replaceChildren(
     el("span", states[r.status] || r.status, "pill"),
     el(
       "h2",
-      (kindFullLabels[r.kind] || "培养材料") + " · " + person(r.student_id),
+      (KIND_SHORT_TITLES[r.kind] || "培养材料") + " · " + person(r.student_id),
     ),
     el(
       "p",

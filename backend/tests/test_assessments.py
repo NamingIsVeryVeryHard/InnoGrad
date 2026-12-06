@@ -7,12 +7,11 @@ from sqlalchemy import select
 from test_workflow import post
 from app.assessment_rules import score_scholarship, SCORE_FIELDS
 from app.annual_assessment import DIMENSIONS, PROFILES, annual_requirements, score_annual
-from app.auto_review import assess
-from app.db import AssessmentReview, Supervision, Version
-from app.worker import drain
+from app.review import assess
+from app.db import Supervision, Version
+from app.worker import drain, run_ai
 from app.db import AIJob
 from app.db import Task
-from app.jobs import run_ai
 
 
 def scholarship(**overrides):
@@ -37,7 +36,7 @@ def make_task(env, kind, students=("student1", "student2"), **extra):
     return response.json()["id"]
 
 
-def submit(env, task_id, kind, name="student1", form=None):
+def submit(env, task_id, kind, name="student1", form=None, reference_ids=()):
     client = env[1][name]
     created = post(client, "/api/v1/submissions", {"kind": kind, "task_id": task_id})
     assert created.status_code == 201, created.text
@@ -45,7 +44,7 @@ def submit(env, task_id, kind, name="student1", form=None):
     f = client.post(f"/api/v1/submissions/{sid}/files", files={"file": ("synthetic.pdf", b"%PDF-1.7 test fixture", "application/pdf")})
     assert f.status_code == 201
     draft = {"form": form or (scholarship() if kind == "scholarship" else midterm()),
-             "file_ids": [f.json()["id"]], "expected_lock_version": 0}
+             "file_ids": [f.json()["id"]], "reference_ids": list(reference_ids), "expected_lock_version": 0}
     assert client.patch(f"/api/v1/submissions/{sid}/draft", json=draft).status_code == 200
     result = post(client, f"/api/v1/submissions/{sid}/submit", {"expected_lock_version": 1})
     assert result.status_code == 202, result.text
@@ -233,8 +232,10 @@ def test_return_new_version_and_stale_results(app_env):
     assert post(c["teacher"],url+"/assessment",confirm_body(v)).status_code == 409
     data = c["teacher"].get(url+"/assessment").json()
     assert data["version_id"] != data["history"][0]["version_id"]
-    direct = post(c["teacher"],url+"/decision",{**{k:second.json()[k] for k in ("version_id",)},"expected_lock_version":second.json()["lock_version"],"outcome":"approved","opinion":"绕过评分"})
-    assert direct.status_code == 409
+    decision = {"version_id": second.json()["version_id"], "expected_lock_version": second.json()["lock_version"],
+                "outcome": "approved", "opinion": "绕过评分"}
+    for role in ("teacher", "manager", "student1"):
+        assert post(c[role], url + "/decision", decision).status_code == 409
 
 
 def test_rule_snapshot_is_frozen_and_revocation_blocks_export(app_env):

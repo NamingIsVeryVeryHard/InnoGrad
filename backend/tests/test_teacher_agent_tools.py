@@ -10,13 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import Audit, Idempotency, QueryConversation, QueryRun, StudentProfile, Supervision, User
 from app.teacher_agent.api import _ConfiguredPlanner
-from app.teacher_agent.budget import TurnBudget
-from app.teacher_agent.engine import TeacherQueryEngine
-from app.teacher_agent.errors import (
+from app.teacher_agent.contract import (
     ConcurrencyConflictError, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError,
-    ResourceNotFoundError,
+    ResourceNotFoundError, TurnBudget,
 )
-from app.teacher_agent.grants import ActiveTurnGrant, InMemoryTurnGrantStore
+from app.teacher_agent.conversation import ActiveTurnGrant, InMemoryTurnGrantStore, TeacherQueryEngine
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
 from test_workflow import env, post
 
@@ -25,7 +23,7 @@ from test_workflow import env, post
 def clock(monkeypatch):
     clock = SimpleNamespace(now=100.0)
     grants = InMemoryTurnGrantStore(clock=lambda: clock.now)
-    monkeypatch.setattr("app.teacher_agent.engine.InMemoryTurnGrantStore", lambda: grants)
+    monkeypatch.setattr("app.teacher_agent.conversation.InMemoryTurnGrantStore", lambda: grants)
     return clock
 
 

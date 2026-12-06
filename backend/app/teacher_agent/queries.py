@@ -1,28 +1,26 @@
-"""Teacher paper queries over submitted versions and effective archives."""
+"""Authorized teacher queries over submitted versions and effective archives."""
+
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby
 from operator import attrgetter
 from typing import get_args
-import json
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, aliased, load_only
 
-from ..db import AIJob, Archive, Decision, File, PortraitSnapshot, StudentProfile, Submission
-from ..db import Supervision, User, Version, now
-from ..policy import can_read, relation
-from ..portraits import FIELDS
-from ..workspace import scope_ids
+from ..access import active_supervision, can_read, relation, scope_ids
+from ..db import AIJob, Archive, Decision, File, PortraitSnapshot, StudentProfile, Submission, Supervision, User, Version, now
+from ..growth import FIELDS
 from .contract import (
-    METRIC_CATALOG, PAPER_STATUS_DATE_FIELD, BreakdownRow, ClarificationPrompt,
-    DisambiguationCandidate, EvidenceFile, EvidenceLinks, EvidenceSource, FieldPointer,
+    METRIC_CATALOG, PAPER_STATUS_DATE_FIELD, SUBJECT_FIELDS, BreakdownRow, ClarificationPrompt,
+    DisambiguationCandidate, EvidenceFile, EvidenceLinks, EvidenceSource, FieldPointer, ForbiddenRoleError,
     MetricCard, Pagination, PaperQuerySpec, PaperRecordItem, PortraitCounts,
-    PortraitPaperRecord, QueryPatch, ResultEnvelope, ResultSummary, StudentPortraitPanel,
+    PortraitPaperRecord, QueryPatch, ResourceNotFoundError, ResultEnvelope, ResultSummary, StudentPortraitPanel,
     StudentSummaryItem, TeacherRef, VisibleReviewStatus,
 )
-from .errors import ForbiddenRoleError, ResourceNotFoundError
 
 
 _STUDENT_COLUMNS = {
@@ -35,7 +33,6 @@ _STUDENT_COLUMNS = {
     "direction": func.coalesce(StudentProfile.direction, "待补录"),
     "stage": func.coalesce(StudentProfile.stage, "待补录"),
 }
-_STUDENT_SELECTORS = {"student_id", "student_name", "student_number"}
 _NOTICE = "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
 
 
@@ -47,11 +44,27 @@ def _sql_filter(column, predicate):
     return column == predicate.value
 
 
+def _students(ids, *columns):
+    return (select(*columns)
+            .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+            .where(User.id.in_(ids)))
+
+
+@dataclass(frozen=True)
+class Student:
+    id: str
+    name: str
+    number: str
+
+
+def roster(session, student_ids):
+    rows = session.execute(_students(student_ids, User.id, User.name, StudentProfile.number))
+    return [Student(row.id, row.name, row.number or "") for row in rows]
+
+
 def _roster(session, ids, filters):
-    query = (select(*(column.label(field) for field, column in _STUDENT_COLUMNS.items()))
-             .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
-             .where(User.role == "student", User.id.in_(ids))
-             .order_by(User.name, User.id))
+    columns = [column.label(field) for field, column in _STUDENT_COLUMNS.items()]
+    query = _students(ids, *columns).where(User.role == "student").order_by(User.name, User.id)
     for predicate in filters:
         if predicate.field in _STUDENT_COLUMNS:
             query = query.where(_sql_filter(_STUDENT_COLUMNS[predicate.field], predicate))
@@ -367,7 +380,7 @@ def _portrait(session, student, papers, sources, annual, pending):
     teachers = session.execute(
         select(User.id, User.name).join(Supervision, Supervision.teacher_id == User.id)
         .where(Supervision.student_id == student_id, User.role == "teacher", User.enabled == 1,
-               Supervision.valid_from <= timestamp, (Supervision.valid_to.is_(None)) | (Supervision.valid_to > timestamp))
+               active_supervision(timestamp))
         .order_by(User.name, User.id))
     records = []
     for paper in papers:
@@ -394,7 +407,7 @@ def _query_roster(session, scope, filters, want_portrait):
             raise ResourceNotFoundError("学生不存在或无权访问")
     roster = _roster(session, scope, filters)
     if not roster:
-        selectors = [predicate for predicate in filters if predicate.field in _STUDENT_SELECTORS]
+        selectors = [predicate for predicate in filters if predicate.field in SUBJECT_FIELDS]
         if selectors and (want_portrait or not _roster(session, scope, selectors)):
             raise ResourceNotFoundError("学生不存在或无权访问")
     return roster

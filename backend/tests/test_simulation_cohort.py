@@ -13,7 +13,7 @@ from app.db import (
     StudentProfile,
 )
 from app.growth import dashboard_data, warnings_for
-from app.main import verify
+from app.access import verify
 from test_workflow import env
 
 

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import os
+from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any, Final, Literal, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 from pydantic.json_schema import models_json_schema
 
+
+MCP_SERVER = "innograd_teacher"
+MCP_QUERY_TOOL = "query_papers"
+SUBJECT_FIELDS = frozenset({"student_id", "student_name", "student_number"})
 
 CONTRACT_SCHEMA_VERSION: Final[Literal["teacher-agent-result-1"]] = "teacher-agent-result-1"
 ISO_DATE_PATTERN: Final[str] = r"^\d{4}-\d{2}-\d{2}$"
@@ -523,7 +529,7 @@ class PaperQuerySpec(_StrictModel):
             if flt.field in seen:
                 raise ValueError(f"duplicate filter field '{flt.field}'; use operator 'in'")
             seen.add(flt.field)
-            if flt.field in ("student_id", "student_name", "student_number"):
+            if flt.field in SUBJECT_FIELDS:
                 has_student_selector = True
             if isinstance(flt, ReviewStatusFilter) and flt.requires_submitted_latest() and self.basis == "current_effective_archives":
                 raise ValueError("filtering pending_review/returned requires basis='submitted_latest'")
@@ -1066,3 +1072,77 @@ def export_schemas() -> dict[str, Any]:
         "planner_output_schema": PlannerOutputAdapter.json_schema(by_alias=True),
         "metric_catalog": {k: v.model_dump(mode="json") for k, v in METRIC_CATALOG.items()},
     }
+
+
+class TeacherAgentError(Exception):
+    status_code = 422
+    code = "INVALID_QUERY"
+
+    def __init__(self, message, *, retry_after_seconds=None):
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class ResourceNotFoundError(TeacherAgentError):
+    status_code = 404
+    code = "NOT_FOUND"
+
+
+class ForbiddenRoleError(TeacherAgentError):
+    status_code = 403
+    code = "FORBIDDEN_ROLE"
+
+
+class ConcurrencyConflictError(TeacherAgentError):
+    status_code = 409
+    code = "CONVERSATION_CHANGED"
+
+
+class IdempotencyConflictError(TeacherAgentError):
+    status_code = 409
+    code = "IDEMPOTENCY_CONFLICT"
+
+
+class PlannerUnavailableError(TeacherAgentError):
+    status_code = 503
+    code = "PLANNER_UNAVAILABLE"
+
+
+class PlannerConfigError(TeacherAgentError):
+    status_code = 503
+    code = "PLANNER_CONFIG_ERROR"
+
+
+class PlannerInvalidOutputError(TeacherAgentError):
+    status_code = 502
+    code = "INVALID_PLANNER_OUTPUT"
+
+
+class RetryableToolInputError(TeacherAgentError):
+    code = "RETRYABLE_TOOL_INPUT"
+
+
+class AgentResultViewChangedError(ConcurrencyConflictError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class TurnBudget:
+    max_queries: int = 5
+    max_tool_retries: int = 2
+    max_turn_retries: int = 1
+
+    @classmethod
+    def from_env(cls) -> "TurnBudget":
+        defaults = cls()
+        try:
+            budget = cls(
+                max_queries=int(os.getenv("TEACHER_AGENT_MAX_QUERIES", str(defaults.max_queries))),
+                max_tool_retries=int(os.getenv("TEACHER_AGENT_MAX_TOOL_RETRIES", str(defaults.max_tool_retries))),
+                max_turn_retries=int(os.getenv("TEACHER_AGENT_MAX_TURN_RETRIES", str(defaults.max_turn_retries))),
+            )
+            if budget.max_queries < 1 or min(budget.max_tool_retries, budget.max_turn_retries) < 0:
+                raise ValueError
+        except ValueError:
+            raise PlannerConfigError("教师查询次数或重试次数配置无效") from None
+        return budget

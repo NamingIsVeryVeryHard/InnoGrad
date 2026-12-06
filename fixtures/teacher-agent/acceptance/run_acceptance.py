@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from functools import partial
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -154,9 +155,11 @@ def api_runtime(home, db_path, listener, agent_url, grants, callbacks, *, invali
     )
     sys.path.insert(0, str(home / "backend"))
     from app import db, main
-    from app.teacher_agent import engine, planner
+    from app.teacher_agent import planner
     from receipt_trace import BoundaryCapture, PiTransport, observe_outcome
 
+    module = "conversation" if (home / "backend/app/teacher_agent/conversation.py").is_file() else "engine"
+    conversation = import_module(f"app.teacher_agent.{module}")
     app = main.app
     @app.middleware("http")
     async def observe_mcp(request, call_next):
@@ -168,7 +171,7 @@ def api_runtime(home, db_path, listener, agent_url, grants, callbacks, *, invali
 
     app.add_middleware(BoundaryCapture, invalid_receipt=invalid_receipt)
     with patch.object(db, "datetime", FixedDatetime), patch.object(main, "datetime", FixedDatetime), \
-            patch.object(engine, "datetime", FixedDatetime), \
+            patch.object(conversation, "datetime", FixedDatetime), \
             patch.object(planner, "InnoAgentQueryPlanner", partial(planner.InnoAgentQueryPlanner, transport=PiTransport())), \
             patch.object(planner, "_tool_outcome", partial(observe_outcome, planner._tool_outcome)):
         db.Base.metadata.create_all(app.state.engine)

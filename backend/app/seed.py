@@ -3,7 +3,7 @@
 import secrets
 from sqlalchemy import select
 from .db import User, Supervision, StudentProfile, now, connect
-from .main import password_hash
+from .access import password_hash
 
 
 def seed(factory):

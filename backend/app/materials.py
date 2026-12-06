@@ -1,19 +1,8 @@
-"""InnoGard material pipeline.
-
-This module is deliberately separate from the existing submission/review
-workflow.  It ports the old local pipeline's data boundaries:
-
-    PDF -> page text/OCR -> material organization -> fixed rules -> bundle
-
-The returned bundle follows the bundle contract used by the downstream
-research Skills.  It is an adapter, not a replacement for the existing
-submission snapshots or review jobs.
-"""
+"""Original material parsing, organization, evidence bundles and HTTP access."""
 
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal
 from io import BytesIO
 import hashlib
 import json
@@ -23,9 +12,11 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import Any, Callable, Iterable, Literal
+from typing import Any, Callable, Literal
+import xml.etree.ElementTree as ET
+import zipfile
 
-import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -35,23 +26,17 @@ from pydantic import (
     model_validator,
 )
 from pypdf import PdfReader
+from sqlalchemy import select
+
+from . import document_ocr
+from .access import authenticated, get_session, get_sub
+from .agent_runtime import material_model_config, request_material_organization
+from .db import File, Task, Version
+
+router = APIRouter()
 
 
 RULE_VERSION = "annual-six-v1-trial"
-WEIGHTS = {
-    "balanced": (10, 16, 16, 12, 10, 12),
-    "evidence-strict": (8, 20, 18, 12, 8, 10),
-    "early-stage": (16, 14, 10, 10, 8, 4),
-    "graduation-stage": (6, 18, 20, 12, 10, 20),
-}
-DIMENSION_NAMES = (
-    "年级与年度目标",
-    "科研训练",
-    "课题进展与个人贡献",
-    "智能教育契合度",
-    "学术交流",
-    "实践落地",
-)
 METRICS = {
     "goal",
     "delivery",
@@ -171,21 +156,6 @@ class OrganizedFacts(BaseModel):
         return self
 
 
-def _normalize(value: str) -> str:
-    return re.sub(r"\s+", "", value)
-
-
-def _valid_evidence(evidence: Evidence, pages: dict[str, dict[str, Any]]) -> bool:
-    page = pages.get(evidence.page_id)
-    return bool(
-        page
-        and (
-            evidence.quote in page["text"]
-            or _normalize(evidence.quote) in _normalize(page["text"])
-        )
-    )
-
-
 def _ocr_page(pdf: bytes, number: int) -> str:
     """Run the configured local OCR command for one page when available.
 
@@ -284,41 +254,125 @@ def parse_pdf(
     return pages
 
 
-def _model_config() -> tuple[str, str, str] | None:
-    # Reuse the existing backend model configuration by default.  The
-    # MATERIAL_MODEL_* names remain available when this pipeline needs a
-    # separate provider, but duplicating a secret in .env is unnecessary.
-    base = (
-        os.getenv("MATERIAL_MODEL_BASE_URL")
-        or os.getenv("MODEL_BASE_URL")
-        or os.getenv("AI_BASE_URL")
-    )
-    model = (
-        os.getenv("MATERIAL_MODEL_NAME")
-        or os.getenv("MODEL_NAME")
-        or os.getenv("AI_MODEL")
-    )
-    key = (
-        os.getenv("MATERIAL_MODEL_API_KEY")
-        or os.getenv("MODEL_API_KEY")
-        or os.getenv("AI_API_KEY")
-    )
-    if not base or not model or not key:
-        return None
-    return base.rstrip("/"), model, key
-
-
-def _model_url(base: str) -> str:
-    from urllib.parse import urlsplit
-
-    parsed = urlsplit(base)
-    if parsed.scheme != "https" and not (
-        parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
-    ):
-        raise PipelineError("模型地址必须使用 HTTPS，或本机 HTTP")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise PipelineError("模型地址不能包含凭据、查询参数或片段")
-    return base + "/chat/completions"
+def parse_file(meta, root, ocr_timeout=document_ocr.OCR_BUDGET_SECONDS, progress=None):
+    data = (Path(root) / meta["storage_key"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != meta["sha256"]:
+        raise ValueError("附件完整性检查失败")
+    blocks, limitations = [], []
+    if meta["media_type"] == "application/pdf":
+        reader = PdfReader(Path(root) / meta["storage_key"])
+        if reader.is_encrypted or len(reader.pages) > 200:
+            return [], ["PDF 加密或超过 200 页解析上限，需人工核对"]
+        scanned_pages = []
+        for number, page in enumerate(reader.pages, 1):
+            try:
+                text = page.extract_text() or ""
+            except Exception:
+                text = ""
+            if len(re.sub(r"\W", "", text)) < 30:
+                scanned_pages.append(number)
+            if text.strip():
+                blocks.append(
+                    {
+                        "file_id": meta["id"],
+                        "page_number": number,
+                        "paragraph_id": None,
+                        "text": text,
+                        "parser": "native",
+                    }
+                )
+        if scanned_pages:
+            try:
+                if progress:
+                    progress("ocr", file_id=meta["id"], pages=len(scanned_pages))
+                results = document_ocr.recognize(
+                    Path(root) / meta["storage_key"], scanned_pages, timeout=ocr_timeout
+                )
+                by_page = {r["page_number"]: r for r in results}
+                for number in scanned_pages:
+                    page = by_page.get(number, {})
+                    text = page.get("text", "")
+                    existing = next(
+                        (b for b in blocks if b["page_number"] == number), None
+                    )
+                    if len(re.sub(r"\W", "", text)) >= 8 and len(text) > len(
+                        (existing or {}).get("text", "")
+                    ):
+                        if existing:
+                            blocks.remove(existing)
+                        blocks.append(
+                            {
+                                "file_id": meta["id"],
+                                "page_number": number,
+                                "paragraph_id": None,
+                                "text": text,
+                                "parser": document_ocr.OCR_VERSION,
+                                "ocr_confidence": page["confidence"],
+                                "ocr_enhanced": page.get("enhanced", False),
+                            }
+                        )
+                        if page["confidence"] < 0.85:
+                            limitations.append(
+                                f"第 {number} 页OCR置信度偏低，数字与专有名词请核对原件"
+                            )
+                    elif not existing:
+                        limitations.append(
+                            f"第 {number} 页OCR未识别到足够文字，可能是空白页、手写或模糊页面，请核对原件"
+                        )
+            except document_ocr.DocumentTextError as exc:
+                limitations.append(str(exc))
+        blocks.sort(key=lambda b: b["page_number"])
+    elif meta["media_type"].endswith("wordprocessingml.document"):
+        with zipfile.ZipFile(Path(root) / meta["storage_key"]) as doc:
+            info = doc.getinfo("word/document.xml")
+            if info.file_size > 10 * 1024 * 1024:
+                return [], ["DOCX 正文超过解析上限"]
+            xml = doc.read("word/document.xml")
+            if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
+                raise ValueError("不接受包含外部实体的文档")
+            tree = ET.fromstring(xml)
+            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+            for index, paragraph in enumerate(tree.findall(".//w:p", ns), 1):
+                text = "".join(t.text or "" for t in paragraph.findall(".//w:t", ns))
+                if text.strip():
+                    blocks.append(
+                        {
+                            "file_id": meta["id"],
+                            "page_number": None,
+                            "paragraph_id": f"p-{index}",
+                            "text": text,
+                        }
+                    )
+    elif meta["media_type"] in ("image/png", "image/jpeg"):
+        try:
+            if progress:
+                progress("ocr", file_id=meta["id"], pages=1)
+            result = document_ocr.recognize(
+                Path(root) / meta["storage_key"], timeout=ocr_timeout
+            )[0]
+            if len(re.sub(r"\W", "", result["text"])) >= 8:
+                blocks.append(
+                    {
+                        "file_id": meta["id"],
+                        "page_number": 1,
+                        "paragraph_id": None,
+                        "text": result["text"],
+                        "parser": document_ocr.OCR_VERSION,
+                        "ocr_confidence": result["confidence"],
+                        "ocr_enhanced": result.get("enhanced", False),
+                    }
+                )
+                if result["confidence"] < 0.85:
+                    limitations.append("图片OCR置信度偏低，数字与专有名词请核对原件")
+            else:
+                limitations.append("图片OCR未识别到足够文字，请上传清晰图片或原始Word")
+        except document_ocr.DocumentTextError as exc:
+            limitations.append(str(exc))
+    else:
+        limitations.append("当前附件类型不支持文字解析")
+    if not blocks and not limitations:
+        limitations.append("未提取到可用正文，需人工核对")
+    return blocks, limitations
 
 
 def _organization_prompt() -> str:
@@ -339,12 +393,11 @@ def organize_materials(
     pages: list[dict[str, Any]],
     fetch: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    config = _model_config()
+    config = material_model_config()
     if not config:
         raise PipelineError(
             "尚未配置材料整理模型，请设置 MATERIAL_MODEL_BASE_URL、MATERIAL_MODEL_NAME 和 MATERIAL_MODEL_API_KEY"
         )
-    base, model, key = config
     source = {
         "context": context,
         "pages": [
@@ -353,26 +406,9 @@ def organize_materials(
     }
     if len(json.dumps(source, ensure_ascii=False)) > 120000:
         raise PipelineError("材料文本超过 120000 字符，请拆分材料")
-    request = fetch or httpx.post
     try:
-        response = request(
-            _model_url(base),
-            headers={
-                "content-type": "application/json",
-                "authorization": f"Bearer {key}",
-            },
-            json={
-                "model": model,
-                "temperature": 0,
-                "response_format": {"type": "json_object"},
-                "max_tokens": 12000,
-                "messages": [
-                    {"role": "system", "content": _organization_prompt()},
-                    {"role": "user", "content": json.dumps(source, ensure_ascii=False)},
-                ],
-            },
-            timeout=120,
-            follow_redirects=False,
+        response = request_material_organization(
+            config, _organization_prompt(), source, fetch=fetch
         )
     except Exception as exc:
         raise PipelineError("模型服务请求失败，请检查材料整理模型配置") from exc
@@ -401,280 +437,6 @@ def organize_materials(
     ):
         raise PipelineError("材料身份与任务身份不一致")
     return result.model_dump(by_alias=True)
-
-
-def _context_dates(context: dict[str, Any]) -> tuple[str, str, str]:
-    academic_year = int(context["academic_year"])
-    start, end = f"{academic_year}-09-01", f"{academic_year + 1}-09-01"
-    cutoff = context.get("cutoff") or end
-    try:
-        date.fromisoformat(cutoff)
-    except ValueError as exc:
-        raise PipelineError("统计截止日无效") from exc
-    return start, end, cutoff
-
-
-def score_rules(
-    raw: dict[str, Any], context: dict[str, Any], pages: list[dict[str, Any]]
-) -> dict[str, Any]:
-    facts = Facts.model_validate(raw)
-    if facts.student_id != context["student_id"]:
-        raise PipelineError("材料身份与任务身份不一致")
-    page_map = {p["id"]: p for p in pages}
-    valid = lambda e: _valid_evidence(e, page_map)
-    if not any(
-        valid(e) and _normalize(e.quote).find(_normalize(context["student_id"])) >= 0
-        for e in facts.identity_evidence
-    ):
-        raise PipelineError("身份缺少可定位的原文证据")
-    start, end, cutoff = _context_dates(context)
-    accepted = []
-    issues = []
-    for observation in facts.observations:
-        evidence_ok = all(valid(e) for e in observation.evidence)
-        if not evidence_ok or observation.value is None:
-            issues.append(
-                {
-                    "code": "evidence_or_value",
-                    "factId": observation.id,
-                    "message": "事实未知或引用不存在",
-                }
-            )
-        if evidence_ok and observation.value is not None:
-            accepted.append(observation)
-    current = lambda o: (
-        o.date is not None and start <= o.date < end and o.date <= cutoff
-    )
-
-    def boolean(
-        metric: str, event_id: str | None = None, cumulative: bool = False
-    ) -> tuple[Decimal | None, list[str]]:
-        rows = [
-            o
-            for o in facts.observations
-            if o.metric == metric and (event_id is None or o.event_id == event_id)
-        ]
-        selected = [
-            o
-            for o in rows
-            if o in accepted
-            and (
-                (o.date is not None and o.date <= cutoff) if cumulative else current(o)
-            )
-        ]
-        if (
-            not rows
-            or len(selected) != len(rows)
-            or len({o.value for o in selected}) > 1
-        ):
-            return None, [o.id for o in rows]
-        return Decimal(1 if selected[0].value else 0), [o.id for o in selected]
-
-    def count(
-        metric: str, complete: str, target: int
-    ) -> tuple[Decimal | None, list[str]]:
-        rows = [o for o in facts.observations if o.metric == metric]
-        groups: dict[str, list[Observation]] = {}
-        for row in rows:
-            groups.setdefault(row.event_id, []).append(row)
-        good = [
-            group
-            for group in groups.values()
-            if all(o in accepted and current(o) for o in group)
-            and len({o.value for o in group}) == 1
-            and group[0].value is True
-        ]
-        unresolved = any(
-            any(o not in accepted or o.date is None for o in group)
-            or len({o.value for o in group}) > 1
-            for group in groups.values()
-        )
-        coverage, coverage_ids = boolean(complete)
-        ids = [o.id for group in good for o in group] + coverage_ids
-        if len(good) >= target:
-            return Decimal(1), ids
-        if unresolved or coverage != Decimal(1):
-            return None, [o.id for o in rows] + coverage_ids
-        return Decimal(len(good)) / Decimal(target), ids
-
-    def combine(
-        parts: Iterable[tuple[Decimal | None, list[str]]], coefficients: Iterable[int]
-    ) -> tuple[Decimal | None, list[str]]:
-        values, ids = list(parts), []
-        for _, item_ids in values:
-            ids.extend(item_ids)
-        if any(value is None for value, _ in values):
-            return None, ids
-        total = sum(
-            (
-                value * Decimal(weight)
-                for (value, _), weight in zip(values, coefficients)
-            ),
-            Decimal(0),
-        )
-        return total, ids
-
-    def planned(kind: str) -> tuple[Decimal | None, list[str]]:
-        plans = [
-            p
-            for p in context.get("plans", [])
-            if p.get("kind") == kind
-            and start <= p.get("due", "") < end
-            and p.get("due", "") <= cutoff
-        ]
-        if not plans:
-            return None, []
-        denominator = sum((Decimal(str(p["weight"])) for p in plans), Decimal(0))
-        parts = [boolean(kind, p["id"]) for p in plans]
-        value, ids = combine(parts, [int(p["weight"]) for p in plans])
-        return (value / denominator if value is not None else None), ids
-
-    d1 = planned("goal")
-    d2 = combine(
-        [
-            count("training", "training_complete", 2),
-            count("submission", "submission_complete", 1),
-        ],
-        [60, 40],
-    )
-    contribution = combine(
-        [
-            boolean(metric)
-            for metric in (
-                "contribution_role",
-                "contribution_artifact",
-                "contribution_link",
-            )
-        ],
-        [1, 1, 1],
-    )
-    d3 = combine(
-        [
-            planned("delivery"),
-            (
-                contribution[0] / Decimal(3) if contribution[0] is not None else None,
-                contribution[1],
-            ),
-        ],
-        [70, 30],
-    )
-    d4 = combine(
-        [
-            boolean(metric)
-            for metric in (
-                "education_problem",
-                "education_scene",
-                "education_method",
-                "education_validation",
-            )
-        ],
-        [25, 25, 25, 25],
-    )
-    d5 = combine(
-        [
-            count("attendance", "attendance_complete", 6),
-            count("sharing", "sharing_complete", 2),
-        ],
-        [60, 40],
-    )
-    practice = [
-        boolean(metric, context.get("practice_id"), True)
-        if context.get("practice_id")
-        else (None, [])
-        for metric in (
-            "practice_artifact",
-            "practice_test",
-            "practice_trial",
-            "practice_delivery",
-            "practice_effect",
-        )
-    ]
-    if any(value == Decimal(1) for value, _ in practice):
-        first_missing = next(
-            (index for index, (value, _) in enumerate(practice) if value != Decimal(1)),
-            None,
-        )
-        if first_missing is not None and any(
-            value == Decimal(1) for value, _ in practice[first_missing + 1 :]
-        ):
-            issues.append(
-                {"code": "practice_dependency", "message": "实践阶段前置条件未满足"}
-            )
-            practice = [
-                (None if index >= first_missing else value, fact_ids)
-                for index, (value, fact_ids) in enumerate(practice)
-            ]
-    d6 = combine(practice, [20, 20, 20, 20, 20])
-    parts = [d1, d2, d3, d4, d5, d6]
-    template = context.get("template", "balanced")
-    if template == "evidence-strict":
-        parts = [(None, ids) for _, ids in parts]
-        issues.append(
-            {"code": "review_required", "message": "证据严格模板需人工逐项确认"}
-        )
-    pages_need_review = any(p["quality"] != "accepted" for p in pages)
-    if pages_need_review:
-        issues.append(
-            {
-                "code": "ocr_quality_notice",
-                "message": "存在 OCR 质量提示，需保留人工核对状态",
-            }
-        )
-    weights = WEIGHTS[template]
-    total_value, _ = combine(parts, weights)
-    total = total_value / Decimal(sum(weights)) if total_value is not None else None
-    formulas = [
-        "100×目标完成率",
-        "60×训练/2+40×投稿/1",
-        "70×交付完成率+30×贡献证据均值",
-        "25×四项教育场景证据",
-        "60×参与/6+40×分享/2",
-        "20×五个实践阶段",
-    ]
-    dimensions = {}
-    for index, ((value, ids), name, formula) in enumerate(
-        zip(parts, DIMENSION_NAMES, formulas), 1
-    ):
-        dimensions[f"D{index}"] = {
-            "name": name,
-            "score": f"{value:.2f}" if value is not None else None,
-            "exact": str(value) if value is not None else None,
-            "factIds": ids,
-            "reason": None if value is not None else "必要事实/计划缺失、冲突或待核对",
-            "formula": formula,
-        }
-    reading = count("reading", "reading_complete", 50)
-    return {
-        "ruleVersion": RULE_VERSION,
-        "mode": "material_preliminary",
-        "template": template,
-        "weights": {"numerators": weights, "denominator": sum(weights)},
-        "dimensions": dimensions,
-        "total": f"{total:.2f}" if total is not None else None,
-        "totalExact": str(total) if total is not None else None,
-        "band": (
-            "建议目标完成度较高"
-            if total is not None and total >= 80 and cutoff == end
-            else "部分建议目标需跟进"
-            if total is not None and total >= 60 and cutoff == end
-            else "建议优先核对目标差距"
-            if total is not None and cutoff == end
-            else None
-        ),
-        "scorableDimensions": sum(value is not None for value, _ in parts),
-        "issues": issues,
-        "basicChecks": {
-            "reading": {
-                "target": 50,
-                "status": "unknown"
-                if pages_need_review or reading[0] is None
-                else ("met" if reading[0] == Decimal(1) else "unmet"),
-                "factIds": reading[1],
-            },
-            "credits": {"status": "unknown", "reason": "未提供学校培养方案"},
-        },
-        "reviewRequired": True,
-    }
 
 
 def to_bundle(
@@ -806,6 +568,8 @@ def run_pipeline(
     files: list[bytes],
     force_ocr: bool = False,
 ) -> dict[str, Any]:
+    from .review import score_rules
+
     pages: list[dict[str, Any]] = []
     for document, data in zip(documents, files):
         pages.extend(parse_pdf(data, document["document_id"], force_ocr=force_ocr))
@@ -820,3 +584,106 @@ def run_pipeline(
         "evaluation": evaluation,
         "bundle": bundle,
     }
+
+
+class MaterialPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=120)
+    kind: Literal["goal", "delivery"]
+    due: date
+    weight: float = Field(gt=0, le=1000)
+    creditKey: str = Field(min_length=1, max_length=200)
+
+
+class MaterialPipelineBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_ids: list[str] | None = Field(default=None, max_length=30)
+    stage: Literal["annual", "proposal"] | None = None
+    period: str | None = Field(default=None, max_length=80)
+    cutoff: date | None = None
+    template: Literal[
+        "balanced", "evidence-strict", "early-stage", "graduation-stage"
+    ] = "balanced"
+    plans: list[MaterialPlan] = Field(default_factory=list, max_length=100)
+    practice_id: str = Field(default="", max_length=300)
+    force_ocr: bool = False
+    consent: bool = False
+
+
+@router.post("/api/v1/submissions/{ident}/material-pipeline")
+def material_pipeline(
+    ident: str,
+    body: MaterialPipelineBody,
+    request: Request,
+    user=Depends(authenticated),
+    session=Depends(get_session),
+):
+    if not body.consent:
+        raise HTTPException(422, "请确认将材料文本发送到配置的模型服务")
+    sub = get_sub(session, user, ident)
+    task = session.get(Task, sub.task_id) if sub.task_id else None
+    selected_ids = list(dict.fromkeys(body.file_ids or sub.draft.get("file_ids", [])))
+    if not selected_ids or len(selected_ids) > 5:
+        raise HTTPException(422, "请提供 1—5 份材料附件")
+    rows = session.scalars(
+        select(File).where(File.id.in_(selected_ids), File.submission_id == sub.id)
+    ).all()
+    by_id = {row.id: row for row in rows}
+    if len(by_id) != len(selected_ids):
+        raise HTTPException(404, "材料附件不存在或不属于本次提交")
+    if user.id != sub.student_id:
+        visible = set()
+        for version in session.scalars(
+            select(Version).where(Version.submission_id == sub.id)
+        ).all():
+            visible.update(version.snapshot.get("file_ids", []))
+        if not set(selected_ids).issubset(visible):
+            raise HTTPException(404, "材料附件尚未进入可见提交版本")
+    if any(row.media_type != "application/pdf" for row in rows):
+        raise HTTPException(422, "材料处理链目前只接受 PDF")
+    period = body.period or (task.period if task else None)
+    if not period and sub.current_version_id:
+        version = session.get(Version, sub.current_version_id)
+        period = version.snapshot.get("period") if version else None
+    if not period:
+        raise HTTPException(422, "请提供材料期间 period")
+    match = re.search(r"(20\d{2})", period)
+    if not match:
+        raise HTTPException(422, "period 必须包含四位学年起始年份")
+    academic_year = int(match.group(1))
+    cutoff = body.cutoff or date(academic_year + 1, 9, 1)
+    if cutoff < date(academic_year, 9, 1) or cutoff > date(academic_year + 1, 9, 1):
+        raise HTTPException(422, "统计截止日必须位于评价学年内或结束边界")
+    context = {
+        "student_id": sub.student_id,
+        "academic_year": academic_year,
+        "cutoff": cutoff.isoformat(),
+        "template": body.template,
+        "practice_id": body.practice_id,
+        "period": period,
+        "stage": body.stage or ("annual" if sub.kind == "annual" else "proposal"),
+        "task_id": sub.task_id,
+        "plans": [plan.model_dump(mode="json", by_alias=True) for plan in body.plans],
+    }
+    documents, data = [], []
+    for row in rows:
+        path = request.app.state.file_root / row.storage_key
+        if not path.exists() or path.stat().st_size != row.size:
+            raise HTTPException(422, "材料文件暂不可用")
+        raw = path.read_bytes()
+        documents.append(
+            {
+                "document_id": row.id,
+                "source_name": row.name,
+                "sha256": row.sha256,
+                "kind": "annual" if context["stage"] == "annual" else "proposal",
+            }
+        )
+        data.append(raw)
+    session.rollback()
+    try:
+        result = run_pipeline(context, documents, data, force_ocr=body.force_ocr)
+    except PipelineError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    get_sub(session, authenticated(request, session), ident)
+    return result

@@ -8,7 +8,8 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from app import document_ocr, agent
+from app import document_ocr
+from app.materials import parse_file
 from app.assessment_agent import safe_error
 
 
@@ -37,7 +38,7 @@ def test_mixed_pdf_only_ocr_missing_pages(tmp_path, monkeypatch):
         calls.append(pages)
         return [{"page_number": 2, "text": "合成扫描页：博士二年级，完成课程32学分。", "confidence": 0.98}]
     monkeypatch.setattr(document_ocr, "recognize", recognize)
-    blocks, limitations = agent.parse_file(metadata(path), tmp_path)
+    blocks, limitations = parse_file(metadata(path), tmp_path)
     assert calls == [[2]] and not limitations
     assert [b["page_number"] for b in blocks] == [1, 2]
     assert blocks[0]["text"].startswith("Original searchable text")
@@ -79,7 +80,7 @@ def test_low_confidence_is_visible(tmp_path, monkeypatch):
     writer.add_blank_page(width=600, height=800)
     writer.write(path)
     monkeypatch.setattr(document_ocr, "recognize", lambda *a, **kw: [{"page_number": 1, "text": "合成扫描报告：课程学习已经完成", "confidence": 0.7}])
-    blocks, limits = agent.parse_file(metadata(path), tmp_path)
+    blocks, limits = parse_file(metadata(path), tmp_path)
     assert blocks[0]["parser"].startswith("rapidocr")
     assert any("置信度偏低" in x for x in limits)
 
@@ -88,7 +89,7 @@ def test_empty_ocr_does_not_invent_text(tmp_path, monkeypatch):
     path = tmp_path / "empty.png"
     path.write_bytes(b"synthetic-image")
     monkeypatch.setattr(document_ocr, "recognize", lambda *a, **kw: [{"page_number": 1, "text": "", "confidence": 0}])
-    blocks, limits = agent.parse_file(metadata(path, "image/png"), tmp_path)
+    blocks, limits = parse_file(metadata(path, "image/png"), tmp_path)
     assert not blocks and "未识别到足够文字" in limits[0]
 
 
@@ -98,7 +99,7 @@ def test_ocr_failure_retains_native_text(tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise document_ocr.DocumentTextError("OCR识别超时")
     monkeypatch.setattr(document_ocr, "recognize", fail)
-    blocks, limits = agent.parse_file(metadata(path), tmp_path)
+    blocks, limits = parse_file(metadata(path), tmp_path)
     assert len(blocks) == 1 and blocks[0]["page_number"] == 1
     assert "超时" in limits[0]
 
@@ -109,7 +110,7 @@ def test_tampered_file_never_enters_ocr(tmp_path, monkeypatch):
     meta = {**metadata(path), "sha256": "0" * 64}
     monkeypatch.setattr(document_ocr, "recognize", lambda *a, **kw: pytest.fail("OCR must not run"))
     with pytest.raises(ValueError, match="完整性"):
-        agent.parse_file(meta, tmp_path)
+        parse_file(meta, tmp_path)
 
 
 def test_local_scanned_pdf_and_image_roundtrip(tmp_path):
@@ -117,7 +118,11 @@ def test_local_scanned_pdf_and_image_roundtrip(tmp_path):
         pytest.skip("Install OCR dependencies for the real CPU smoke test")
     from PIL import Image, ImageDraw, ImageFont
     image = Image.new("RGB", (1200, 700), "white")
-    fonts = [Path("C:/Windows/Fonts/msyh.ttc"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")]
+    fonts = [
+        Path("C:/Windows/Fonts/msyh.ttc"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    ]
     font_path = next((p for p in fonts if p.exists()), None)
     if not font_path:
         pytest.skip("Synthetic test needs a known font")
@@ -126,7 +131,7 @@ def test_local_scanned_pdf_and_image_roundtrip(tmp_path):
     draw.text((60, 100), "Annual Report 2026", font=font, fill="black")
     draw.text((60, 220), "Course credits: 32", font=font, fill="black")
     draw.text((60, 340), "Literature reading: 60 papers", font=font, fill="black")
-    if font_path.suffix == ".ttc":
+    if font_path.name in ("msyh.ttc", "Arial Unicode.ttf"):
         draw.text((60, 460), "博士年度报告 课程学习 文献阅读", font=font, fill="black")
     pdf_path, png_path = tmp_path / "scan.pdf", tmp_path / "scan.png"
     image.save(pdf_path, "PDF", resolution=144)
@@ -134,7 +139,7 @@ def test_local_scanned_pdf_and_image_roundtrip(tmp_path):
     image.close()
     assert not PdfReader(pdf_path).pages[0].extract_text()
     for path, mime in ((pdf_path, "application/pdf"), (png_path, "image/png")):
-        blocks, limits = agent.parse_file(metadata(path, mime), tmp_path)
+        blocks, limits = parse_file(metadata(path, mime), tmp_path)
         assert blocks and not limits
         text = " ".join(b["text"] for b in blocks)
         assert "2026" in text and "32" in text and "60" in text

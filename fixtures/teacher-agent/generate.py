@@ -3,7 +3,6 @@ fixtures/teacher-agent/generate.py > fixtures/teacher-agent/schemas_and_mocks.js
 """
 
 import json
-import importlib
 import random
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +16,7 @@ from app.db import Base, PortraitSnapshot, User, connect
 from app.seed import seed
 from app.seed_scenarios import ident, seed_scenarios
 from app.teacher_agent.contract import PaperQuerySpec, QueryPatch, TurnResponse, TurnTimelineItem, apply_patch, export_schemas
-from app.teacher_agent.papers import materialize
+from app.teacher_agent.queries import materialize
 from app.teacher_agent.privacy import render_agent_response
 
 
@@ -52,16 +51,12 @@ def build_artifact():
     event.listen(sessions, "before_flush", _fixture_ids)
     try:
         Base.metadata.create_all(engine)
-        seed_module = importlib.import_module("app.seed")
-        scenario_module = importlib.import_module("app.seed_scenarios")
-        main_module = importlib.import_module("app.main")
         with (
             TemporaryDirectory() as temp,
             patch("app.db.datetime") as clock,
             patch("zipfile.time") as zip_clock,
-            patch.object(seed_module.secrets, "token_urlsafe", fixed_token_urlsafe),
-            patch.object(scenario_module.secrets, "token_urlsafe", fixed_token_urlsafe),
-            patch.object(main_module.secrets, "token_hex", fixed_token_hex),
+            patch("secrets.token_urlsafe", fixed_token_urlsafe),
+            patch("secrets.token_hex", fixed_token_hex),
         ):
             clock.now.return_value = AS_OF
             zip_clock.localtime.return_value = AS_OF.timetuple()

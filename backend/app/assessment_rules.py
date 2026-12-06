@@ -7,6 +7,7 @@ Student declarations must never be presented as publisher verification.
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
+import math
 import re
 import unicodedata
 from typing import Literal
@@ -102,7 +103,7 @@ BUILTIN_RULES = [
 ]
 
 
-def validate_form(kind, form, file_ids):
+def validate_form(kind, form, file_ids, _task_requirements=None):
     model = ScholarshipForm if kind == "scholarship" else MidtermForm
     value = model.model_validate(form).model_dump()
     if not file_ids:
@@ -216,3 +217,32 @@ def preview(kind, form, rules):
                             "weight": rules["weights"][name], "basis": "尚未完成语义审核"}
                            for name in DIMENSIONS],
             "warnings": ["等待模型提取年度报告事实或教师分项评分；未调用模型时不伪造审核分数。"]}
+
+
+def final_result(kind, body, rules):
+    from .annual_assessment import DIMENSIONS, js_round
+
+    if kind == "scholarship":
+        if set(body.scores) != set(SCORE_FIELDS) or body.dimensions:
+            raise ValueError("奖学金必须逐项填写全部10个小分")
+        for key, value in body.scores.items():
+            if not math.isfinite(value) or not 0 <= value <= SCORE_FIELDS[key][1]:
+                raise ValueError(f"{SCORE_FIELDS[key][0]}分数超出范围")
+        scores = {key: rounded(value) for key, value in body.scores.items()}
+        return {"source": "teacher", "rule_version": rules["version"], "scores": scores, **totals(scores)}
+    if body.scores or len(body.dimensions) != 8 or {d.name for d in body.dimensions} != set(DIMENSIONS):
+        raise ValueError("中期考核必须填写年度报告的八项指标")
+    by_name = {d.name: d for d in body.dimensions}
+    dimensions = []
+    for name in DIMENSIONS:
+        d = by_name[name]
+        cap = 49 if d.information <= 9 else 100
+        if name == "课程学习" and rules["targets"]["required_credits"] is None:
+            cap = min(cap, 79)
+        if d.target_status == "未达标" and name == "课程学习":
+            cap = min(cap, 59)
+        score = rounded(min(cap, d.information + d.target))
+        dimensions.append({**d.model_dump(), "score": score, "cap": cap, "weight": rules["weights"][name]})
+    total = js_round(sum(d["score"] * d["weight"] / 100 for d in dimensions))
+    return {"source": "teacher", "rule_version": rules["version"], "dimensions": dimensions,
+            "total": total, "suggested_conclusion": "合格" if total >= 60 else "不合格"}

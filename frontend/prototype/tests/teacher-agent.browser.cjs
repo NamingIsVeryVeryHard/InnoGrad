@@ -676,6 +676,29 @@ async function openWorkspace(
         return route.fulfill({
           json: { id: role, name: "测试账号", role, csrf_token: csrfToken },
         });
+      if (endpoint === "/workbench/summary")
+        return route.fulfill({
+          json: {
+            student_count: 1,
+            status_counts: { archived: 1 },
+            archived: 1,
+            todos: Object.fromEntries(
+              ["all", "pending", "returned"].map((filter) => [
+                filter,
+                { count: 0, items: [] },
+              ]),
+            ),
+            task_count: 0,
+            tasks: [],
+            reminder_count: 0,
+            reminders: [],
+            students: [{ id: "stu-1", name: "联调学生甲", number: "001" }],
+          },
+        });
+      if (endpoint === "/ai/capabilities")
+        return route.fulfill({
+          json: { workflow: "manual", model_configured: false },
+        });
       if (endpoint === "/people")
         return route.fulfill({
           json: [{ id: "stu-1", name: "联调学生甲", role: "student" }],

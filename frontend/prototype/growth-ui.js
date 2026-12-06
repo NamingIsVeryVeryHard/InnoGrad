@@ -163,6 +163,8 @@ function growthBars(trend, e) {
   const monthTotal = (r) =>
     (r.paper || 0) +
     (r.annual || 0) +
+    (r.scholarship || 0) +
+    (r.midterm || 0) +
     (r.software_copyright || 0) +
     (r.research_project || 0) +
     (r.competition || 0) +

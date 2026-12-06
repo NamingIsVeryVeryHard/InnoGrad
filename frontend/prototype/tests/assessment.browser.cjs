@@ -46,12 +46,18 @@ before(async () => {
   });
   credentials = config.credentials;
   origin = "http://127.0.0.1:" + config.port;
-  for (let i = 0; i < 50; i++) {
+  let ready = false;
+  for (let i = 0; i < 50 && !ready; i++) {
     try {
-      if ((await fetch(origin + "/health")).ok) break;
+      const response = await fetch(origin + "/health");
+      ready = response.ok && (await response.json()).status === "ok";
     } catch {}
-    await new Promise((r) => setTimeout(r, 100));
+    if (!ready) await new Promise((r) => setTimeout(r, 100));
   }
+  assert.ok(
+    ready,
+    "Assessment fixture did not pass its health check: " + stderr,
+  );
   browser = await chromium.launch(
     process.env.PLAYWRIGHT_CHANNEL
       ? { channel: process.env.PLAYWRIGHT_CHANNEL }
@@ -190,12 +196,23 @@ test(
         };
         await route.fulfill({ response, json: body });
       });
-      await teacher.goto(origin + "/prototype/#" + kind);
-      await teacher.reload();
-      await teacher
-        .locator('[data-action="assessment-results:' + task + '"]')
-        .click();
-      await teacher.locator('#dialog [data-action^="record:"]').click();
+      const submissionId = assessmentUrl.split("/").at(-2);
+      const requests = [];
+      const track = (request) => requests.push(new URL(request.url()).pathname);
+      teacher.on("request", track);
+      await teacher.locator('.nav[data-page="dashboard"]').click();
+      const row = teacher.locator(
+        `.dashboard-grid tr:has([data-action="record:${submissionId}"])`,
+      );
+      assert.match(
+        await row.innerText(),
+        kind === "scholarship" ? /奖学金申报/ : /中期考核/,
+      );
+      await row.getByRole("button").click();
+      await teacher.locator("#assessment-confirm").waitFor();
+      teacher.off("request", track);
+      assert.ok(requests.includes("/api/v1/workbench/summary"));
+      assert.ok(!requests.includes("/api/v1/submissions"));
       await teacher.locator("#assessment-confirm").waitFor();
       await teacher
         .locator("#assessment-confirm [name=note]")
@@ -259,6 +276,19 @@ test(
           fullPage: true,
         });
       }
+      await teacher.locator("#dialog [data-close]").first().click();
+      await teacher.locator(`.nav[data-page="${kind}"]`).click();
+      await teacher
+        .locator(`[data-action="assessment-results:${task}"]`)
+        .click();
+      await teacher
+        .locator(`#dialog [data-action="record:${submissionId}"]`)
+        .click();
+      await teacher
+        .locator("#dialog")
+        .getByRole("heading", { name: /教师核定分/ })
+        .waitFor();
+      await teacher.locator("#dialog [data-close]").first().click();
       const exported = await manager.request.get(
         origin + "/api/v1/assessment-tasks/" + task + "/export",
       );
@@ -274,6 +304,23 @@ test(
         .getByRole("heading", { name: /教师核定分/ })
         .waitFor();
       assert.equal(await student.locator("#assessment-confirm").count(), 0);
+      await student.locator("#dialog [data-close]").first().click();
+      await student.goto(origin + "/");
+      const record = await (
+        await student.request.get(
+          origin + "/api/v1/submissions/" + submissionId,
+        )
+      ).json();
+      const title = record.versions.at(-1).snapshot.form.title;
+      await student
+        .locator("#records button")
+        .filter({ hasText: title })
+        .click();
+      await student
+        .locator("#dialog")
+        .getByRole("heading", { name: /教师核定分/ })
+        .waitFor();
+      assert.equal(new URL(student.url()).hash, "#" + kind);
       await student.locator("#dialog [data-close]").first().click();
     }
     for (const page of [manager, student, teacher])
