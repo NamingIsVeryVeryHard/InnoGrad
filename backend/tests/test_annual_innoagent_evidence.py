@@ -192,22 +192,40 @@ def test_same_version_cannot_drop_issue_as_inapplicable(monkeypatch):
 
 
 @pytest.mark.parametrize("same_manuscript", [True, False])
-def test_large_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
+@pytest.mark.parametrize(
+    "cross_batch, model_limitations, clarification, bare_date",
+    [
+        (False, [], {**NOTE, "page_number": 1}, False),
+        (False, ["第二份原件的签发方未能确认"], {**NOTE, "page_number": 1}, False),
+        (True, [], {**NOTE, "page_number": 1}, False),
+        (True, [], None, True),
+        (True, [], {**NOTE, "page_number": 1, "carried_issue": True}, True),
+        (True, [], {**NOTE, "page_number": 1}, True),
+    ],
+)
+def test_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
     monkeypatch,
     same_manuscript,
+    cross_batch,
+    model_limitations,
+    clarification,
+    bare_date,
 ):
     other_id = "SYN-29" if same_manuscript else "SYN-14"
+    first_date = "2026-10-04" if bare_date else BLOCKS[0]["text"]
+    second_date = "2026-10-12" if bare_date else BLOCKS[2]["text"]
     blocks = [
-        {**BLOCKS[0], "text": "Manuscript ID: SYN-29\n" + BLOCKS[0]["text"]},
-        {**BLOCKS[0], "page_number": 4, "text": "A" * 59980},
+        {**BLOCKS[0], "text": "Manuscript ID: SYN-29\n" + first_date},
         {
             **BLOCKS[2],
             "text": f"Manuscript ID: {other_id}\n"
-            + BLOCKS[2]["text"]
+            + second_date
             + "\n"
             + "B" * 500,
         },
     ]
+    if cross_batch:
+        blocks.insert(1, {**BLOCKS[0], "page_number": 4, "text": "A" * 59980})
     pack = {
         "kind": "annual",
         "version_id": "v1",
@@ -217,7 +235,7 @@ def test_large_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
             "requirements": {},
         },
         "files": [{"id": "f1", "sha256": "a"}, {"id": "f2", "sha256": "b"}],
-        "clarifications": [{**NOTE, "page_number": 1}],
+        "clarifications": [clarification] if clarification else [],
     }
     seen = set()
 
@@ -226,24 +244,25 @@ def test_large_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
         evidence = [
             {"source_id": source["source_id"]}
             for source in sources
-            if source["text"].startswith("投稿日期")
+            if source["text"] in {first_date, second_date}
         ]
-        cross_batch = "prior_checks" in payload
-        if cross_batch:
+        if "prior_checks" in payload:
+            assert cross_batch
             assert len(evidence) == 2
             assert {item["source_id"] for item in evidence} <= seen
         else:
             assert not seen.intersection(source["source_id"] for source in sources)
             seen.update(source["source_id"] for source in sources)
-            assert len(evidence) == 1
+            assert len(evidence) == (1 if cross_batch else 2)
         return {
             "checks": [
                 {
                     "rule_id": RULE,
-                    "conclusion": "compliant",
+                    "conclusion": "unable_to_determine" if model_limitations else "compliant",
                     "severity": "info",
                     "explanation": "日期核验",
                     "evidence": evidence[:1],
+                    "limitations": model_limitations,
                 }
             ]
         }
@@ -260,11 +279,17 @@ def test_large_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
     report = review.analyze(pack, {"mode": "innoagent", "timeout_seconds": 30}, None)
     (check,) = [check for check in report["checks"] if check["rule_id"] == RULE]
     if same_manuscript:
-        assert check["issue_kind"] == "conflicting_evidence"
+        assert check["conclusion"] == "unable_to_determine"
+        assert check["issue_kind"] == (
+            "missing_evidence" if clarification is None else "conflicting_evidence"
+        )
         assert {item["file_id"] for item in check["evidence"]} == {"f1", "f2"}
-    else:
+    elif not model_limitations:
         assert check["conclusion"] == "compliant"
         assert "issue_kind" not in check
+    else:
+        assert check["issue_kind"] == "missing_evidence"
+    assert check["limitations"] == model_limitations
     assert not report["limitations"]
     review.validate_evidence(
         [review.Check.model_validate(check)], report["blocks"], exact=True

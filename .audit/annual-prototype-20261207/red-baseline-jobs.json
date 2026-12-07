@@ -1,0 +1,704 @@
+{
+  "qwen": [
+    {
+      "id": "c2bf6496-f8d1-408a-92be-0f1597e8c657",
+      "version_id": "063ec432-e280-412e-afc7-9c13836ef931",
+      "submission_id": "0e8ec689-9f84-4c93-b8f7-240a33178e02",
+      "input_pack": {
+        "kind": "annual",
+        "version_id": "063ec432-e280-412e-afc7-9c13836ef931",
+        "snapshot": {
+          "review_workflow": "agent",
+          "correction_id": null,
+          "form": {
+            "title": "校园年度补证复验 2026-12-07T00:17:11.064Z",
+            "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+            "plan": "下一阶段核对实验数据。"
+          },
+          "file_ids": [
+            "861cecd2-7cf0-430d-9301-42d1a7948389"
+          ],
+          "file_roles": {
+            "861cecd2-7cf0-430d-9301-42d1a7948389": "other_proof"
+          },
+          "references": [],
+          "requirements": {
+            "version": "annual-1",
+            "required_fields": [
+              "summary"
+            ],
+            "attachment_required": true,
+            "review_policy": "manual_all"
+          },
+          "period": "2026",
+          "late": false
+        },
+        "files": [
+          {
+            "id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+            "name": "两页合订通知书.pdf",
+            "storage_key": "feaecea8-d2ba-472a-81c9-55c339bd3b37",
+            "sha256": "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+            "media_type": "application/pdf"
+          }
+        ]
+      },
+      "config": {
+        "workflow": "agent",
+        "mode": "innoagent",
+        "base_url": "http://127.0.0.1:18707",
+        "model": "ecnu/ecnu-qwen-flash",
+        "stream": true,
+        "timeout_seconds": 240,
+        "max_tokens": 8192,
+        "assessment_prompt_version": "annual-source-references-1",
+        "prompt_version": "review-assistant-2",
+        "parser_version": "native-text-local-ocr-3",
+        "rule_version": "manual-assist-1"
+      },
+      "status": "succeeded",
+      "attempts": 1,
+      "result": {
+        "schema_version": "1.0",
+        "mode": "innoagent",
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "unable_to_determine",
+            "severity": "blocking",
+            "explanation": "附件为两条同标题、同作者的独立投稿记录合订件。第 1 页记录 SYN-RIVER-014 明确标注未记录投稿日期，仅载有录用日期；第 2 页记录 SYN-RIVER-029 载有投稿日期。表单未注明本次申报对应哪条稿件编号，无法确定应采信哪条记录的投稿日期。请学生指出本次申报对应的稿件编号及对应凭证页码。",
+            "evidence": [
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.",
+                "source_id": "S1"
+              },
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Acceptance date: 2026-10-04. Submission date: not recorded.",
+                "source_id": "S4"
+              },
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                "source_id": "S5"
+              },
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Submission date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "请在表单或补证说明中注明本次申报的稿件编号（SYN-RIVER-014 或 SYN-RIVER-029）及对应凭证页码。",
+            "limitations": [],
+            "issue_kind": "missing_evidence"
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "blocks": [
+          {
+            "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+            "page_number": 1,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.\nManuscript title: River Study.\nAuthor: Lin Sample.\nAcceptance date: 2026-10-04. Submission date: not recorded.",
+            "parser": "native"
+          },
+          {
+            "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+            "page_number": 2,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.\nManuscript title: River Study.\nAuthor: Lin Sample.\nSubmission date: 2026-10-04.",
+            "parser": "native"
+          }
+        ],
+        "limitations": [],
+        "config": {
+          "workflow": "agent",
+          "mode": "innoagent",
+          "base_url": "http://127.0.0.1:18707",
+          "model": "ecnu/ecnu-qwen-flash",
+          "stream": true,
+          "timeout_seconds": 240,
+          "max_tokens": 8192,
+          "assessment_prompt_version": "annual-source-references-1",
+          "prompt_version": "review-assistant-2",
+          "parser_version": "native-text-local-ocr-3",
+          "rule_version": "manual-assist-1"
+        },
+        "automatic_approval": false,
+        "ocr_pages": []
+      },
+      "error": null
+    },
+    {
+      "id": "f557b279-2a0b-41ad-9fad-7faa8e22115a",
+      "version_id": "063ec432-e280-412e-afc7-9c13836ef931",
+      "submission_id": "0e8ec689-9f84-4c93-b8f7-240a33178e02",
+      "input_pack": {
+        "kind": "annual",
+        "version_id": "063ec432-e280-412e-afc7-9c13836ef931",
+        "snapshot": {
+          "review_workflow": "agent",
+          "correction_id": null,
+          "form": {
+            "title": "校园年度补证复验 2026-12-07T00:17:11.064Z",
+            "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+            "plan": "下一阶段核对实验数据。"
+          },
+          "file_ids": [
+            "861cecd2-7cf0-430d-9301-42d1a7948389"
+          ],
+          "file_roles": {
+            "861cecd2-7cf0-430d-9301-42d1a7948389": "other_proof"
+          },
+          "references": [],
+          "requirements": {
+            "version": "annual-1",
+            "required_fields": [
+              "summary"
+            ],
+            "attachment_required": true,
+            "review_policy": "manual_all"
+          },
+          "period": "2026",
+          "late": false
+        },
+        "files": [
+          {
+            "id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+            "name": "两页合订通知书.pdf",
+            "storage_key": "feaecea8-d2ba-472a-81c9-55c339bd3b37",
+            "sha256": "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+            "media_type": "application/pdf"
+          }
+        ],
+        "clarifications": [
+          {
+            "rule_id": "submission_date_recorded",
+            "statement": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+            "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+            "page_number": 2
+          }
+        ]
+      },
+      "config": {
+        "workflow": "agent",
+        "mode": "innoagent",
+        "base_url": "http://127.0.0.1:18707",
+        "model": "ecnu/ecnu-qwen-flash",
+        "stream": true,
+        "timeout_seconds": 240,
+        "max_tokens": 8192,
+        "assessment_prompt_version": "annual-source-references-1",
+        "prompt_version": "review-assistant-2",
+        "parser_version": "native-text-local-ocr-3",
+        "rule_version": "manual-assist-1"
+      },
+      "status": "succeeded",
+      "attempts": 1,
+      "result": {
+        "schema_version": "1.0",
+        "mode": "innoagent",
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "unable_to_determine",
+            "severity": "blocking",
+            "explanation": "学生补证说明指认本次申报对应第2页稿件 SYN-RIVER-029。复验时已先阅读第2页，稿件编号、标题、作者与申报相符，原文载明该稿的投稿日期，可作核验依据。附件第1页另载同标题同作者稿件 SYN-RIVER-014，其通知未记录投稿日期，仅记录录用日期，且按补证说明与学生无关，不作为本次申报凭证。",
+            "evidence": [
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                "source_id": "S5"
+              },
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S6"
+              },
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Author: Lin Sample.",
+                "source_id": "S7"
+              },
+              {
+                "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Submission date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "建议将本次申报稿件编号注明于表单，以便后续核验。",
+            "limitations": [],
+            "issue_kind": "missing_evidence"
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "blocks": [
+          {
+            "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+            "page_number": 1,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.\nManuscript title: River Study.\nAuthor: Lin Sample.\nAcceptance date: 2026-10-04. Submission date: not recorded.",
+            "parser": "native"
+          },
+          {
+            "file_id": "861cecd2-7cf0-430d-9301-42d1a7948389",
+            "page_number": 2,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.\nManuscript title: River Study.\nAuthor: Lin Sample.\nSubmission date: 2026-10-04.",
+            "parser": "native"
+          }
+        ],
+        "limitations": [],
+        "config": {
+          "workflow": "agent",
+          "mode": "innoagent",
+          "base_url": "http://127.0.0.1:18707",
+          "model": "ecnu/ecnu-qwen-flash",
+          "stream": true,
+          "timeout_seconds": 240,
+          "max_tokens": 8192,
+          "assessment_prompt_version": "annual-source-references-1",
+          "prompt_version": "review-assistant-2",
+          "parser_version": "native-text-local-ocr-3",
+          "rule_version": "manual-assist-1"
+        },
+        "automatic_approval": false,
+        "ocr_pages": []
+      },
+      "error": null
+    }
+  ],
+  "deepseek": [
+    {
+      "id": "cc5e3636-6cfa-4aab-8830-f0e4cdd0ca50",
+      "version_id": "9fee7df4-d2b7-41cb-87af-d06d5db320dd",
+      "submission_id": "e33e8d0a-4638-4eb3-a1be-45f8536b18b4",
+      "input_pack": {
+        "kind": "annual",
+        "version_id": "9fee7df4-d2b7-41cb-87af-d06d5db320dd",
+        "snapshot": {
+          "review_workflow": "agent",
+          "correction_id": null,
+          "form": {
+            "title": "校园年度补证复验 2026-12-07T00:17:11.064Z",
+            "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+            "plan": "下一阶段核对实验数据。"
+          },
+          "file_ids": [
+            "ee80762c-f71e-4831-9a55-d6488c674c1a"
+          ],
+          "file_roles": {
+            "ee80762c-f71e-4831-9a55-d6488c674c1a": "other_proof"
+          },
+          "references": [],
+          "requirements": {
+            "version": "annual-1",
+            "required_fields": [
+              "summary"
+            ],
+            "attachment_required": true,
+            "review_policy": "manual_all"
+          },
+          "period": "2026",
+          "late": false
+        },
+        "files": [
+          {
+            "id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+            "name": "两页合订通知书.pdf",
+            "storage_key": "b1fee395-7bc3-40f4-b18e-5c4be7940c7c",
+            "sha256": "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+            "media_type": "application/pdf"
+          }
+        ]
+      },
+      "config": {
+        "workflow": "agent",
+        "mode": "innoagent",
+        "base_url": "http://127.0.0.1:18807",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "stream": true,
+        "timeout_seconds": 240,
+        "max_tokens": 8192,
+        "assessment_prompt_version": "annual-source-references-1",
+        "prompt_version": "review-assistant-2",
+        "parser_version": "native-text-local-ocr-3",
+        "rule_version": "manual-assist-1"
+      },
+      "status": "succeeded",
+      "attempts": 1,
+      "result": {
+        "schema_version": "1.0",
+        "mode": "innoagent",
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "paper_submission_declared",
+            "conclusion": "unable_to_determine",
+            "severity": "blocking",
+            "explanation": "申报称为本人年度内投稿的论文 River Study，但附件是两条同标题、同作者的独立投稿记录合订件（SYN-RIVER-014 与 SYN-RIVER-029），表单未注明对应稿件编号，clarifications 为空，无法确定哪一条记录对应本次申报，故无法确认该论文投稿事实的归属。",
+            "evidence": [
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.",
+                "source_id": "S1"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S2"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                "source_id": "S5"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S6"
+              }
+            ],
+            "suggestion": "请在补证中明确指出本次申报对应的稿件编号（如 SYN-RIVER-014 或 SYN-RIVER-029）及其所在页码。",
+            "limitations": [],
+            "issue_kind": "missing_evidence"
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "unable_to_determine",
+            "severity": "blocking",
+            "explanation": "申报要求核验实际投稿日期。第 1 页（SYN-RIVER-014）明确记载投稿日期未记录，仅记载录用日期；第 2 页（SYN-RIVER-029）记载的投稿日期与第 1 页的录用日期为同一日期。在未确定本次申报对应哪条稿件记录的前提下，不能从任一候选记录推断本次申报的投稿日期。",
+            "evidence": [
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Acceptance date: 2026-10-04. Submission date: not recorded.",
+                "source_id": "S4"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Submission date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "请指出本次申报对应的稿件记录及页码，并提供含投稿日期的原件页面（录用/通知签发日期不能作为投稿日期凭证）。",
+            "limitations": [],
+            "issue_kind": "missing_evidence"
+          },
+          {
+            "rule_id": "title_author_matches_original",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "两条候选记录页均记载稿题 River Study、作者为申报人本人，与申报的论文标题与作者一致；该项仅核名称与归属一致性，不解决稿件编号对应问题。",
+            "evidence": [
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S2"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Author: Lin Sample.",
+                "source_id": "S3"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S6"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Author: Lin Sample.",
+                "source_id": "S7"
+              }
+            ],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "blocks": [
+          {
+            "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+            "page_number": 1,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.\nManuscript title: River Study.\nAuthor: Lin Sample.\nAcceptance date: 2026-10-04. Submission date: not recorded.",
+            "parser": "native"
+          },
+          {
+            "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+            "page_number": 2,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.\nManuscript title: River Study.\nAuthor: Lin Sample.\nSubmission date: 2026-10-04.",
+            "parser": "native"
+          }
+        ],
+        "limitations": [],
+        "config": {
+          "workflow": "agent",
+          "mode": "innoagent",
+          "base_url": "http://127.0.0.1:18807",
+          "model": "ecnu/ecnu-deepseek-flash",
+          "stream": true,
+          "timeout_seconds": 240,
+          "max_tokens": 8192,
+          "assessment_prompt_version": "annual-source-references-1",
+          "prompt_version": "review-assistant-2",
+          "parser_version": "native-text-local-ocr-3",
+          "rule_version": "manual-assist-1"
+        },
+        "automatic_approval": false,
+        "ocr_pages": []
+      },
+      "error": null
+    },
+    {
+      "id": "6c8b6000-3d46-42d9-bac4-2448e156233e",
+      "version_id": "9fee7df4-d2b7-41cb-87af-d06d5db320dd",
+      "submission_id": "e33e8d0a-4638-4eb3-a1be-45f8536b18b4",
+      "input_pack": {
+        "kind": "annual",
+        "version_id": "9fee7df4-d2b7-41cb-87af-d06d5db320dd",
+        "snapshot": {
+          "review_workflow": "agent",
+          "correction_id": null,
+          "form": {
+            "title": "校园年度补证复验 2026-12-07T00:17:11.064Z",
+            "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+            "plan": "下一阶段核对实验数据。"
+          },
+          "file_ids": [
+            "ee80762c-f71e-4831-9a55-d6488c674c1a"
+          ],
+          "file_roles": {
+            "ee80762c-f71e-4831-9a55-d6488c674c1a": "other_proof"
+          },
+          "references": [],
+          "requirements": {
+            "version": "annual-1",
+            "required_fields": [
+              "summary"
+            ],
+            "attachment_required": true,
+            "review_policy": "manual_all"
+          },
+          "period": "2026",
+          "late": false
+        },
+        "files": [
+          {
+            "id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+            "name": "两页合订通知书.pdf",
+            "storage_key": "b1fee395-7bc3-40f4-b18e-5c4be7940c7c",
+            "sha256": "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+            "media_type": "application/pdf"
+          }
+        ],
+        "clarifications": [
+          {
+            "rule_id": "submission_date_recorded",
+            "statement": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+            "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+            "page_number": 2
+          }
+        ]
+      },
+      "config": {
+        "workflow": "agent",
+        "mode": "innoagent",
+        "base_url": "http://127.0.0.1:18807",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "stream": true,
+        "timeout_seconds": 240,
+        "max_tokens": 8192,
+        "assessment_prompt_version": "annual-source-references-1",
+        "prompt_version": "review-assistant-2",
+        "parser_version": "native-text-local-ocr-3",
+        "rule_version": "manual-assist-1"
+      },
+      "status": "succeeded",
+      "attempts": 1,
+      "result": {
+        "schema_version": "1.0",
+        "mode": "innoagent",
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "compliant",
+            "severity": "blocking",
+            "explanation": "已在原件中核验投稿日期，具体日期见原文引证。",
+            "evidence": [
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                "source_id": "S5"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S6"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Author: Lin Sample.",
+                "source_id": "S7"
+              },
+              {
+                "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Submission date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "blocks": [
+          {
+            "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+            "page_number": 1,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.\nManuscript title: River Study.\nAuthor: Lin Sample.\nAcceptance date: 2026-10-04. Submission date: not recorded.",
+            "parser": "native"
+          },
+          {
+            "file_id": "ee80762c-f71e-4831-9a55-d6488c674c1a",
+            "page_number": 2,
+            "paragraph_id": null,
+            "text": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.\nManuscript title: River Study.\nAuthor: Lin Sample.\nSubmission date: 2026-10-04.",
+            "parser": "native"
+          }
+        ],
+        "limitations": [],
+        "config": {
+          "workflow": "agent",
+          "mode": "innoagent",
+          "base_url": "http://127.0.0.1:18807",
+          "model": "ecnu/ecnu-deepseek-flash",
+          "stream": true,
+          "timeout_seconds": 240,
+          "max_tokens": 8192,
+          "assessment_prompt_version": "annual-source-references-1",
+          "prompt_version": "review-assistant-2",
+          "parser_version": "native-text-local-ocr-3",
+          "rule_version": "manual-assist-1"
+        },
+        "automatic_approval": false,
+        "ocr_pages": []
+      },
+      "error": null
+    }
+  ]
+}

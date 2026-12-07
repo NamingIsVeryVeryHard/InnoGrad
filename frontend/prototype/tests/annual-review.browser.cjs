@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
-const { randomUUID } = require("node:crypto");
-const { mkdir, readFile } = require("node:fs/promises");
+const { createHash, randomUUID } = require("node:crypto");
+const { appendFile, mkdir, readFile, writeFile } = require("node:fs/promises");
 const { createServer } = require("node:http");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
@@ -12,6 +12,7 @@ const api = "/api/v1";
 const backend = path.resolve(__dirname, "../../../backend");
 const evidenceDir = process.env.VISUAL_ACCEPTANCE_DIR;
 const nativeUrl = process.env.INNOGRAD_NATIVE_REVIEW_URL;
+const campusRun = process.env.CAMPUS_ANNUAL_RUN_DIR;
 const testPython =
   process.env.INNOGRAD_TEST_PYTHON ||
   path.join(backend, ".venv", "bin", "python");
@@ -135,6 +136,21 @@ function mockReview(input) {
 
 before(
   async () => {
+    if (campusRun) {
+      const service = JSON.parse(
+        await readFile(path.join(campusRun, "services.json"), "utf8"),
+      );
+      origin = service.url;
+      assert.equal(new URL(origin).hostname, "127.0.0.1");
+      credentials = Object.fromEntries(
+        (await readFile(path.join(campusRun, "accounts.txt"), "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => line.split(": ")),
+      );
+      browser = await chromium.launch();
+      return;
+    }
     model = createServer(async (request, response) => {
       try {
         assert.equal(request.url, "/review");
@@ -311,8 +327,8 @@ async function createTask(student, manager, title) {
   );
 }
 
-async function submit(student, manager, title, files) {
-  const task = await createTask(student, manager, title);
+async function submit(student, manager, title, files, options = {}) {
+  const task = options.task || (await createTask(student, manager, title));
   await student.locator('.nav[data-page="tasks"]').click();
   await student.locator(`.task-card [data-action="task:${task.id}"]`).click();
   const { id } = await action(
@@ -326,7 +342,7 @@ async function submit(student, manager, title, files) {
   await form.locator("[name=title]").fill(title);
   await form
     .locator("[name=summary]")
-    .fill(`${title}。本年度投稿一份合成稿件。`);
+    .fill(options.summary || `${title}。本年度投稿一份合成稿件。`);
   await form.locator("[name=plan]").fill("下一阶段核对实验数据。");
   const originals = [];
   for (const file of files) {
@@ -429,6 +445,312 @@ async function rootReviewCount(teacher) {
     .filter({ hasText: "待复核" })
     .locator("strong");
 }
+
+async function publishCampusAnnual(manager, student, teacher, title) {
+  await manager.locator(".nav[data-page=tasks]").click();
+  await manager
+    .getByRole("button", { name: "发布培养任务", exact: true })
+    .click();
+  const form = manager.locator("#modal-form");
+  await form.locator("[name=title]").fill(title);
+  await form.locator("[name=deadline]").fill("2027-06-15");
+  await form.locator("[name=rule_id]").selectOption("annual-1");
+  await form
+    .locator("[name=reviewer_id]")
+    .selectOption((await get(teacher, "/me")).id);
+  await form
+    .locator(`[name=student_ids][value="${(await get(student, "/me")).id}"]`)
+    .check();
+  return action(
+    manager,
+    "/cultivation-tasks",
+    () => form.getByRole("button", { name: "确认发布" }).click(),
+    "POST",
+    201,
+  );
+}
+
+async function downloadCampusArchive(student, document, fixture, directory) {
+  await student.locator("#dialog [data-close]").last().click();
+  await student.locator(".nav[data-page=archives]").click();
+  await student.locator(`[data-action="record:${document.id}"]`).click();
+  const dialog = student.locator("#dialog");
+  await dialog.getByText(/有效认定 V1/).waitFor();
+  const fileId = document.originals[0].id;
+  const download = async (target, file) => {
+    const [item] = await Promise.all([
+      student.waitForEvent("download"),
+      target.click(),
+    ]);
+    const destination = path.join(directory, file);
+    await item.saveAs(destination);
+    return readFile(destination);
+  };
+  const original = await download(
+    dialog.locator(`.file [data-action="file:${fileId}"]`),
+    "download.pdf",
+  );
+  assert.deepEqual(original, fixture.buffer);
+  const exported = await action(
+    student,
+    "/exports",
+    () => dialog.getByText("生成归档导出", { exact: true }).click(),
+    "POST",
+    202,
+  );
+  await eventually(async () =>
+    assert.equal(
+      (await get(student, `/exports/${exported.id}`)).status,
+      "succeeded",
+    ),
+  );
+  const refresh = dialog.getByRole("button", { name: "刷新导出状态" });
+  if (await refresh.isVisible()) await refresh.click();
+  const manifest = JSON.parse(
+    await download(
+      dialog.getByRole("button", { name: "下载归档清单" }),
+      "manifest.json",
+    ),
+  );
+  assert.equal(manifest.records.length, 1);
+  const [record] = manifest.records;
+  assert.equal(record.submission_id, document.id);
+  assert.equal(record.version_id, document.version.version_id);
+  assert.equal(record.version_number, 1);
+  assert.deepEqual(record.snapshot.file_ids, [fileId]);
+  assert.equal(record.snapshot.file_roles[fileId], "other_proof");
+  assert.deepEqual(record.files, [
+    {
+      file_id: fileId,
+      name: fixture.name,
+      size: original.length,
+      sha256: createHash("sha256").update(original).digest("hex"),
+    },
+  ]);
+  return record;
+}
+
+test("红色工作台真实年度报告同版补证", { skip: !campusRun }, async (t) => {
+  const data = JSON.parse(
+    execFileSync(
+      testPython,
+      [
+        "-c",
+        `
+import base64, json
+from benchmarks.annual_innoagent_acceptance import FORM, SUBMITTED, ACCEPTED, notice_pdf
+print(json.dumps(dict(summary=FORM['summary'], files=[base64.b64encode(notice_pdf(line)).decode()
+    for line in (SUBMITTED, ACCEPTED, "Submission date: 2026-10-05.")])))
+`,
+      ],
+      { cwd: backend, encoding: "utf8" },
+    ),
+  );
+  const round = process.env.CAMPUS_ANNUAL_ROUND || "1";
+  const title = "校园年度补证复验";
+  const note =
+    "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。";
+  for (const [sample, indices] of Object.entries({
+    positive: [0],
+    negative: [1],
+    conflict: [0, 2],
+  })) {
+    await t.test(sample, async (t) => {
+      const directory = path.join(campusRun, "browser-runs", round, sample);
+      await mkdir(directory, { recursive: true });
+      const journal = path.join(directory, "events.jsonl");
+      const verifyExisting = process.env.CAMPUS_ANNUAL_VERIFY_EXISTING === "1";
+      if (!verifyExisting) await writeFile(journal, "", { flag: "wx" });
+      const record = (event, value) =>
+        appendFile(journal, JSON.stringify({ event, value }) + "\n");
+      const [student, manager, teacher] = await Promise.all(
+        ["student1", "manager", "teacher"].map((user) => login(t, user)),
+      );
+      const capture = async (page, name) => {
+        await writeFile(
+          path.join(directory, name + ".txt"),
+          await page.locator("body").innerText(),
+        );
+        await page.screenshot({
+          path: path.join(directory, name + ".png"),
+          fullPage: true,
+        });
+      };
+      const fixtures = indices.map((index) => ({
+        name: index === 2 ? "编辑部提交记录.pdf" : "两页合订通知书.pdf",
+        mimeType: "application/pdf",
+        buffer: Buffer.from(data.files[index], "base64"),
+      }));
+      async function submitAndSupplement() {
+        const task = await publishCampusAnnual(
+          manager,
+          student,
+          teacher,
+          `${title} ${sample} ${round}`,
+        );
+        await capture(manager, "published");
+        const document = await submit(student, manager, title, fixtures, {
+          task,
+          summary: data.summary,
+        });
+        await record("submission", document);
+        const initial = await terminal(document.version.ai_job_id);
+        await record("initial", initial);
+        assert.equal(initial.status, "succeeded", initial.error);
+        await display(student, "待补充证明");
+        await capture(student, "initial");
+        const named = student.locator(`[data-annual-issue="${issueId}"]`);
+        const cards = student.locator("[data-annual-issue]");
+        const dateIssue = (await named.count())
+          ? named
+          : cards.filter({ hasText: /投稿日期|投稿时间/ }).first();
+        await dateIssue
+          .locator("summary")
+          .filter({
+            hasText: /已交过证明，标出原文位置|说明本次申报对应哪份证明/,
+          })
+          .click();
+        const form = dateIssue.locator('[data-annual-action="supplement"]');
+        await form.locator("[name=note]").fill(note);
+        await form
+          .locator("[name=file_id]")
+          .selectOption(document.originals[0].id);
+        await form.locator("[name=page_number]").fill("2");
+        await capture(student, "supplement");
+        const endpoint = `/submissions/${document.id}/annual-review/supplement`;
+        const [request, accepted] = await Promise.all([
+          student.waitForRequest(
+            (value) =>
+              value.url().endsWith(endpoint) && value.method() === "POST",
+          ),
+          action(
+            student,
+            endpoint,
+            () => form.getByRole("button").click(),
+            "POST",
+            202,
+          ),
+        ]);
+        await record("supplement", {
+          request: request.postDataJSON(),
+          job: accepted.id,
+        });
+        return { document, jobId: accepted.id };
+      }
+      async function existingSupplement() {
+        const events = (await readFile(journal, "utf8"))
+          .trim()
+          .split("\n")
+          .map(JSON.parse);
+        const document = events.find(
+          (item) => item.event === "submission",
+        ).value;
+        const jobId = events.find((item) => item.event === "supplement").value
+          .job;
+        await student.goto(`${origin}/prototype/?record=${document.id}#tasks`);
+        await student.locator("[data-annual-review]").waitFor();
+        return { document, jobId };
+      }
+      const terminal = (id) =>
+        eventually(async () => {
+          const job = await get(student, `/ai-jobs/${id}`);
+          assert.ok(["succeeded", "failed", "cancelled"].includes(job.status));
+          return job;
+        }, 750_000);
+      const { document, jobId } = verifyExisting
+        ? await existingSupplement()
+        : await submitAndSupplement();
+      const reviewed = await terminal(jobId);
+      await record("reviewed", reviewed);
+      let detail = await get(student, `/submissions/${document.id}`);
+      if (["approved", "archive_pending"].includes(detail.annual_review.state))
+        detail = await state(student, document.id, "archived");
+      await record("outcome", detail);
+      const section = await display(
+        student,
+        detail.annual_review.state === "archived" ? "已归档" : "待补充证明",
+      );
+      await section.getByText(/本次审核报告 · V1/).click();
+      await capture(student, "outcome");
+      await noTodo(teacher, document.id);
+      await capture(teacher, "teacher-queue");
+      await teacher.locator(".nav[data-page=dashboard]").click();
+      await teacher
+        .locator(".hero")
+        .getByText(/0 份材料待我审核/)
+        .waitFor();
+      await capture(teacher, "teacher-home");
+      assert.equal(reviewed.status, "succeeded", reviewed.error);
+      assert.equal(reviewed.version_id, document.version.version_id);
+      assert.equal(detail.versions.length, 1);
+      assert.equal(
+        detail.annual_review.state,
+        sample === "positive" ? "archived" : "needs_evidence",
+      );
+      const secondPage = reviewed.result.checks
+        .flatMap((check) => check.evidence)
+        .filter((item) => item.page_number === 2);
+      if (sample === "positive") {
+        assert.ok(
+          secondPage.some(
+            (item) =>
+              item.file_id === document.originals[0].id &&
+              item.quote.includes("Submission date: 2026-10-04."),
+          ),
+        );
+        assert.equal(detail.decisions.length, 1);
+        assert.equal(
+          detail.effective_archive.version_id,
+          document.version.version_id,
+        );
+        await record(
+          "download",
+          await downloadCampusArchive(
+            student,
+            document,
+            fixtures[0],
+            directory,
+          ),
+        );
+      } else {
+        assert.equal(detail.effective_archive, null);
+        assert.equal(detail.decisions.length, 0);
+        const issues = detail.annual_review.issues;
+        if (sample === "negative") {
+          const issue = issues.find((item) =>
+            /投稿日期|投稿时间/.test(item.suggestion),
+          );
+          assert.ok(issue, "学生应看到缺少投稿日期的具体说明");
+          assert.ok(
+            await section
+              .getByText(issue.suggestion, { exact: true })
+              .first()
+              .isVisible(),
+          );
+        } else {
+          const conflict = issues.find(
+            (item) => item.issue_kind === "conflicting_evidence",
+          );
+          assert.ok(conflict);
+          for (const [index, day] of ["04", "05"].entries()) {
+            assert.ok(
+              conflict.evidence.some(
+                (item) =>
+                  item.file_id === document.originals[index].id &&
+                  item.page_number === 2 &&
+                  item.quote.includes(`2026-10-${day}`),
+              ),
+            );
+          }
+          await section
+            .getByText(/两份证明的内容不一致/)
+            .first()
+            .waitFor();
+        }
+      }
+    });
+  }
+});
 
 // 原生与受控验收共用页面操作，原生样本复用后端两页通知书对照。
 test(
@@ -702,18 +1024,19 @@ controlledTest(
         (input) => input.version_id === document.version.version_id,
       );
       assert.deepEqual(initial.clarifications, []);
+      const indicated = request.blocks.find(
+        (block) =>
+          block.file_id === document.originals[0].id && block.page_number === 2,
+      );
       assert.deepEqual(request.clarifications, [
         {
           rule_id: issueId,
           file_id: document.originals[0].id,
           page_number: 2,
           statement: studentNote,
+          selected_source_ids: [indicated.source_id],
         },
       ]);
-      const indicated = request.blocks.find(
-        (block) =>
-          block.file_id === document.originals[0].id && block.page_number === 2,
-      );
       assert.equal(indicated.text.trim(), source);
       assert.equal(reviewed.current_version_id, document.version.version_id);
       assert.equal(reviewed.versions.length, 1);
@@ -849,6 +1172,13 @@ controlledTest(
             file_id: document.originals[1].id,
             page_number: 2,
             statement: note,
+            selected_source_ids: repeated.blocks
+              .filter(
+                (block) =>
+                  block.file_id === document.originals[1].id &&
+                  block.page_number === 2,
+              )
+              .map((block) => block.source_id),
           },
         ]);
         await display(student, "待补充证明");

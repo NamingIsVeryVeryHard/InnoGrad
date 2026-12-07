@@ -1,0 +1,105 @@
+✖ 红页年度档案更正：刷新回读批准意见，原认定保持有效至新版归档 (12532.809042ms)
+ℹ V1 00c66879-5816-4775-9579-3fa1472a682a · 作业 25e49082-31a5-4612-890f-034a341903ee · controlled
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13008.164791
+
+✖ failing tests:
+
+test at frontend/prototype/tests/annual-correction.browser.cjs:179:1
+✖ 红页年度档案更正：刷新回读批准意见，原认定保持有效至新版归档 (12532.809042ms)
+  locator.click: Timeout 10000ms exceeded.
+  Call log:
+  [2m  - waiting for getByRole('button', { name: '成果档案', exact: true })[22m
+  
+      at archiveDetail (/Users/ivansnow02/Development/InnoGrad/frontend/prototype/tests/annual-correction.browser.cjs:129:65)
+      at TestContext.<anonymous> (/Users/ivansnow02/Development/InnoGrad/frontend/prototype/tests/annual-correction.browser.cjs:272:28) {
+    name: 'TimeoutError'
+  }
+✖ 红页年度档案更正：刷新回读批准意见，原认定保持有效至新版归档 (12806.908916ms)
+ℹ V1 86b38b06-f12b-4286-b4b7-0581354e7ae9 · 作业 784bd988-9b4b-4c1e-bfc2-5a277e25a260 · controlled
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13104.696209
+
+✖ failing tests:
+
+test at frontend/prototype/tests/annual-correction.browser.cjs:179:1
+✖ 红页年度档案更正：刷新回读批准意见，原认定保持有效至新版归档 (12806.908916ms)
+  locator.click: Timeout 10000ms exceeded.
+  Call log:
+  [2m  - waiting for locator('.nav[data-page="archives"]')[22m
+  [2m    - locator resolved to <button class="nav " title="成果档案" data-page="archives">…</button>[22m
+  [2m  - attempting click action[22m
+  [2m    2 × waiting for element to be visible, enabled and stable[22m
+  [2m      - element is visible, enabled and stable[22m
+  [2m      - scrolling into view if needed[22m
+  [2m      - done scrolling[22m
+  [2m      - <dialog open="" id="dialog" aria-labelledby="dialog-title" data-record="{"id":"2fe20a5e-5120-45e1-99cc-738b9fe6ca00","lock":2,"version":"86b38b06-f12b-4286-b4b7-0581354e7ae9"}">…</dialog> intercepts pointer events[22m
+  [2m    - retrying click action[22m
+  [2m    - waiting 20ms[22m
+  [2m    2 × waiting for element to be visible, enabled and stable[22m
+  [2m      - element is visible, enabled and stable[22m
+  [2m      - scrolling into view if needed[22m
+  [2m      - done scrolling[22m
+  [2m      - <dialog open="" id="dialog" aria-labelledby="dialog-title" data-record="{"id":"2fe20a5e-5120-45e1-99cc-738b9fe6ca00","lock":2,"version":"86b38b06-f12b-4286-b4b7-0581354e7ae9"}">…</dialog> intercepts pointer events[22m
+  [2m    - retrying click action[22m
+  [2m      - waiting 100ms[22m
+  [2m    5 × waiting for element to be visible, enabled and stable[22m
+  [2m      - element is visible, enabled and stable[22m
+  [2m      - scrolling into view if needed[22m
+  [2m      - done scrolling[22m
+  [2m      - <dialog open="" id="dialog" aria-labelledby="dialog-title" data-record="{"id":"2fe20a5e-5120-45e1-99cc-738b9fe6ca00","lock":2,"version":"86b38b06-f12b-4286-b4b7-0581354e7ae9"}">…</dialog> intercepts pointer events[22m
+  [2m    - retrying click action[22m
+  [2m      - waiting 500ms[22m
+  [2m    - waiting for element to be visible, enabled and stable[22m
+  [2m  - element was detached from the DOM, retrying[22m
+  [2m    - locator resolved to <button class="nav " title="成果档案" data-page="archives">…</button>[22m
+  [2m  - attempting click action[22m
+  [2m    2 × waiting for element to be visible, enabled and stable[22m
+  [2m      - element is visible, enabled and stable[22m
+  [2m      - scrolling into view if needed[22m
+  [2m      - done scrolling[22m
+  [2m      - <dialog open="" id="dialog" aria-labelledby="dialog-title" data-record="{"id":"2fe20a5e-5120-45e1-99cc-738b9fe6ca00","lock":5,"version":"86b38b06-f12b-4286-b4b7-0581354e7ae9"}">…</dialog> intercepts pointer events[22m
+  [2m    - retrying click action[22m
+  [2m    - waiting 20ms[22m
+  [2m    2 × waiting for element to be visible, enabled and stable[22m
+  [2m      - element is visible, enabled and stable[22m
+  [2m      - scrolling into view if needed[22m
+  [2m      - done scrolling[22m
+  [2m      - <dialog open="" id="dialog" aria-labelledby="dialog-title" data-record="{"id":"2fe20a5e-5120-45e1-99cc-738b9fe6ca00","lock":5,"version":"86b38b06-f12b-4286-b4b7-0581354e7ae9"}">…</dialog> intercepts pointer events[22m
+  [2m    - retrying click action[22m
+  [2m      - waiting 100ms[22m
+  [2m    14 × waiting for element to be visible, enabled and stable[22m
+  [2m       - element is visible, enabled and stable[22m
+  [2m       - scrolling into view if needed[22m
+  [2m       - done scrolling[22m
+  [2m       - <dialog open="" id="dialog" aria-labelledby="dialog-title" data-record="{"id":"2fe20a5e-5120-45e1-99cc-738b9fe6ca00","lock":5,"version":"86b38b06-f12b-4286-b4b7-0581354e7ae9"}">…</dialog> intercepts pointer events[22m
+  [2m     - retrying click action[22m
+  [2m       - waiting 500ms[22m
+  
+      at archiveDetail (/Users/ivansnow02/Development/InnoGrad/frontend/prototype/tests/annual-correction.browser.cjs:129:52)
+      at TestContext.<anonymous> (/Users/ivansnow02/Development/InnoGrad/frontend/prototype/tests/annual-correction.browser.cjs:272:28) {
+    name: 'TimeoutError'
+  }
+✔ 红页年度档案更正：刷新回读批准意见，原认定保持有效至新版归档 (6000.943459ms)
+ℹ V1 0e0579eb-a56e-44dd-8553-acb9550c1d9d · 作业 909d7805-856e-4513-9932-416f53175ce4 · controlled
+ℹ V2 1550046e-cdd9-488c-94d0-43b7b35b4381 · 作业 d1bd6c86-3da4-47d9-95d9-2602cf937433 · 更正 2a49d077-b5ce-4588-afc2-871a6b08481b
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6403.284

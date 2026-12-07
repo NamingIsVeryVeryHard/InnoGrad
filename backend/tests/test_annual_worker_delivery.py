@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 
 from app.db import AIJob, Archive, Decision
 from app.materials.parsing import parse_file
+from app.submissions import review
 from app.worker import drain, process_exports, run_ai
 from test_workflow import post, submitted
 
@@ -235,6 +236,98 @@ def test_appeal_decision_leaves_other_issue_with_student(annual):
         == "已核对通知书，认可该项说明。"
     )
     assert issues["contribution"]["state"] == "needs_evidence"
+    assert not detail["effective_archive_id"]
+    no_teacher_task(clients, url)
+
+
+@pytest.mark.parametrize("independent_result", ["omitted", "limited"])
+def test_supplement_rechecks_related_issue_and_preserves_independent_issue(
+    annual, monkeypatch, independent_result
+):
+    app, clients, url, file_id, _, version = annual
+    student = clients["student1"]
+    factory, root = app.state.sessions, app.state.test_file_root
+
+    def initial(pack, config, files):
+        result = processor(pack, config, files, missing=True)
+        result["checks"].extend(
+            {
+                **result["checks"][-1],
+                "rule_id": rule,
+                "explanation": explanation,
+            }
+            for rule, explanation in (
+                ("paper_submission_declared", "请明确所申报的稿件"),
+                ("contribution", "请补充个人贡献的证明"),
+            )
+        )
+        return result
+
+    assert run_ai(factory, root, initial)
+    detail = accepted(student.get(url))
+    accepted(
+        post(
+            student,
+            url + "/annual-review/supplement",
+            {
+                "version_id": version["version_id"],
+                "expected_lock_version": detail["lock_version"],
+                "issue_id": "submission_date",
+                "note": "本次申报对应选中的附件第 1 页。",
+                "file_id": file_id,
+                "page_number": 1,
+            },
+        )
+    )
+
+    def model(_config, _instruction, payload):
+        (selection,) = payload["clarifications"]
+        assert selection["file_id"] == file_id and selection["page_number"] == 1
+        selected = selection["selected_source_ids"]
+        assert selected == [
+            source["source_id"]
+            for source in payload["blocks"]
+            if source["file_id"] == file_id and source["page_number"] == 1
+        ]
+        pending = {
+            item["rule_id"]: item["explanation"]
+            for item in payload["unresolved_checks"]
+        }
+        assert pending == {
+            "paper_submission_declared": "请明确所申报的稿件",
+            "contribution": "请补充个人贡献的证明",
+        }
+        matched = {
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "已核对选定原件",
+            "evidence": [{"source_id": selected[0]}],
+        }
+        checks = [
+            {**matched, "rule_id": rule}
+            for rule in ("submission_date", "paper_submission_declared")
+        ]
+        if independent_result == "limited":
+            checks.append(
+                {
+                    **matched,
+                    "rule_id": "contribution",
+                    "explanation": "现有原件只列作者",
+                    "limitations": ["未记录个人贡献"],
+                }
+            )
+        return {"checks": checks}
+
+    monkeypatch.setattr(review, "request_submission_review", model)
+    assert run_ai(factory, root)
+    detail = accepted(student.get(url))
+    assert detail["current_version_id"] == version["version_id"]
+    assert detail["annual_review"]["state"] == "needs_evidence"
+    (remaining,) = detail["annual_review"]["issues"]
+    assert remaining["id"] == "contribution"
+    assert remaining["explanation"] == (
+        "现有原件只列作者" if independent_result == "limited" else "请补充个人贡献的证明"
+    )
     assert not detail["effective_archive_id"]
     no_teacher_task(clients, url)
 

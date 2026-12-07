@@ -288,6 +288,22 @@ export function renderAnnualReview(
             : "已退回学生修改，您无需操作。",
         }[review.state] || progressText[review.state];
   if (guidance) section.append(node("p", guidance, "annual-guidance"));
+  const correction =
+    student &&
+    review.state === "returned" &&
+    record.corrections.find(
+      (item) =>
+        item.status === "opened" &&
+        item.archive_id === record.effective_archive?.id,
+    );
+  if (correction) {
+    const message = node("div", null, "annual-message");
+    message.append(
+      node("strong", "更正批准意见"),
+      node("p", correction.opinion),
+    );
+    section.append(message);
+  }
   const submit = (type, data) =>
     run(async () => {
       await api(`/submissions/${record.id}/annual-review/${type}`, {

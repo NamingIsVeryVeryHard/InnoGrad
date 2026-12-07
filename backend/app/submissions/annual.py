@@ -8,6 +8,12 @@ from .review import Check, Evidence, validate_evidence
 
 MAX_ATTEMPTS = 3
 LOCAL_CHECKS = {"ATTACHMENT_READABILITY", "FORM_COMPLETENESS", "OCR_TEXT_EXTRACTION"}
+SYSTEM_ISSUES = {
+    "REVIEW_CHECK_COMPLETENESS",
+    "REVIEW_EVIDENCE_COVERAGE",
+    "REFERENCE_RECOGNITION",
+    "SUBMISSION_TIMELINESS",
+}
 
 
 def enabled(sub, snapshot, job=None):
@@ -255,7 +261,6 @@ def issues_from_report(job, previous=()):
                 conflict
                 and clarification
                 and not clarification.get("carried_issue")
-                and not check.get("limitations")
                 and len(evidence) == len(check.get("evidence", []))
                 and len({files[e["file_id"]] for e in evidence}) >= 2
                 and len({"".join(e["quote"].split()) for e in evidence}) >= 2
@@ -299,13 +304,7 @@ def issues_from_report(job, previous=()):
         if (
             rule not in issues
             and rule not in seen_rules
-            and rule
-            not in {
-                "REVIEW_CHECK_COMPLETENESS",
-                "REVIEW_EVIDENCE_COVERAGE",
-                "REFERENCE_RECOGNITION",
-                "SUBMISSION_TIMELINESS",
-            }
+            and rule not in SYSTEM_ISSUES
         ):
             issues[rule] = issue
         if issue["state"] == "approved":

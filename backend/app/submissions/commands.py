@@ -80,6 +80,7 @@ def _review_job(
     *,
     on_submit=False,
     clarifications=None,
+    unresolved_checks=None,
     workflow=None,
 ):
     pack = {
@@ -99,6 +100,8 @@ def _review_job(
     }
     if clarifications:
         pack["clarifications"] = clarifications
+    if unresolved_checks:
+        pack["unresolved_checks"] = unresolved_checks
     error = None
     try:
         config = job_config(ordinary=sub.kind not in ASSESSMENT_KINDS)
@@ -394,6 +397,13 @@ def supplement_annual(session, actor, submission_id, body):
         on_submit=True,
         workflow="agent",
         clarifications=list(clarifications.values()),
+        unresolved_checks=[
+            {"rule_id": item["rule_id"], "explanation": item["explanation"]}
+            for item in issues
+            if item["state"] == "needs_evidence"
+            and item["rule_id"] not in clarifications
+            and item["rule_id"] not in annual.LOCAL_CHECKS | annual.SYSTEM_ISSUES
+        ],
     )
     session.add(job)
     session.flush()

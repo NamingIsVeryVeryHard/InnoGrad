@@ -1,0 +1,78 @@
+﹣ 红色工作台真实年度报告同版补证 (1149.255208ms) # SKIP
+▶ 绿色控制台正式提交、同版补证、教师逐项裁定与跨入口回读
+  ✔ 有投稿日期，同版归档 (4349.246875ms)
+  ℹ agent V1 c72c3174-4c47-416c-a695-cdb90a927ebd 初审 5c3bc151-2743-4c7c-beca-223d943ab7af 复审 4825b345-8694-4cc4-b3c7-cf851b03f4b7 第 2 页 Manuscript submission date: 2026-05-18 → archived
+  ✔ 仅有录用或签发日期，学生可申请老师处理 (4454.778625ms)
+  ℹ agent V1 1585c5ff-0aa7-4e70-b3e3-21559b7c8df8 初审 977d23d7-94d2-4c04-b65c-6af2e27b5ad7 复审 54d218ec-8962-490b-9ebd-5176a5a1ba0e 第 2 页 Receipt issued on 2026-06-01. This document lists no submission date. → needs_evidence
+✔ 绿色控制台正式提交、同版补证、教师逐项裁定与跨入口回读 (9486.971166ms)
+✔ 齐全材料从校园端提交后自动归档，无额外确认或教师待办 (4154.358542ms)
+✖ 同样的第 2 页说明重新读取原件，有日期归档、无日期保留疑点 (1467.831625ms)
+✖ 原件冲突由学生核对并修正，只有主动申诉才进入老师待办 (2491.57575ms)
+✔ 暂时故障继续原版本，持续故障进入运维队列，重放重试只归档一次 (5041.017042ms)
+✔ V2 先提交、V1 后返回，历史可查且下载原件与 V2 逐字节一致 (2765.26475ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 6
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 27016.9065
+
+✖ failing tests:
+
+test at frontend/prototype/tests/annual-review.browser.cjs:819:1
+✖ 同样的第 2 页说明重新读取原件，有日期归档、无日期保留疑点 (1467.831625ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      {
+        file_id: 'b16c5a46-fc68-44a1-93d2-15bd90f6ccf4',
+        page_number: 2,
+        rule_id: 'submission_date_recorded',
+  +     selected_source_ids: [
+  +       'S2'
+  +     ],
+        statement: '请核对通知书第 2 页的投稿日期。'
+      }
+    ]
+  
+      at TestContext.<anonymous> (/Users/ivansnow02/Development/InnoGrad/frontend/prototype/tests/annual-review.browser.cjs:860:14)
+      at async Test.run (node:internal/test_runner/test:1454:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1019:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ { rule_id: 'submission_date_recorded', statement: '请核对通知书第 2 页的投稿日期。', file_id: 'b16c5a46-fc68-44a1-93d2-15bd90f6ccf4', page_number: 2, selected_source_ids: [Array] } ],
+    expected: [ { rule_id: 'submission_date_recorded', file_id: 'b16c5a46-fc68-44a1-93d2-15bd90f6ccf4', page_number: 2, statement: '请核对通知书第 2 页的投稿日期。' } ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at frontend/prototype/tests/annual-review.browser.cjs:923:1
+✖ 原件冲突由学生核对并修正，只有主动申诉才进入老师待办 (2491.57575ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      {
+        file_id: '712603ef-33f0-4ed1-a3ed-a339c1e5305c',
+        page_number: 2,
+        rule_id: 'submission_date_recorded',
+  +     selected_source_ids: [
+  +       'S4'
+  +     ],
+        statement: '请再核对编辑部提交记录第 2 页。'
+      }
+    ]
+  
+      at TestContext.<anonymous> (/Users/ivansnow02/Development/InnoGrad/frontend/prototype/tests/annual-review.browser.cjs:1001:16)
+      at async Test.run (node:internal/test_runner/test:1454:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1019:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ { rule_id: 'submission_date_recorded', statement: '请再核对编辑部提交记录第 2 页。', file_id: '712603ef-33f0-4ed1-a3ed-a339c1e5305c', page_number: 2, selected_source_ids: [Array] } ],
+    expected: [ { rule_id: 'submission_date_recorded', file_id: '712603ef-33f0-4ed1-a3ed-a339c1e5305c', page_number: 2, statement: '请再核对编辑部提交记录第 2 页。' } ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
