@@ -50,6 +50,7 @@ def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env
     assert {tool["name"] for tool in discovery} == {
         "summarize_papers", "list_papers", "get_student_portrait", "list_software_copyrights",
         "list_research_projects", "list_competitions", "list_academic_exchanges",
+        "summarize_scholarships", "list_scholarships",
     }
 
     overview = call(cohort, "summarize_papers", {"year": 2026, "group_by": "publication_status"})

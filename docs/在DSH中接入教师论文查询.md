@@ -1,6 +1,6 @@
 # 将 InnoGrad 教师成果查询接入 DSH
 
-配置 DeepSeek Harness（DSH）后，教师可以查询指导学生的论文、软件著作权、科研项目、竞赛与获奖和学术交流记录。论文另支持分组统计和查看学生画像。
+配置 DeepSeek Harness（DSH）后，教师可以查询指导学生的论文、软件著作权、科研项目、竞赛与获奖、学术交流和奖学金申请。论文和奖学金申请支持分组统计，教师也可以查看学生画像。
 
 当前接入使用 MCP Streamable HTTP。DSH 只需要 InnoGrad MCP 地址和当前教师的 Bearer token。对话记录由 DSH 保存，InnoGrad 每次查询都会重新校验登录状态和教师权限。
 
@@ -79,6 +79,8 @@ dsh web --patch ./innograd-mcp.patch.yml
 - `list_research_projects`
 - `list_competitions`
 - `list_academic_exchanges`
+- `summarize_scholarships`
+- `list_scholarships`
 
 如果工具列表中只有 `query_papers`，说明服务端返回了 Pi 的工具清单。检查 DSH 的 patch 配置，确认请求带有当前教师的 Bearer token。
 
@@ -135,6 +137,32 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 - 第二次回答只统计博士生。
 - 第三次调用仍然包含 `year=2026` 和 `degree=博士`。
 - 列表中的每条论文包含学生信息、审核状态和 `files`。
+
+## 统计奖学金申请并查看名单
+
+例如，教师想知道「2026-2027 批次有多少名学生申报奖学金，其中有多少份还在待审」。调用 `summarize_scholarships`，在 `tools/call` 的 `params` 中传入批次和分组维度。
+
+```json
+{"name": "summarize_scholarships", "arguments": {"period": "2026-2027", "group_by": "review_status"}}
+```
+
+从 `metrics` 读取申请份数和去重申请学生数。同一学生在两个任务各提交一份申请，合计为两份、一人。同一份申请补交新版本仍计一份。各组内分别去重，跨组学生会在多个组出现。
+
+从 `breakdown` 中选择待审组。将该组 `drilldown.tool` 作为下一次 `tools/call` 的 `name`，将 `drilldown.arguments` 原样作为 `arguments`。下面是待审组的调用示例。
+
+```json
+{"name": "list_scholarships", "arguments": {"period": "2026-2027", "review_status": "pending_review", "subject": "application"}}
+```
+
+要看同一批次的去重学生名单，传 `subject: "student"`。`pagination.total` 此时按学生计数。
+
+```json
+{"name": "list_scholarships", "arguments": {"period": "2026-2027", "subject": "student", "page": 1, "page_size": 20}}
+```
+
+两个工具均支持 `period`、`task_id`、`keyword`、`title`、`review_status`、`degree`、`grade` 和 `major`。`keyword` 匹配申请标题或任务标题中的关键词。要统计同一任务下各奖项分别有多少人申请，使用 `group_by: "title"`。该分组按学生填写的完整标题下钻，可区分名字相近的奖项。
+
+按任务、学位、年级或专业统计时，将 `group_by` 设为 `task`、`degree`、`grade` 或 `major`。任务分组使用 `task_id` 下钻，同名任务也能分别查看。
 
 ## 查询软件著作权、科研项目、竞赛与获奖、学术交流
 
@@ -223,6 +251,8 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 - `summarize_papers` 返回 `metrics`、`breakdown` 和 `data_as_of`。
 - `list_papers` 返回 `items`、`pagination` 和每条记录的 `files`。
 - `get_student_portrait` 返回 `portrait`，重名时返回 `candidates`。
+- `summarize_scholarships` 的 `metrics` 分别用 `application_count` 表示申请份数、`applicant_count` 表示去重学生数。`breakdown` 中每组的 `record_count` 和 `student_count` 使用相同口径。
+- `list_scholarships` 默认列出每份申请最近一次提交的版本，涵盖待审、退回、已通过和已归档。申请明细中的 `title` 是学生提交的标题，`task_title` 和 `period` 标明所属任务与批次。`total` 是该版本的核定总分，未核定时为 `null`。`files[].download_url` 指向该版本的附件。按学生查询时，`items[].applications` 保留该生符合条件的全部申请明细。
 - 其余四个列表工具返回 `items` 和 `pagination`。用 `items[].title` 显示成果名称，用 `submission_id` 和 `version_id` 核对申报与版本。业务日期和专属字段也在该条记录中。仅用公示链接作证明的竞赛可读取 `publicity_url`，学术交流的活动链接位于 `reference_url`。
 
 `content[0].text` 是同一份结构化 JSON 的序列化文本，适合只读取文本内容的客户端。DSH 不需要安装 `teacher-query-planner`。该 skill 继续供原 Pi 入口使用。

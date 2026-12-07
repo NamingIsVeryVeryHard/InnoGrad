@@ -12,6 +12,7 @@ from .contract import (
 )
 from .conversation import _record_run, _scope
 from .queries import _roster
+from .scholarships import ScholarshipListInput, ScholarshipSummaryInput, query_scholarships
 
 
 class _Input(BaseModel):
@@ -104,6 +105,10 @@ _DEFINITIONS = {
                              "回答画像问题时附上 portrait.portrait_url 的 Markdown 链接，原件链接仅用于下载附件。"
                              "匹配多人时请教师根据 candidates 中的学号区分，再查询所选学生。"),
     **{name: (category.model, category.description) for name, category in ACHIEVEMENT_TOOLS.items()},
+    "summarize_scholarships": (ScholarshipSummaryInput, "统计当前导师范围内已提交的奖学金申请份数和去重学生数。"
+                                "按一个维度分组时，每组提供可直接执行的 list_scholarships 下钻参数。"),
+    "list_scholarships": (ScholarshipListInput, "分页列出奖学金申请或去重学生，并提供最新提交版本、核定总分及原件链接。"
+                            "追问时传入完整筛选条件，查看指定分组时使用该组的 drilldown.arguments。"),
 }
 TOOLS = [
     {"name": name, "description": description, "inputSchema": model.model_json_schema()}
@@ -170,9 +175,15 @@ def call_tool(session: Session, user: User, name: str, arguments: dict, base_url
         params = model.model_validate(arguments)
         if category := ACHIEVEMENT_TOOLS.get(name):
             payload = list_achievements(session, user, category, params, base_url)
+        elif isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
+            student_ids, _ = _scope(session, user)
+            payload = query_scholarships(session, student_ids, params, base_url)
+        else:
+            result = _record_run(session, user, params.spec(), _scope(session, user), run_id=request_id)
+            payload = None
+        if payload is not None:
             session.add(Audit(actor_id=user.id, action=f"teacher_agent.{name}", object_id=request_id))
             return payload
-        result = _record_run(session, user, params.spec(), _scope(session, user), run_id=request_id)
     except (ValidationError, TeacherAgentError):
         session.add(Audit(actor_id=user.id, action="teacher_agent.query.error", object_id=request_id))
         raise
