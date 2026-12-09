@@ -29,7 +29,10 @@ const model = new vm.Script(
     .split(/^try\s*\{\s*me\s*=\s*await\s+api\(\s*["']\/me["']\s*\)/m)[0],
   { filename },
 );
-function setup(fetch = async () => ({ ok: true, json: async () => [] })) {
+function setup(
+  fetch = async () => ({ ok: true, json: async () => [] }),
+  setInterval = () => {},
+) {
   const context = vm.createContext({
     renderGrowth,
     renderWarnings,
@@ -50,7 +53,7 @@ function setup(fetch = async () => ({ ok: true, json: async () => [] })) {
     location: { hash: "" },
     window: { addEventListener: () => {} },
     document: {},
-    setInterval: () => {},
+    setInterval,
     setTimeout: () => {},
     clearTimeout: () => {},
     fetch,
@@ -134,6 +137,28 @@ test("student draft edits use owner draft and preserve effective archive metadat
     Array.from(r.files, (f) => f.id),
     ["new"],
   );
+});
+test("manual refresh marks user activity and the workbench timer does not", async () => {
+  let poll;
+  const requests = [];
+  const run = setup(
+    async (url, options) => {
+      requests.push([url, options.headers["X-Session-Activity"]]);
+      return { ok: true, json: async () => ({ todos: {} }) };
+    },
+    (callback) => {
+      poll = callback;
+    },
+  );
+  run(`me = { id: 't1', role: 'teacher' }; role = 'teacher'; page = 'dashboard';
+       render = () => {}; document.querySelector = selector => selector === '#dialog' ? {open: false} : null;`);
+  await run("action('refresh')");
+  poll();
+  await run("refreshInFlight");
+  assert.deepEqual(requests, [
+    ["/api/v1/workbench/summary", "1"],
+    ["/api/v1/workbench/summary", undefined],
+  ]);
 });
 test("mutations send CSRF and idempotency headers to backend, no browser persistence", async () => {
   let captured;
