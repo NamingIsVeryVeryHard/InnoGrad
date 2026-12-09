@@ -1,0 +1,461 @@
+{
+  "utc": "2026-12-07T00:24:41.624791+00:00",
+  "student_note": "本次申报对应通知书第 2 页，请核对该页。",
+  "cases": {
+    "supports": {
+      "submission_id": "450f4356-8d72-48a9-8e3c-2dcda0e28a55",
+      "version_number": 1,
+      "version_id": "7e43e145-05e8-4592-9970-063e0a0f0388",
+      "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+      "source_pages": [
+        "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.\nManuscript title: River Study.\nAuthor: Lin Sample.\nAcceptance date: 2026-10-04. Submission date: not recorded.",
+        "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.\nManuscript title: River Study.\nAuthor: Lin Sample.\nSubmission date: 2026-10-04."
+      ],
+      "initial": {
+        "job_id": "825e34e5-a58a-4b71-8ef9-4a19652a0e23",
+        "version_id": "7e43e145-05e8-4592-9970-063e0a0f0388",
+        "mode": "innoagent",
+        "worker_status": "succeeded",
+        "worker_error": null,
+        "clarifications": [],
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "unable_to_determine",
+            "severity": "blocking",
+            "explanation": "表单申报本年度已投稿 River Study，但附件合订了两条同标题、同作者的独立投稿记录（页码1为 SYN-RIVER-014，页码2为 SYN-RIVER-029），表单未注明申报哪一条，两页各自的日期只属于对应稿件，无法确定本次申报的投稿日期。页码1所在记录仅载录用日期，并明确写明投稿日期未记录；页码2的投稿日期与页码1的录用日期为同一日期，不能作为该记录的投稿凭证。需学生指出所申报稿件的编号及其投稿凭证的页码，再从该记录核验投稿日期。",
+            "evidence": [
+              {
+                "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Acceptance date: 2026-10-04. Submission date: not recorded.",
+                "source_id": "S4"
+              },
+              {
+                "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Submission date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "请指出本次申报对应哪一条稿件记录（SYN-RIVER-014 或 SYN-RIVER-029），并提供该稿件投稿日期的凭证页码或原件位置。",
+            "limitations": [
+              "所申报稿件的编号未在表单中指明，无法把两页中存在差异的日期归到本次申报对象上。"
+            ],
+            "issue_kind": "missing_evidence"
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "review": {
+          "version_id": "7e43e145-05e8-4592-9970-063e0a0f0388",
+          "job_id": "825e34e5-a58a-4b71-8ef9-4a19652a0e23",
+          "state": "needs_evidence",
+          "issues": [
+            {
+              "id": "submission_date_recorded",
+              "state": "needs_evidence",
+              "rule_id": "submission_date_recorded",
+              "explanation": "表单申报本年度已投稿 River Study，但附件合订了两条同标题、同作者的独立投稿记录（页码1为 SYN-RIVER-014，页码2为 SYN-RIVER-029），表单未注明申报哪一条，两页各自的日期只属于对应稿件，无法确定本次申报的投稿日期。页码1所在记录仅载录用日期，并明确写明投稿日期未记录；页码2的投稿日期与页码1的录用日期为同一日期，不能作为该记录的投稿凭证。需学生指出所申报稿件的编号及其投稿凭证的页码，再从该记录核验投稿日期。",
+              "suggestion": "请指出本次申报对应哪一条稿件记录（SYN-RIVER-014 或 SYN-RIVER-029），并提供该稿件投稿日期的凭证页码或原件位置。",
+              "evidence": [
+                {
+                  "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                  "page_number": 1,
+                  "paragraph_id": null,
+                  "quote": "Acceptance date: 2026-10-04. Submission date: not recorded.",
+                  "source_id": "S4"
+                },
+                {
+                  "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                  "page_number": 2,
+                  "paragraph_id": null,
+                  "quote": "Submission date: 2026-10-04.",
+                  "source_id": "S8"
+                }
+              ],
+              "file_ids": [
+                "4263c5d8-5274-4acd-9c85-107688076f0c"
+              ],
+              "student_note": null,
+              "decision": null
+            }
+          ],
+          "attempts": 1,
+          "can_supplement": true,
+          "can_appeal": true,
+          "can_decide": false,
+          "can_edit": true
+        }
+      },
+      "supplemented": {
+        "job_id": "a20983d2-7b5f-46a9-aa82-9bc8d121b366",
+        "version_id": "7e43e145-05e8-4592-9970-063e0a0f0388",
+        "mode": "innoagent",
+        "worker_status": "succeeded",
+        "worker_error": null,
+        "clarifications": [
+          {
+            "rule_id": "submission_date_recorded",
+            "statement": "本次申报对应通知书第 2 页，请核对该页。",
+            "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+            "page_number": 2
+          }
+        ],
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "已在原件中核验投稿日期，具体日期见原文引证。",
+            "evidence": [
+              {
+                "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                "source_id": "S5"
+              },
+              {
+                "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S6"
+              },
+              {
+                "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Author: Lin Sample.",
+                "source_id": "S7"
+              },
+              {
+                "file_id": "4263c5d8-5274-4acd-9c85-107688076f0c",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Submission date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "review": {
+          "version_id": "7e43e145-05e8-4592-9970-063e0a0f0388",
+          "job_id": "a20983d2-7b5f-46a9-aa82-9bc8d121b366",
+          "state": "archived",
+          "issues": [],
+          "attempts": 1,
+          "can_supplement": false,
+          "can_appeal": false,
+          "can_decide": false,
+          "can_edit": false
+        },
+        "archive_matches_uploaded_pdf": true,
+        "teacher_and_manager_queues_unchanged": true
+      }
+    },
+    "does_not_support": {
+      "submission_id": "249811d7-dfe5-48b2-a93a-34ea3db840b6",
+      "version_number": 1,
+      "version_id": "014f1ae6-5f54-4f61-acc6-4a36dd31783a",
+      "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+      "source_pages": [
+        "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.\nManuscript title: River Study.\nAuthor: Lin Sample.\nAcceptance date: 2026-10-04. Submission date: not recorded.",
+        "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.\nManuscript title: River Study.\nAuthor: Lin Sample.\nAcceptance date: 2026-10-04."
+      ],
+      "initial": {
+        "job_id": "992f86f3-67be-47f5-bc20-48fb4de477c4",
+        "version_id": "014f1ae6-5f54-4f61-acc6-4a36dd31783a",
+        "mode": "innoagent",
+        "worker_status": "succeeded",
+        "worker_error": null,
+        "clarifications": [],
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "unable_to_determine",
+            "severity": "blocking",
+            "explanation": "附件为两条同标题、同作者（River Study）的独立投稿通知，编号分别为 SYN-RIVER-014 与 SYN-RIVER-029，本次申报未指明对应的稿件编号。第1页记录明确写明投稿日期未记录，仅记载录用日期；第2页同样只有录用日期。录用日期不能证明投稿日期，因此无法从候选记录中核验实际投稿日期。",
+            "evidence": [
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.",
+                "source_id": "S1"
+              },
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 1,
+                "paragraph_id": null,
+                "quote": "Acceptance date: 2026-10-04. Submission date: not recorded.",
+                "source_id": "S4"
+              },
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                "source_id": "S5"
+              },
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Acceptance date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "请指出本次申报对应的稿件编号（SYN-RIVER-014 或 SYN-RIVER-029），并提供该稿件载有投稿日期的原件凭证及其页码或段落位置。",
+            "limitations": [
+              "附件为合订件，包含两条同名同作者的独立记录，未确定与本次申报对应的记录。"
+            ],
+            "issue_kind": "missing_evidence"
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "review": {
+          "version_id": "014f1ae6-5f54-4f61-acc6-4a36dd31783a",
+          "job_id": "992f86f3-67be-47f5-bc20-48fb4de477c4",
+          "state": "needs_evidence",
+          "issues": [
+            {
+              "id": "submission_date_recorded",
+              "state": "needs_evidence",
+              "rule_id": "submission_date_recorded",
+              "explanation": "附件为两条同标题、同作者（River Study）的独立投稿通知，编号分别为 SYN-RIVER-014 与 SYN-RIVER-029，本次申报未指明对应的稿件编号。第1页记录明确写明投稿日期未记录，仅记载录用日期；第2页同样只有录用日期。录用日期不能证明投稿日期，因此无法从候选记录中核验实际投稿日期。",
+              "suggestion": "请指出本次申报对应的稿件编号（SYN-RIVER-014 或 SYN-RIVER-029），并提供该稿件载有投稿日期的原件凭证及其页码或段落位置。",
+              "evidence": [
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 1,
+                  "paragraph_id": null,
+                  "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-014.",
+                  "source_id": "S1"
+                },
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 1,
+                  "paragraph_id": null,
+                  "quote": "Acceptance date: 2026-10-04. Submission date: not recorded.",
+                  "source_id": "S4"
+                },
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 2,
+                  "paragraph_id": null,
+                  "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                  "source_id": "S5"
+                },
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 2,
+                  "paragraph_id": null,
+                  "quote": "Acceptance date: 2026-10-04.",
+                  "source_id": "S8"
+                }
+              ],
+              "file_ids": [
+                "38418534-d37e-49b5-973f-1907236244c8"
+              ],
+              "student_note": null,
+              "decision": null
+            }
+          ],
+          "attempts": 1,
+          "can_supplement": true,
+          "can_appeal": true,
+          "can_decide": false,
+          "can_edit": true
+        }
+      },
+      "supplemented": {
+        "job_id": "91212a7d-9dcd-4553-b50d-83738cd9c4f6",
+        "version_id": "014f1ae6-5f54-4f61-acc6-4a36dd31783a",
+        "mode": "innoagent",
+        "worker_status": "succeeded",
+        "worker_error": null,
+        "clarifications": [
+          {
+            "rule_id": "submission_date_recorded",
+            "statement": "本次申报对应通知书第 2 页，请核对该页。",
+            "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+            "page_number": 2
+          }
+        ],
+        "checks": [
+          {
+            "rule_id": "ATTACHMENT_READABILITY",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "原生文本解析完成，尚不代表事实核验通过",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          },
+          {
+            "rule_id": "submission_date_recorded",
+            "conclusion": "unable_to_determine",
+            "severity": "blocking",
+            "explanation": "按补证线索核对第 2 页所选记录（Manuscript ID: SYN-RIVER-029，标题 River Study，作者与申报一致），该页只记载受理（acceptance）日期，未记载投稿日期，全文亦无投稿日期记载；受理日期不能证明投稿日期。",
+            "evidence": [
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                "source_id": "S5"
+              },
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Manuscript title: River Study.",
+                "source_id": "S6"
+              },
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Author: Lin Sample.",
+                "source_id": "S7"
+              },
+              {
+                "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                "page_number": 2,
+                "paragraph_id": null,
+                "quote": "Acceptance date: 2026-10-04.",
+                "source_id": "S8"
+              }
+            ],
+            "suggestion": "请补充该稿件（SYN-RIVER-029）的投稿回执或投稿系统记录，注明其中记载投稿日期的原件位置（页码/段落）。同一合订件中 SYN-RIVER-014 为另一条独立稿件，其信息不可用于本条记录。",
+            "limitations": [
+              "所选记录的通知书未记载投稿日期，所引页码仅能证明受理日期。"
+            ],
+            "issue_kind": "missing_evidence"
+          },
+          {
+            "rule_id": "FORM_COMPLETENESS",
+            "conclusion": "compliant",
+            "severity": "info",
+            "explanation": "冻结表单的配置必填项齐全，事实真实性仍需复核",
+            "evidence": [],
+            "suggestion": "",
+            "limitations": []
+          }
+        ],
+        "review": {
+          "version_id": "014f1ae6-5f54-4f61-acc6-4a36dd31783a",
+          "job_id": "91212a7d-9dcd-4553-b50d-83738cd9c4f6",
+          "state": "needs_evidence",
+          "issues": [
+            {
+              "id": "submission_date_recorded",
+              "state": "needs_evidence",
+              "rule_id": "submission_date_recorded",
+              "explanation": "按补证线索核对第 2 页所选记录（Manuscript ID: SYN-RIVER-029，标题 River Study，作者与申报一致），该页只记载受理（acceptance）日期，未记载投稿日期，全文亦无投稿日期记载；受理日期不能证明投稿日期。",
+              "suggestion": "请补充该稿件（SYN-RIVER-029）的投稿回执或投稿系统记录，注明其中记载投稿日期的原件位置（页码/段落）。同一合订件中 SYN-RIVER-014 为另一条独立稿件，其信息不可用于本条记录。",
+              "evidence": [
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 2,
+                  "paragraph_id": null,
+                  "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+                  "source_id": "S5"
+                },
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 2,
+                  "paragraph_id": null,
+                  "quote": "Manuscript title: River Study.",
+                  "source_id": "S6"
+                },
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 2,
+                  "paragraph_id": null,
+                  "quote": "Author: Lin Sample.",
+                  "source_id": "S7"
+                },
+                {
+                  "file_id": "38418534-d37e-49b5-973f-1907236244c8",
+                  "page_number": 2,
+                  "paragraph_id": null,
+                  "quote": "Acceptance date: 2026-10-04.",
+                  "source_id": "S8"
+                }
+              ],
+              "file_ids": [
+                "38418534-d37e-49b5-973f-1907236244c8"
+              ],
+              "student_note": "本次申报对应通知书第 2 页，请核对该页。",
+              "decision": null
+            }
+          ],
+          "attempts": 1,
+          "can_supplement": true,
+          "can_appeal": true,
+          "can_decide": false,
+          "can_edit": true
+        },
+        "teacher_and_manager_queues_unchanged": true
+      }
+    }
+  }
+}

@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const { webcrypto } = require("node:crypto");
 
 let achievementsUi;
+let assessmentUi;
+let annualReviewUi;
 let renderGrowth;
 let renderWarnings;
 let fieldLabels;
@@ -12,6 +14,8 @@ let formatValue;
 
 before(async () => {
   achievementsUi = await import("../achievements-ui.js");
+  assessmentUi = await import("../assessment-ui.js");
+  annualReviewUi = await import("../../annual-review.js");
   ({ renderGrowth, renderWarnings } = await import("../growth-ui.js"));
   ({ fieldLabels, formatValue } =
     await import("../../teacher-chat/field-labels.js"));
@@ -32,6 +36,8 @@ function setup(fetch = async () => ({ ok: true, json: async () => [] })) {
     fieldLabels,
     formatValue,
     ...achievementsUi,
+    ...assessmentUi,
+    ...annualReviewUi,
     AbortController,
     crypto: webcrypto,
     structuredClone,
@@ -99,6 +105,16 @@ test("server snapshot drives reviewer display; private drafts are not selected",
     ["old"],
   );
   assert.equal(r.status, "pending");
+});
+test("summary previews preserve the material label for every supported kind", () => {
+  const run = setup();
+  run("state.students = []; role = 'teacher'; me = {id: 'teacher'}");
+  for (const [kind, label] of Object.entries(achievementsUi.KIND_LABELS)) {
+    const html = run(
+      `recordTable([normalizePreview({kind: '${kind}', id: 'r1', student_id: 's1', form: {}, status: 'returned'})], true)`,
+    );
+    assert.ok(html.includes(label + " · 工作稿"), kind);
+  }
 });
 test("student draft edits use owner draft and preserve effective archive metadata", () => {
   const run = setup();
@@ -621,7 +637,33 @@ test("subFilter, summary strips, detail views, and duplicate detection work for 
   const practiceDetail = run("recordDetailBody(state.records[4])");
   assert.ok(practiceDetail.includes("画像归入：实践落地"));
   assert.ok(practiceDetail.includes("负责数据清洗与模型验证"));
+});
 
-  const dupIds = run("findDuplicateRecords(state.records[0]).map((r) => r.id)");
-  assert.deepEqual(Array.from(dupIds), ["c2"]);
+test("duplicate lookup fetches matching records beyond the loaded workbench rows", async () => {
+  const requests = [];
+  const run = setup(async (path) => {
+    requests.push(path);
+    return {
+      ok: true,
+      json: async () => [
+        {
+          id: "c2",
+          kind: "competition",
+          status: "pending_review",
+          form: { competition_name: "Previous award" },
+        },
+      ],
+    };
+  });
+  assert.deepEqual(
+    Array.from(await run("findDuplicateRecords({id:'no-key'})")),
+    [],
+  );
+  const matches = await run(
+    "findDuplicateRecords({id:'c1', dedupeKey:'award'})",
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(matches)), [
+    { id: "c2", title: "Previous award", status: "pending" },
+  ]);
+  assert.deepEqual(requests, ["/api/v1/workbench/duplicates?submission_id=c1"]);
 });

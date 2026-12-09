@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from app.review_flow import material_outcome
+from app.submissions.queries import material_outcome
 from test_workflow import env, post, submitted
 
 

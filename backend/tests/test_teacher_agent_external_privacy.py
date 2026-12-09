@@ -3,13 +3,17 @@ from pathlib import Path
 
 import pytest
 
-from app.teacher_agent.contract import BreakdownRow, PaperQuerySpec, PaperTimeRange, ResultEnvelope
-from app.teacher_agent.errors import PlannerInvalidOutputError, ResourceNotFoundError, RetryableToolInputError, TeacherAgentError
+from app.teacher_agent.contract import (
+    BreakdownRow, PaperQuerySpec, PaperTimeRange, PlannerInvalidOutputError, ResourceNotFoundError,
+    ResultEnvelope, RetryableToolInputError, TeacherAgentError,
+)
 from app.teacher_agent.privacy import (
-    Student, agent_clarification_subjects, agent_tool_view, prepare_agent_question, prepare_question,
+    agent_clarification_subjects, agent_tool_view, prepare_agent_question, prepare_question,
     render_agent_analysis, render_agent_response,
     resolve_agent_spec, student_ids,
 )
+
+from app.teacher_agent.queries import Student
 
 
 ROSTER = [Student("id-a", "李四", "A100"), Student("id-b", "王宁", "B200")]

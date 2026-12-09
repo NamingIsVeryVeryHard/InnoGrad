@@ -1,7 +1,7 @@
 from sqlalchemy import select, func
 import pytest
 from app.db import AIJob, Submission, Decision, Archive, PortraitSnapshot, Supervision
-from app.jobs import run_ai
+from app.worker import run_ai
 from app.worker import drain
 from test_workflow import env, post, submitted
 
@@ -218,17 +218,17 @@ def test_obsolete_version_cannot_approve_current_submission(env, monkeypatch):
 
 
 def test_decision_failure_rolls_back_job_completion(env, monkeypatch):
-    from app import auto_review
+    from app.submissions import commands
 
     app, c, ids = env
     ident, _, _, result = prepare(env, monkeypatch)
-    original = auto_review.apply_auto_decision
+    original = commands.apply_auto_decision
 
     def broken(session, job):
         original(session, job)
         raise RuntimeError("simulated commit path failure")
 
-    monkeypatch.setattr(auto_review, "apply_auto_decision", broken)
+    monkeypatch.setattr(commands, "apply_auto_decision", broken)
     with pytest.raises(RuntimeError):
         run_ai(app.state.sessions, processor=report)
     with app.state.sessions.begin() as s:
@@ -237,7 +237,7 @@ def test_decision_failure_rolls_back_job_completion(env, monkeypatch):
         assert s.get(Submission, ident).status == "pending_review"
         assert s.scalar(select(func.count()).select_from(Decision)) == 0
         job.lease_until = "2000-01-01T00:00:00+00:00"
-    monkeypatch.setattr(auto_review, "apply_auto_decision", original)
+    monkeypatch.setattr(commands, "apply_auto_decision", original)
     run_ai(app.state.sessions, processor=report)
     drain(app.state.sessions)
     assert (

@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChat } from "./AgentChat.jsx";
+import "./annual-review.css";
 
 function DevelopmentConsole() {
   useEffect(() => {
@@ -63,7 +64,7 @@ function DevelopmentConsole() {
             <button>登录</button>
           </form>
           <p className="muted">
-            演示材料仅用于开发验证。已接入规则初审与可配置的校内模型接口，正式结论由教师复核。
+            演示材料仅用于开发验证。已接入规则初审与可配置的校内模型接口。
           </p>
         </section>
         <section id="workspace" hidden>
@@ -78,6 +79,7 @@ function DevelopmentConsole() {
             </button>
           </div>
           <div className="stats" id="stats"></div>
+          <div id="annualOperations"></div>
           <div className="grid">
             <aside>
               <section className="card">

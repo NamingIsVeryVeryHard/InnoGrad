@@ -5,10 +5,11 @@ from __future__ import annotations
 import pytest
 from test_workflow import post
 
-from app.achievement_forms import submission_display_title, validate_submission_form
-from app.jobs import run_ai
-from app.paper_materials import normalize_file_roles
-from app.research_project_form import (
+from app.worker import run_ai
+from app.submissions.forms import (
+    normalize_file_roles,
+    submission_display_title,
+    validate_submission_form,
     canonicalize_research_project_form,
     missing_research_project_fields,
 )

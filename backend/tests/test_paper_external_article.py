@@ -1,6 +1,6 @@
 from uuid import uuid4
 
-from app.paper_form import canonicalize_paper_form
+from app.submissions.forms import canonicalize_paper_form
 from test_workflow import env, post
 
 

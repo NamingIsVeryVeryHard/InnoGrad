@@ -1,0 +1,80 @@
+- insert:
+    - id: mcp-innograd
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: teacher
+        transport: streamable-http
+        url: !!js process.env.INNOGRAD_DSH_MCP_URL
+        headers:
+          Authorization: !!js '`Bearer ${process.env.INNOGRAD_DSH_MCP_KEY}`'
+- id: preset-standard
+  config:
+    id: standard
+    order: 1
+    plugins:
+      - id: persona
+        name: '@deepseek-ai/dsh-persona'
+        config:
+          prefix: >-
+            你是教师的研究生培养助手。使用 InnoGrad 教师查询工具回答。画像附上本次返回的画像链接。
+            奖学金按申请标题分组时从同组 tasks 读取任务和份数。指定竞赛奖项时首次查询传入完整 award_level。
+            精确奖项查不到时报告零条。遇到同名时按学号澄清。
+- id: llm-pi-ai
+  config:
+    providers:
+      innograd-gateway:
+        displayName: InnoGrad Teacher
+        apiKeyEnv: INNOGRAD_DSH_MODEL_KEY
+        api: openai-responses
+        baseURL: !!js process.env.INNOGRAD_DSH_MODEL_URL
+        retryPolicy:
+          mode: normal
+          maxRetries: 0
+        models:
+          - id: !!js process.env.INNOGRAD_DSH_MODEL
+            name: InnoGrad Teacher
+            contextWindow: 128000
+            maxTokens: 4096
+            reasoningEfforts: false
+- id: agent-default-model
+  config:
+    provider: innograd-gateway
+    model: !!js process.env.INNOGRAD_DSH_MODEL
+- id: workspace-controller
+  config:
+    documentsDirectory: !!js process.env.INNOGRAD_DSH_WORKSPACE
+- id: directory-picker
+  name: '@deepseek-ai/dsh-host-directory-picker-browse'
+- insert:
+    - id: teacher-browser-directory-picker
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+- id: ui-settings-general
+  config:
+    welcomeNoticeVersion: '2026-09-28.1'
+- id: ui-settings-models
+  config:
+    credentialOnboarding: false
+- id: session-log-download
+  disabled: true
+- id: workspace-changes
+  disabled: true
+- id: workspace-files
+  disabled: true
+- id: terminal-controller
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: desktop-product-telemetry
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- id: mcp-manager
+  disabled: true
+- id: ui-sidebar-terminal
+  disabled: true
+- id: ui-sidebar-files
+  disabled: true
+- id: ui-open-in-app
+  disabled: true
+- id: ui-attachment
+  disabled: true

@@ -3,9 +3,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app.teacher_agent.contract import PaperQuerySpec, QueryPatch
-from app.teacher_agent.engine import TeacherQueryEngine
-from app.teacher_agent.errors import ResourceNotFoundError, RetryableToolInputError
+from app.teacher_agent.contract import PaperQuerySpec, QueryPatch, ResourceNotFoundError, RetryableToolInputError
+from app.teacher_agent.conversation import TeacherQueryEngine
 from test_workflow import env
 
 

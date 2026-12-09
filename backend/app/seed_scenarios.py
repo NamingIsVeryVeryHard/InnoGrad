@@ -30,9 +30,9 @@ from .db import (
     connect,
     now,
 )
-from .main import password_hash
-from .portraits import ensure_snapshot
-from .growth import warning_candidates
+from .access import password_hash
+from .growth.portraits import ensure_snapshot
+from .growth.warnings import warning_candidates
 
 BATCH = "innograd-synthetic-cohort-v1"
 STUDENTS = [

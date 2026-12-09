@@ -84,9 +84,11 @@ function visualResponse(reply) {
         section { display:grid; gap:.45rem; }
         @media (width > 480px) { section { grid-template-columns: repeat(2, minmax(0,1fr)); } }
       </style>
-      <h2 data-model-visual>论文发表进度</h2><section id="rows"></section>
+      <h2 data-model-visual>论文发表进度</h2><p id="published-date"></p><section id="rows"></section>
       <script>
         const run = window.__INNOGRAD_DATA__.runs[0];
+        const published = run.items.find((item) => item.publication_date);
+        document.querySelector("#published-date").textContent = published?.publication_date ?? "";
         const rows = document.querySelector("#rows");
         function button(label, action) {
           const node = document.createElement("button");
@@ -672,9 +674,34 @@ async function openWorkspace(
     async (route) => {
       const request = route.request();
       const endpoint = new URL(request.url()).pathname.slice("/api/v1".length);
-      if (endpoint === "/me")
+      if (endpoint === "/me") {
+        await faults.holdIdentity?.wait();
         return route.fulfill({
           json: { id: role, name: "测试账号", role, csrf_token: csrfToken },
+        });
+      }
+      if (endpoint === "/workbench/summary")
+        return route.fulfill({
+          json: {
+            student_count: 1,
+            status_counts: { archived: 1 },
+            archived: 1,
+            todos: Object.fromEntries(
+              ["all", "pending", "returned"].map((filter) => [
+                filter,
+                { count: 0, items: [] },
+              ]),
+            ),
+            task_count: 0,
+            tasks: [],
+            reminder_count: 0,
+            reminders: [],
+            students: [{ id: "stu-1", name: "联调学生甲", number: "001" }],
+          },
+        });
+      if (endpoint === "/ai/capabilities")
+        return route.fulfill({
+          json: { workflow: "manual", model_configured: false },
         });
       if (endpoint === "/people")
         return route.fulfill({
@@ -910,6 +937,19 @@ function assertTurnRequest(write, expectedVersion, input) {
   assert.ok(write.headers["idempotency-key"]);
 }
 
+for (const entry of ["/", "/prototype/"]) {
+  test(`teacher can open the assistant during identity loading at ${entry}`, async (t) => {
+    const { page, panel, hold } = await openWorkspace(t, "teacher", entry);
+    const identity = hold("holdIdentity");
+    await page.reload({ waitUntil: "commit" });
+    await identity.entered;
+    await page.getByRole("button", { name: "打开 Agent 助手" }).click();
+    await panel.waitFor();
+    identity.release();
+    await panel.getByRole("textbox", { name: "你的问题" }).waitFor();
+  });
+}
+
 test("teacher opens the floating popup without a redundant page", async (testContext) => {
   const { page, panel, openAgent, errors } = await openWorkspace(
     testContext,
@@ -1027,6 +1067,7 @@ test("model-authored HTML, CSS and JS render with verified actions and progressi
   await sendQuestion(firstQuestion);
   const guest = visualGuest(panel);
   await guest.getByRole("heading", { name: "论文发表进度" }).waitFor();
+  await guest.getByText("2026-10-20", { exact: true }).waitFor();
   assert.equal(
     await guest.getByRole("button", { name: "已发表", exact: true }).getAttribute("data-group-key"),
     "published",
@@ -1475,6 +1516,21 @@ test("material and portrait actions stay inside the app", async (testContext) =>
   assert.equal(new URL(page.url()).hash, "#portraits");
   assert.equal(page.url().includes("/api/v1/students/"), false);
   assert.deepEqual(errors, []);
+});
+
+test("the console portrait button opens the student's workspace portrait", async (testContext) => {
+  const { page, panel, openAgent, sendQuestion } = await openWorkspace(
+    testContext,
+    "teacher",
+    "/",
+  );
+  await openAgent();
+  await sendQuestion("查看学生画像");
+  await resultCard(panel, portraitRun)
+    .getByRole("button", { name: "查看完整成长画像", exact: true })
+    .click();
+  await page.waitForURL("**/prototype/?student=stu-1#portraits");
+  assert.equal(await page.getByLabel("选择画像学生").inputValue(), "stu-1");
 });
 
 test("a canonical portrait renders inline with paper records and verified facts", async (testContext) => {

@@ -1,9 +1,16 @@
 import { renderGrowth, renderWarnings } from "./growth-ui.js?v=campus-v1";
+import {
+  assessmentPage,
+  editAssessment,
+  openAssessment,
+  showAssessmentResults,
+  isAssessment,
+  ASSESSMENT_LABELS,
+} from "./assessment-ui.js";
 import { fieldLabels, formatValue } from "../teacher-chat/field-labels.js";
 import {
   ALL_FILE_ROLE_LABELS,
   KIND_LABELS,
-  KIND_SHORT_TITLES,
   achievementPrimaryText,
   achievementStatusSummary,
   achievementTitle,
@@ -12,12 +19,22 @@ import {
   extractResearchProjectForm,
   extractSoftwareCopyrightForm,
   fileRoleLabelsForKind,
+  memberNames,
   renderAchievementDetail,
   renderResearchProjectFields,
   renderSoftwareCopyrightFields,
   renderVersionStructuredFields,
   syncResearchProjectFileOptions,
+  updateTeamMembers,
 } from "./achievements-ui.js";
+import { CAMPUS_ACHIEVEMENT_PAGES } from "./achievements-labels.js";
+import {
+  annualIssueName,
+  annualReviewLabels,
+  recordStatusLabel,
+  renderAnnualOperations,
+  renderAnnualReview,
+} from "../annual-review.js";
 const $ = (s) => document.querySelector(s),
   esc = (v) =>
     String(v ?? "").replace(
@@ -38,13 +55,6 @@ const authorNames = (authors) =>
         .map((a) => a.name)
         .join("\n")
     : String(authors || "");
-const memberNames = (members) =>
-  Array.isArray(members)
-    ? [...members]
-        .sort((a, b) => (a.order || 0) - (b.order || 0))
-        .map((m) => (typeof m === "string" ? m : m.name))
-        .join("\n")
-    : String(members || "");
 const icons = {
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   users:
@@ -111,8 +121,8 @@ const statusLabels = {
     archived: "已归档",
     approved: "待后台归档",
   },
-  badge = (s) =>
-    `<span class="badge ${{ pending: "amber", returned: "red", draft: "gray", archived: "" }[s] || ""}">${statusLabels[s] || esc(s)}</span>`;
+  badge = (s, annualReview) =>
+    `<span class="badge ${{ pending: "amber", returned: "red", draft: "gray", archived: "" }[s] || ""}">${esc(annualReviewLabels[annualReview?.state] || statusLabels[s] || s)}</span>`;
 const paperFileRoleLabels = fileRoleLabelsForKind("paper");
 const competitionFileRoleLabels = {
   award_certificate: "获奖证书",
@@ -185,38 +195,6 @@ const exchangeModeFileRoles = {
   poster: "poster_proof",
   practice_task: "practice_task_proof",
 };
-const kindMeta = {
-  software_copyright: { label: "软件著作权", short: "软件著作权" },
-  research_project: { label: "科研项目", short: "科研项目" },
-  paper: {
-    label: "论文成果",
-    short: "论文申报",
-    detailTitle: "论文成果 · 材料详情",
-    editTitle: "编辑论文成果",
-    emptyTitle: "未命名论文",
-  },
-  annual: {
-    label: "年度报告",
-    short: "培养材料",
-    detailTitle: "年度培养 · 材料详情",
-    editTitle: "编辑年度报告",
-    emptyTitle: "年度培养报告",
-  },
-  competition: {
-    label: "竞赛与获奖",
-    short: "竞赛获奖",
-    detailTitle: "竞赛与获奖 · 材料详情",
-    editTitle: "编辑竞赛与获奖",
-    emptyTitle: "未命名竞赛",
-  },
-  exchange: {
-    label: "学术交流",
-    short: "学术交流",
-    detailTitle: "学术交流 · 材料详情",
-    editTitle: "编辑学术交流",
-    emptyTitle: "未命名学术交流",
-  },
-};
 const safeExternalLink = (url) =>
   /^https?:\/\//i.test(String(url || "").trim())
     ? `<a href="${esc(url.trim())}" target="_blank" rel="noopener noreferrer">${esc(url.trim())} ↗</a>`
@@ -237,7 +215,10 @@ let me = null,
   capabilities = {},
   systemStatus = {},
   portraitsCache = {},
-  reviewQueue = [];
+  reviewQueue = [],
+  annualOperations = [],
+  workbench = null,
+  detailFiles = [];
 let page = location.hash.slice(1) || "dashboard",
   filter = "all",
   subFilter = "all",
@@ -262,14 +243,14 @@ function toast(text) {
     5000,
   );
 }
-const student = (s) =>
-    state.students.find((p) => p.id === s) || {
+const student = (s, students = state.students) =>
+    students.find((p) => p.id === s) || {
       id: s,
       name: "不可访问的学生",
       number: "—",
     },
-  person = (sid) => {
-    const s = student(sid);
+  person = (sid, students) => {
+    const s = student(sid, students);
     return `<div class="person"><span class="avatar">${esc(s.name.replace(/（模拟）$/, "").slice(-2))}</span><div><span class="cell-title">${esc(s.name)}</span><small>${esc(s.number)}</small></div></div>`;
   };
 const visibleStudents = () => state.students,
@@ -280,11 +261,25 @@ const studentNavLabels = {
   competitions: "我的竞赛与获奖",
   exchanges: "我的学术交流",
 };
-const pending = () => records().filter((r) => r.status === "pending");
+const pendingCount = () =>
+  workbench?.todos.pending.count ??
+  records().filter((r) =>
+    role !== "student" && r.raw.annual_review
+      ? r.raw.annual_review.can_decide
+      : r.status === "pending" &&
+        (role !== "teacher" ||
+          isAssessment(r.kind) ||
+          r.raw.reviewer_id === me.id),
+  ).length;
+const dashboardTaskCount = () => workbench?.task_count ?? tasks().length;
+const archivedCount = () =>
+  workbench?.archived ?? records().filter((r) => r.effective).length;
 const navs = [
   ["dashboard", "grid", "工作概览"],
   ["students", "users", "学生管理"],
   ["tasks", "task", "培养任务"],
+  ["scholarship", "trophy", "奖学金评审"],
+  ["midterm", "task", "中期考核"],
   ["reviews", "spark", "Agent 审核"],
   ["papers", "paper", "论文成果"],
   ["software", "shield", "软件著作权"],
@@ -306,11 +301,18 @@ async function go(p) {
   query = "";
   pageNum = 1;
   menu = false;
+  if (
+    p !== "portraits" &&
+    new URLSearchParams(location.search).has("student")
+  ) {
+    const url = new URL(location.href);
+    url.searchParams.delete("student");
+    history.replaceState(null, "", url);
+  }
   location.hash = p;
   await refresh();
 }
-function render() {
-  if (!me) return loginView();
+function normalizePage() {
   if (role === "operator" && !["dashboard", "settings", "logs"].includes(page))
     page = "settings";
   if (
@@ -320,6 +322,10 @@ function render() {
   )
     page = "dashboard";
   if (!navs.some((n) => n[0] === page)) page = "dashboard";
+}
+function render() {
+  if (!me) return loginView();
+  normalizePage();
   const title = navs.find((n) => n[0] === page)[2];
   const available = navs.filter(
     (n) =>
@@ -331,9 +337,22 @@ function render() {
       ) &&
       !(role === "teacher" && n[0] === "rules"),
   );
-  const notices = visibleAlerts().filter((a) => a.status === "open").length;
+  const notices =
+    workbench?.reminder_count ??
+    visibleAlerts().filter((a) => a.status === "open").length;
   $("#app").innerHTML =
-    `<div class="shell campus-shell ${menu ? "menu-open" : ""}"><header class="campus-masthead"><button class="campus-menu" data-action="menu" aria-label="展开或收起导航">${icon("menu", 24)}</button><a class="campus-brand" href="#dashboard" data-page="dashboard"><span class="campus-seal">${icon("book", 25)}</span><span><strong>InnoGrad</strong><span class="campus-brand-title">研究生培养管理</span><small>上海智能教育研究院</small></span></a><nav class="campus-topnav" aria-label="主导航"><button data-page="dashboard" class="${page === "dashboard" ? "active" : ""}">我的首页</button>${role !== "operator" ? `<button data-page="portraits" class="${page === "portraits" ? "active" : ""}">学业生涯</button><button data-page="alerts" class="${page === "alerts" ? "active" : ""}">消息中心 ${notices ? `<em>${notices}</em>` : ""}</button><button data-page="tasks" class="${page === "tasks" ? "active" : ""}">培养任务</button>` : ""}</nav><form id="global-search" class="searchbox campus-search">${icon("search", 16)}<input aria-label="全局搜索" name="q" placeholder="搜索学生、任务、成果" autocomplete="off"></form><button class="campus-account" data-page="settings" aria-label="当前账号与系统设置"><span class="avatar">${esc(actor().slice(0, 1))}</span><span>${esc(actor())}<small>${roleName()}</small></span></button></header><div class="mobile-scrim" data-action="menu"></div><aside class="sidebar"><div class="campus-services">${icon("grid", 20)}<span>全部服务</span><span>›</span></div><nav aria-label="业务服务">${available.map((n) => `<button class="nav ${page === n[0] ? "active" : ""}" data-page="${n[0]}" title="${n[2]}"><span class="campus-nav-icon">${icon(n[1], 16)}</span><span class="nav-text">${role === "student" && studentNavLabels[n[0]] ? studentNavLabels[n[0]] : n[2]}</span>${n[0] === "reviews" && pending().length ? `<span class="count">${pending().length}</span>` : '<span class="nav-chevron">›</span>'}</button>`).join("")}</nav><div class="sidebar-bottom"><div class="campus-institute">上海智能教育研究院<br><small>InnoGrad 培养工作空间</small></div><button class="online" data-action="logout">${icon("logout", 16)}<span>退出登录</span></button></div></aside><div class="main"><header class="topbar"><button class="campus-home-tab" data-page="dashboard">首页</button><div class="campus-current-tab">${title}</div><div class="campus-tab-tools"><button data-action="refresh" aria-label="刷新当前页面">${icon("history", 15)}</button><span>${new Date().toLocaleDateString("zh-CN")}</span></div></header><main class="content">${views[page]()}<footer class="footer"><span>InnoGrad · 上海智能教育研究院</span><span>研究生培养与成长管理 · 服务端数据</span></footer></main></div></div>`;
+    `<div class="shell campus-shell ${menu ? "menu-open" : ""}"><header class="campus-masthead"><button class="campus-menu" data-action="menu" aria-label="展开或收起导航">${icon("menu", 24)}</button><a class="campus-brand" href="#dashboard" data-page="dashboard"><span class="campus-seal">${icon("book", 25)}</span><span><strong>InnoGrad</strong><span class="campus-brand-title">研究生培养管理</span><small>上海智能教育研究院</small></span></a><nav class="campus-topnav" aria-label="主导航"><button data-page="dashboard" class="${page === "dashboard" ? "active" : ""}">我的首页</button>${role !== "operator" ? `<button data-page="portraits" class="${page === "portraits" ? "active" : ""}">学业生涯</button><button data-page="alerts" class="${page === "alerts" ? "active" : ""}">消息中心 ${notices ? `<em>${notices}</em>` : ""}</button><button data-page="tasks" class="${page === "tasks" ? "active" : ""}">培养任务</button>` : ""}</nav><form id="global-search" class="searchbox campus-search">${icon("search", 16)}<input aria-label="全局搜索" name="q" placeholder="搜索学生、任务、成果" autocomplete="off"></form><button class="campus-account" data-page="settings" aria-label="当前账号与系统设置"><span class="avatar">${esc(actor().slice(0, 1))}</span><span>${esc(actor())}<small>${roleName()}</small></span></button></header><div class="mobile-scrim" data-action="menu"></div><aside class="sidebar"><div class="campus-services">${icon("grid", 20)}<span>全部服务</span><span>›</span></div><nav aria-label="业务服务">${available.map((n) => `<button class="nav ${page === n[0] ? "active" : ""}" data-page="${n[0]}" title="${n[2]}"><span class="campus-nav-icon">${icon(n[1], 16)}</span><span class="nav-text">${role === "student" && studentNavLabels[n[0]] ? studentNavLabels[n[0]] : n[2]}</span>${n[0] === "reviews" && pendingCount() ? `<span class="count">${pendingCount()}</span>` : '<span class="nav-chevron">›</span>'}</button>`).join("")}</nav><div class="sidebar-bottom"><div class="campus-institute">上海智能教育研究院<br><small>InnoGrad 培养工作空间</small></div><button class="online" data-action="logout">${icon("logout", 16)}<span>退出登录</span></button></div></aside><div class="main"><header class="topbar"><button class="campus-home-tab" data-page="dashboard">首页</button><div class="campus-current-tab">${title}</div><div class="campus-tab-tools"><button data-action="refresh" aria-label="刷新当前页面">${icon("history", 15)}</button><span>${new Date().toLocaleDateString("zh-CN")}</span></div></header><main class="content">${views[page]()}<footer class="footer"><span>InnoGrad · 上海智能教育研究院</span><span>研究生培养与成长管理 · 服务端数据</span></footer></main></div></div>`;
+  const operations = $("#annual-operations");
+  if (operations) {
+    operations.append(
+      renderAnnualOperations(annualOperations, {
+        api,
+        reload: refresh,
+        run: (fn) => fn().catch(showError),
+        buttonClass: "btn",
+      }),
+    );
+  }
   bind();
 }
 const heading = (title, sub, actions = "") =>
@@ -342,31 +361,32 @@ const empty = (
   text = "暂无相关记录",
   sub = "调整筛选条件，或创建一条新记录。",
 ) => `<div class="empty">${icon("archive")}<h3>${text}</h3><p>${sub}</p></div>`;
-function statCards() {
-  const rr = records(),
-    ss = visibleStudents();
+function statCards(statusCounts) {
+  const total = Object.values(statusCounts).reduce(
+    (sum, count) => sum + count,
+    0,
+  );
   return `<div class="stats">${[
     [
       role === "student" ? "我的培养任务" : "在读研究生",
-      role === "student" ? tasks().length : ss.length,
+      role === "student"
+        ? dashboardTaskCount()
+        : (workbench?.student_count ?? visibleStudents().length),
       role === "student" ? "项" : "人",
       "users",
       "当前授权范围内",
     ],
-    ["待审材料", pending().length, "份", "review", "Agent 材料审核"],
     [
-      "已归档成果",
-      rr.filter((r) => r.effective).length,
+      role === "student" ? "审核中的材料" : "待我审核",
+      pendingCount(),
       "份",
-      "archive",
-      "正式认定，保留版本",
+      "review",
+      role === "student" ? "材料处理进度" : "我的审核待办",
     ],
+    ["已归档成果", archivedCount(), "份", "archive", "正式认定，保留版本"],
     [
       "材料归档率",
-      Math.round(
-        (rr.filter((r) => r.status === "archived").length / (rr.length || 1)) *
-          100,
-      ),
+      Math.round(((statusCounts.archived || 0) / (total || 1)) * 100),
       "%",
       "chart",
       "按当前材料记录计算",
@@ -383,20 +403,20 @@ function recordTable(rr, compact = false) {
     return empty("当前没有相关材料", "新的提交或状态变更会显示在这里。");
   return `<div class="table-wrap"><table><thead><tr><th>学生</th><th>材料类型 / 名称</th>${compact ? "" : "<th>复核教师</th><th>更新时间</th>"}<th>状态</th><th>操作</th></tr></thead><tbody>${rr
     .map((r) => {
-      const meta = kindMeta[r.kind] || { label: "培养材料", short: "培养材料" };
       const compactTitle =
         r.kind === "paper"
           ? "论文成果申报"
           : r.kind === "annual"
             ? "年度考核报告"
             : r.title;
+      const versionNumber = r.versionNumber ?? r.versions?.length;
       const subBadges =
         r.kind === "competition"
           ? `${r.awardLevel ? `<span class="award-pill">${esc(r.awardLevel)}</span>` : ""}${r.proofMode ? `<span class="mode-pill mode-proof">${esc(proofModeLabels[r.proofMode] || r.proofMode)}</span>` : ""}`
           : r.kind === "exchange" && r.participationMode
             ? `<span class="mode-pill mode-${esc(r.participationMode)}">${esc(exchangeModeLabels[r.participationMode] || r.participationMode)}</span>`
             : "";
-      return `<tr><td>${person(r.student)}</td><td><div class="cell-title" style="max-width:${compact ? "190" : "280"}px;overflow:hidden;text-overflow:ellipsis">${esc(compact ? compactTitle : r.title)}</div><small style="display:block;margin-top:6px">${esc(meta.label)}${subBadges ? " " + subBadges : ""} · ${r.versions.length ? "V" + r.versions.length : "工作稿"}</small></td>${compact ? "" : `<td>${esc(r.reviewer)}</td><td>${esc(date(r.updated))}</td>`}<td>${badge(r.status)}</td><td><button class="linkbtn" data-action="record:${r.id}">${role === "student" && ["draft", "returned"].includes(r.status) ? "继续填写" : r.status === "pending" && role === "teacher" && r.raw.reviewer_id === me.id ? "去审核" : "查看详情"} &nbsp;↗</button></td></tr>`;
+      return `<tr><td>${person(r.student)}</td><td><div class="cell-title" style="max-width:${compact ? "190" : "280"}px;overflow:hidden;text-overflow:ellipsis">${esc(compact ? compactTitle : r.title)}</div><small style="display:block;margin-top:6px">${esc(KIND_LABELS[r.kind] || "培养材料")}${subBadges ? " " + subBadges : ""} · ${versionNumber ? "V" + versionNumber : "工作稿"}</small></td>${compact ? "" : `<td>${esc(r.reviewer)}</td><td>${esc(date(r.updated))}</td>`}<td>${badge(r.status, r.raw.annual_review)}</td><td><button class="linkbtn" data-action="record:${r.id}">${role === "student" && r.raw.annual_review?.state === "needs_evidence" ? "查看补证要求" : role === "student" && ["draft", "returned"].includes(r.status) ? "继续填写" : r.status === "pending" && ["teacher", "manager"].includes(role) && (r.raw.annual_review?.can_decide ?? r.raw.reviewer_id === me.id) ? "去审核" : "查看详情"} &nbsp;↗</button></td></tr>`;
     })
     .join("")}</tbody></table></div>`;
 }
@@ -413,12 +433,49 @@ function progress(t) {
 }
 const heroArt = `<svg class="hero-art" viewBox="0 0 300 200" fill="none" aria-hidden="true"><circle cx="170" cy="115" r="87" stroke="#c4d4bd"/><circle cx="170" cy="115" r="66" stroke="#cfddc6"/><path d="M40 170L153 105l113 56-108 57z" fill="#d0dcc6"/><path d="M89 147l67-37 67 34-67 39z" fill="#a7bea1"/><path d="M89 147v12l67 34v-10z" fill="#789c7c"/><path d="M156 183l67-39v12l-67 37z" fill="#c1d0b2"/><path d="M95 132l67-37 67 34-67 39z" fill="#f9fbf2"/><path d="M95 132v10l67 34v-8z" fill="#bdcead"/><path d="M162 168l67-39v10l-67 37z" fill="#dce5d1"/><path d="M107 112l55-31 55 28-55 32z" fill="#5b8566"/><path d="M107 112v10l55 29v-10z" fill="#3d684e"/><path d="M162 141l55-32v10l-55 32z" fill="#82a17a"/><path d="M119 65l48-25 52 26-48 27z" fill="#284f3f"/><path d="M138 80v20c18 12 35 11 51-1V82" fill="#517b58"/><path d="M119 65l48-25 52 26-48 27z" fill="#355f49"/><path d="M171 67l29 15v30" stroke="#c4ba7f" stroke-width="2"/><path d="M196 111h8l2 16h-12z" fill="#c4ba7f"/><path d="M63 107v-18m-9 9h18M244 70V58m-6 6h12" stroke="#9eb497"/><circle cx="83" cy="53" r="3" fill="#a4ba9b"/><circle cx="250" cy="141" r="3" fill="#9ab391"/></svg>`;
 function dashboard() {
-  const rr = records(),
-    todo = rr.filter((r) =>
-      filter === "all"
-        ? ["pending", "returned", "draft"].includes(r.status)
-        : r.status === filter,
+  const rr = records();
+  const statusCounts =
+    workbench?.status_counts ??
+    rr.reduce((counts, r) => {
+      const status = r.status === "pending" ? "pending_review" : r.status;
+      counts[status] = (counts[status] || 0) + 1;
+      return counts;
+    }, {});
+  const todoGroups =
+    workbench?.todos ??
+    Object.fromEntries(
+      ["all", "pending", "returned"].map((key) => {
+        const matched = rr.filter((r) => {
+          const review = r.raw.annual_review;
+          if (review && role === "student") {
+            return (
+              key !== "pending" &&
+              (review.state === "returned" ||
+                review.can_supplement ||
+                review.can_appeal)
+            );
+          }
+          if (review && role === "manager") {
+            return key !== "returned" && review.can_decide;
+          }
+          return key === "all"
+            ? ["pending", "returned", "draft"].includes(r.status)
+            : r.status === key;
+        });
+        return [key, { count: matched.length, items: matched.slice(0, 4) }];
+      }),
     );
+  const todo = todoGroups[filter] || todoGroups.all;
+  const taskPreview =
+    workbench?.tasks ??
+    tasks()
+      .slice(0, 3)
+      .map((t) => ({ ...t, ...progress(t) }));
+  const reminders =
+    workbench?.reminders ??
+    visibleAlerts()
+      .filter((a) => a.status === "open")
+      .slice(0, 3);
   return (
     heading(
       role === "student"
@@ -431,39 +488,40 @@ function dashboard() {
             ? "发布培养任务"
             : role === "student"
               ? "登记论文成果"
-              : "Agent 审核",
+              : role === "operator"
+                ? "审核故障"
+                : "Agent 审核",
           role === "manager"
             ? "new-task"
             : role === "student"
               ? "new-paper"
-              : "navigate:reviews",
+              : role === "operator"
+                ? "navigate:settings"
+                : "navigate:reviews",
           true,
           "plus",
         ),
     ) +
-    `<section class="hero"><div class="hero-copy"><div class="eyebrow">EVERY STEP COUNTS</div><h2>每一份积累，都通向更远的未来</h2><p>当前有 ${tasks().length} 项培养任务，${pending().length} 份材料待审核。<br>关注研究进展，让审核有依据，让成长被看见。</p><button class="hero-link" data-page="tasks">查看本学年培养任务 ${icon("arrow", 15)}</button></div>${heroArt}<span class="hero-tag">GROWTH, WITH EVIDENCE.</span></section>${statCards()}<div class="dashboard-grid"><div class="stack" style="display:block"><section class="card"><div class="card-head"><h2>我的待办 <span class="badge amber">${todo.length} 项</span></h2><button class="linkbtn" data-page="${role === "student" ? "papers" : "reviews"}">查看全部 →</button></div><div class="tabs">${[
+    `<section class="hero"><div class="hero-copy"><div class="eyebrow">EVERY STEP COUNTS</div><h2>每一份积累，都通向更远的未来</h2><p>当前有 ${dashboardTaskCount()} 项培养任务，${pendingCount()} 份材料${role === "student" ? "正在处理" : "待我审核"}。<br>关注研究进展，让审核有依据，让成长被看见。</p><button class="hero-link" data-page="tasks">查看本学年培养任务 ${icon("arrow", 15)}</button></div>${heroArt}<span class="hero-tag">GROWTH, WITH EVIDENCE.</span></section>${statCards(statusCounts)}<div class="dashboard-grid"><div class="stack" style="display:block"><section class="card"><div class="card-head"><h2>我的待办 <span class="badge amber">${todo.count} 项</span></h2><button class="linkbtn" data-page="${role === "student" ? "tasks" : "reviews"}">查看全部 →</button></div><div class="tabs">${[
       ["all", "全部待办"],
-      ["pending", "待 Agent 审核"],
-      ["returned", "待补正"],
+      ["pending", "待审核"],
+      ["returned", "待补证或补正"],
     ]
       .map(
         ([v, t]) =>
-          `<button class="tab ${filter === v ? "active" : ""}" data-filter="${v}">${t}<span>${rr.filter((r) => (v === "all" ? ["pending", "returned", "draft"].includes(r.status) : r.status === v)).length}</span></button>`,
+          `<button class="tab ${filter === v ? "active" : ""}" data-filter="${v}">${t}<span>${todoGroups[v].count}</span></button>`,
       )
       .join(
         "",
-      )}</div>${recordTable(todo.slice(0, 4), true)}<div class="table-footer"><span>Agent 审核通过后自动归档，异常转交机构处理</span><span>显示 ${Math.min(todo.length, 4)} / ${todo.length}</span></div></section><section class="card" style="margin-top:22px"><div class="card-head"><div><h2>材料状态分布</h2><p>当前范围内全部材料 · 实时统计</p></div><div class="legend"><span><i style="background:#79a085"></i>材料数量</span></div></div><div class="chart">${distribution(rr)}</div></section></div><div class="stack"><section class="card"><div class="card-head"><h2>培养任务进度</h2><button class="linkbtn" data-page="tasks">全部 ↗</button></div><div class="progress-body">${
-      tasks()
-        .slice(0, 3)
+      )}</div>${recordTable(todo.items, true)}<div class="table-footer"><span>年度报告通过后自动归档，材料缺漏或不一致时由学生补充说明</span><span>显示 ${todo.items.length} / ${todo.count}</span></div></section><section class="card" style="margin-top:22px"><div class="card-head"><div><h2>材料状态分布</h2><p>当前范围内全部材料 · 实时统计</p></div><div class="legend"><span><i style="background:#79a085"></i>材料数量</span></div></div><div class="chart">${distribution(statusCounts)}</div></section></div><div class="stack"><section class="card"><div class="card-head"><h2>培养任务进度</h2><button class="linkbtn" data-page="tasks">全部 ↗</button></div><div class="progress-body">${
+      taskPreview
         .map((t) => {
-          const p = progress(t);
-          return `<div class="progress-row"><div class="progress-top"><span>${esc(t.title)}</span><span>${p.percent}%</span></div><div class="progress-track"><i style="width:${p.percent}%"></i></div><div class="progress-meta"><span>已归档 ${p.done} / ${p.total} 人</span><span>${date(t.deadline)} 截止</span></div></div>`;
+          const percent = Math.round((t.done / (t.total || 1)) * 100);
+          return `<div class="progress-row"><div class="progress-top"><span>${esc(t.title)}</span><span>${percent}%</span></div><div class="progress-track"><i style="width:${percent}%"></i></div><div class="progress-meta"><span>已归档 ${t.done} / ${t.total} 人</span><span>${date(t.deadline)} 截止</span></div></div>`;
         })
         .join("") || empty("暂无培养任务")
     }</div></section><section class="card"><div class="card-head"><h2>值得关注</h2><span class="badge gray">培养提醒</span></div>${
-      visibleAlerts()
-        .filter((a) => a.status === "open")
-        .slice(0, 3)
+      reminders
         .map(
           (a) =>
             `<div class="notice"><span class="notice-icon">${icon("bell")}</span><div><h3>${esc(student(a.student).name)} · ${esc(a.title)}</h3><p>${esc(a.text)}</p><button class="linkbtn" data-action="${a.automatic ? "warning" : "alert"}:${a.id}">查看并跟进 →</button></div></div>`,
@@ -473,18 +531,15 @@ function dashboard() {
     }<div class="notice"><span class="notice-icon" style="background:#edf5ff;color:#7596cc">${icon("shield")}</span><div><h3>让每项结论都有据可查</h3><p>画像用于辅助观察，不作为能力定论。</p></div></div></section></div></div>`
   );
 }
-function distribution(rr) {
-  let max = Math.max(
-    1,
-    ...Object.keys(statusLabels).map(
-      (s) => rr.filter((r) => r.status === s).length,
-    ),
-  );
+function distribution(statusCounts) {
+  const count = (status) =>
+    statusCounts[status === "pending" ? "pending_review" : status] || 0;
+  const max = Math.max(1, ...Object.keys(statusLabels).map(count));
   return `<svg viewBox="0 0 600 160" role="img" aria-label="材料状态数量柱状图">${[0, 1, 2, 3].map((i) => `<line x1="35" y1="${25 + i * 32}" x2="580" y2="${25 + i * 32}" stroke="#e6eaf1" stroke-dasharray="3 4"/>`).join("")}${Object.entries(
     statusLabels,
   )
     .map(([s, t], i) => {
-      let n = rr.filter((r) => r.status === s).length,
+      let n = count(s),
         h = (n / max) * 85;
       return `<rect x="${65 + i * 110}" y="${120 - h}" width="64" height="${h}" rx="4" fill="${["#a4b2cd", "#ffb17b", "#e78b98", "#34b5a2", "#8a7bdc"][i]}"/><text x="${97 + i * 110}" y="${112 - h}" text-anchor="middle" fill="#68768b" font-size="11">${n}</text><text x="${97 + i * 110}" y="145" text-anchor="middle" fill="#8c96a5" font-size="11">${t}</text>`;
     })
@@ -741,6 +796,8 @@ function logsView() {
   );
 }
 const views = {
+  scholarship: () => assessmentPage(assessmentContext(), "scholarship"),
+  midterm: () => assessmentPage(assessmentContext(), "midterm"),
   dashboard,
   students: studentsView,
   tasks: taskView,
@@ -757,6 +814,20 @@ const views = {
   logs: logsView,
   settings: settingsView,
 };
+function assessmentContext() {
+  return {
+    me,
+    role,
+    state,
+    api,
+    post,
+    patch,
+    modal,
+    refresh,
+    toast,
+    showRecord,
+  };
+}
 function modal(title, body, foot = "") {
   const d = $("#dialog");
   d.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2><button class="close" data-close aria-label="关闭">×</button></div><div class="dialog-body">${body}</div>${foot ? `<div class="dialog-foot">${foot}</div>` : ""}`;
@@ -794,18 +865,38 @@ const field = (label, name, value = "", type = "text", full = false) =>
     `<label class="${full ? "full" : ""}">${label}<input type="${type}" name="${name}" value="${esc(value)}" required></label>`,
   area = (label, name, value = "", required = true) =>
     `<label class="full">${label}<textarea name="${name}" ${required ? "required" : ""}>${esc(value)}</textarea></label>`;
-function taskDialog(t) {
-  const ids = t.students.filter((s) =>
-    visibleStudents().some((v) => v.id === s),
+async function openTask(id) {
+  const isDashboardPreview = Boolean(workbench);
+  const [students, materials, currentTasks, currentPeople] = isDashboardPreview
+    ? await Promise.all([
+        api("/students"),
+        loadSubmissions(),
+        api("/me/tasks"),
+        api("/people"),
+      ])
+    : [visibleStudents(), state.records, tasks(), people];
+  people = currentPeople;
+  const task = currentTasks.find((t) => t.id === id);
+  if (!task) throw Error("当前没有该任务的访问范围");
+  taskDialog(
+    task,
+    students,
+    isDashboardPreview ? materials.map(normalize) : materials,
+  );
+}
+function taskTemplate(requirements) {
+  return `${ASSESSMENT_LABELS[requirements.kind] || "年度报告"} · ${requirements.version}`;
+}
+function taskDialog(t, students, materials) {
+  const ids = (t.students || t.student_ids).filter((s) =>
+    students.some((v) => v.id === s),
   );
   modal(
     t.title,
-    `<div class="callout">${esc(t.period)} 学年 · ${esc(date(t.deadline))} 截止 · ${esc(t.template)}</div><p>复核教师：${esc(t.reviewer)}。请提交研究进展、下一阶段计划及证明材料。</p><h3 style="margin:20px 0">应交名单与当前进度</h3><div class="table-wrap"><table><thead><tr><th>学生</th><th>当前状态</th><th>操作</th></tr></thead><tbody>${ids
+    `<div class="callout">${esc(t.period)} 学年 · ${esc(date(t.deadline))} 截止 · ${esc(taskTemplate(t.requirements))}</div><p>复核教师：${esc(t.reviewer || personName(t.reviewer_id))}。请按任务要求填写并提交材料。</p><h3 style="margin:20px 0">应交名单与当前进度</h3><div class="table-wrap"><table><thead><tr><th>学生</th><th>当前状态</th><th>操作</th></tr></thead><tbody>${ids
       .map((sid) => {
-        const r = state.records.find(
-          (r) => r.task === t.id && r.student === sid,
-        );
-        return `<tr><td>${person(sid)}</td><td>${r ? badge(r.status) : '<span class="badge gray">未提交</span>'}</td><td>${r ? `<button class="linkbtn" data-action="record:${r.id}">查看材料</button>` : role === "student" ? btn("开始填写", "start-task:" + t.id, true) : btn("添加提醒", "remind:" + t.id + ":" + sid)}</td></tr>`;
+        const r = materials.find((r) => r.task === t.id && r.student === sid);
+        return `<tr><td>${person(sid, students)}</td><td>${r ? badge(r.status, r.raw.annual_review) : '<span class="badge gray">未提交</span>'}</td><td>${r ? `<button class="linkbtn" data-action="record:${r.id}">查看材料</button>` : role === "student" ? btn("开始填写", "start-task:" + t.id, true) : btn("添加提醒", "remind:" + t.id + ":" + sid)}</td></tr>`;
       })
       .join("")}</tbody></table></div>`,
   );
@@ -923,35 +1014,45 @@ function bind(root = document) {
       growthTab = "personal";
       refresh().catch(showError);
     };
-  $("#global-search").onsubmit = (e) => {
+  $("#global-search").onsubmit = async (e) => {
     e.preventDefault();
     const q = new FormData(e.target).get("q").trim();
     if (!q) return;
-    const hits = [
-      ...visibleStudents()
-        .filter((s) => (s.name + s.number).includes(q))
-        .map((s) => ({
-          title: s.name + " · " + s.number,
-          action: "student:" + s.id,
-        })),
-      ...records()
-        .filter((r) => r.title.includes(q))
-        .map((r) => ({ title: r.title, action: "record:" + r.id })),
-      ...tasks()
-        .filter((t) => t.title.includes(q))
-        .map((t) => ({ title: t.title, action: "task:" + t.id })),
-    ];
-    modal(
-      "搜索结果",
-      `<div class="search-results">${hits.map((h) => `<button data-action="${h.action}">${esc(h.title)} <span style="float:right">↗</span></button>`).join("") || empty("没有找到匹配内容", "尝试学生姓名、学号或材料标题。")}</div>`,
-    );
+    try {
+      const [students, materials, cultivationTasks] = await Promise.all([
+        api("/students"),
+        loadSubmissions(),
+        api("/me/tasks"),
+      ]);
+      const hits = [
+        ...students
+          .filter((s) => (s.name + s.number).includes(q))
+          .map((s) => ({
+            title: s.name + " · " + s.number,
+            action: "student:" + s.id,
+          })),
+        ...materials
+          .map(normalize)
+          .filter((r) => r.title.includes(q))
+          .map((r) => ({ title: r.title, action: "record:" + r.id })),
+        ...cultivationTasks
+          .filter((t) => t.title.includes(q))
+          .map((t) => ({ title: t.title, action: "task:" + t.id })),
+      ];
+      modal(
+        "搜索结果",
+        `<div class="search-results">${hits.map((h) => `<button data-action="${h.action}">${esc(h.title)} <span style="float:right">↗</span></button>`).join("") || empty("没有找到匹配内容", "尝试学生姓名、学号或材料标题。")}</div>`,
+      );
+    } catch (error) {
+      showError(error);
+    }
   };
 }
 
-function publishSession() {
+function publishSession({ initial = false } = {}) {
   window.dispatchEvent(
     new CustomEvent("innograd:session", {
-      detail: me ? { user: me, api } : null,
+      detail: me ? { user: me, api, initial } : null,
     }),
   );
 }
@@ -985,6 +1086,8 @@ async function api(path, options = {}) {
     if (response.status === 401 && me === requestUser) {
       me = null;
       csrf = "";
+      workbench = null;
+      detailFiles = [];
       publishSession();
       state = {
         students: [],
@@ -1013,6 +1116,28 @@ async function api(path, options = {}) {
 const post = (p, b = {}) => api(p, { method: "POST", body: JSON.stringify(b) });
 const patch = (p, b) => api(p, { method: "PATCH", body: JSON.stringify(b) });
 const personName = (id) => people.find((p) => p.id === id)?.name || "未分配";
+const displayStatus = (status) =>
+  status === "pending_review" ? "pending" : status;
+function proofMode(form, hasFiles) {
+  if (form.proof_mode) return form.proof_mode;
+  if (hasFiles)
+    return form.publicity_url ? "certificate_and_link" : "certificate_only";
+  return form.publicity_url ? "link_only" : "";
+}
+function normalizePreview(row) {
+  return {
+    id: row.id,
+    raw: { reviewer_id: row.reviewer_id, annual_review: row.annual_review },
+    student: row.student_id,
+    kind: row.kind,
+    status: displayStatus(row.status),
+    title: achievementTitle(row.kind, row.form),
+    awardLevel: row.form.award_level,
+    proofMode: proofMode(row.form, row.has_files),
+    participationMode: row.form.participation_mode,
+    versionNumber: row.version_number,
+  };
+}
 function normalize(r) {
   const v = r.versions.at(-1),
     editable =
@@ -1038,7 +1163,7 @@ function normalize(r) {
     task: r.task_id,
     kind: r.kind,
     form,
-    status: r.status === "pending_review" ? "pending" : r.status,
+    status: displayStatus(r.status),
     title: achievementTitle(r.kind, form),
     summary: form.summary || "",
     plan: form.plan || "",
@@ -1056,15 +1181,7 @@ function normalize(r) {
     awardDate: form.award_date || "",
     teamMembers: form.team_members || [],
     myRole: form.my_role || "",
-    proofMode:
-      form.proof_mode ||
-      (fileIds.length && form.publicity_url
-        ? "certificate_and_link"
-        : fileIds.length
-          ? "certificate_only"
-          : form.publicity_url
-            ? "link_only"
-            : ""),
+    proofMode: proofMode(form, fileIds.length > 0),
     teamSize:
       form.team_size ||
       (Array.isArray(form.team_members) ? form.team_members.length : 0),
@@ -1133,6 +1250,14 @@ let growthCache = {},
   growthTab = "personal",
   growthOverview = null,
   warningsData = [];
+async function loadSubmissions() {
+  const records = [];
+  for (let offset = 0; ; offset += 100) {
+    const part = await api(`/submissions?offset=${offset}&limit=100`);
+    records.push(...part);
+    if (part.length < 100) return records;
+  }
+}
 let refreshInFlight = null;
 async function refresh() {
   if (!me) return loginView();
@@ -1142,17 +1267,31 @@ async function refresh() {
     if (me === sessionUser) return refresh();
     return;
   }
+  normalizePage();
+  const requestedPage = page;
   refreshInFlight = (async () => {
-    let all = [],
-      offset = 0;
-    while (true) {
-      const part = await api("/submissions?offset=" + offset + "&limit=100");
-      all.push(...part);
-      if (part.length < 100) break;
-      offset += 100;
+    if (role === "teacher" && requestedPage === "dashboard") {
+      const summary = await api("/workbench/summary");
+      if (me !== sessionUser || page !== requestedPage) return;
+      for (const todo of Object.values(summary.todos)) {
+        todo.items = todo.items.map(normalizePreview);
+      }
+      state = {
+        students: summary.students,
+        records: [],
+        tasks: [],
+        alerts: [],
+        rules: [],
+        logs: [],
+        corrections: [],
+      };
+      workbench = summary;
+      render();
+      return;
     }
-    const [pp, ss, tt, aa, rr, ll, cap, sys, queue, warnings] =
+    const [all, pp, ss, tt, aa, rr, ll, cap, sys, queue, warnings, operations] =
       await Promise.all([
+        loadSubmissions(),
         api("/people"),
         api("/students"),
         api("/me/tasks"),
@@ -1163,12 +1302,17 @@ async function refresh() {
         api("/workspace/status"),
         api("/review-queue"),
         api("/warnings"),
+        role === "operator" && requestedPage === "settings"
+          ? api("/annual-review/operations")
+          : [],
       ]);
-    if (me !== sessionUser) return;
+    if (me !== sessionUser || page !== requestedPage) return;
+    workbench = null;
     people = pp;
     capabilities = cap;
     systemStatus = sys;
     reviewQueue = queue;
+    annualOperations = operations;
     warningsData = warnings;
     state = {
       students: ss.map((s) => ({
@@ -1180,7 +1324,7 @@ async function refresh() {
         ...t,
         students: t.student_ids,
         reviewer: personName(t.reviewer_id),
-        template: "年度报告 · " + t.requirements.version,
+        template: taskTemplate(t.requirements),
       })),
       alerts: aa,
       rules: rr,
@@ -1201,6 +1345,11 @@ async function refresh() {
     if (!selectedStudent || !ss.some((s) => s.id === selectedStudent))
       selectedStudent = ss[0]?.id || "";
     if (page === "portraits" && selectedStudent) {
+      const url = new URL(location.href);
+      if (url.searchParams.get("student") !== selectedStudent) {
+        url.searchParams.set("student", selectedStudent);
+        history.replaceState(null, "", url);
+      }
       portraitsCache[selectedStudent] = await api(
         "/students/" + selectedStudent + "/portrait",
       );
@@ -1216,12 +1365,43 @@ async function refresh() {
             (growthPeriod ? "?period=" + encodeURIComponent(growthPeriod) : ""),
         );
     }
-    if (me === sessionUser) render();
+    if (me === sessionUser && page === requestedPage) render();
   })().finally(() => (refreshInFlight = null));
   return refreshInFlight;
 }
 function showError(e) {
   toast(e.message || String(e));
+}
+async function openInitialPage() {
+  const url = new URL(location.href);
+  const portraitStudent =
+    page === "portraits" && url.searchParams.get("student");
+  if (portraitStudent) {
+    const roster = await api("/students");
+    if (!roster.some((student) => student.id === portraitStudent)) {
+      url.searchParams.delete("student");
+      history.replaceState(null, "", url);
+      await go("dashboard");
+      toast("学生不存在或无权查看此画像");
+      return;
+    }
+    selectedStudent = portraitStudent;
+  }
+  await refresh();
+  const id = url.searchParams.get("record");
+  if (
+    /^[A-Za-z0-9-]+$/.test(id || "") &&
+    (page === "tasks" ||
+      isAssessment(page) ||
+      Object.values(CAMPUS_ACHIEVEMENT_PAGES).includes(page))
+  ) {
+    const edit = page === "tasks" && url.searchParams.get("edit") === "1";
+    url.searchParams.delete("record");
+    url.searchParams.delete("edit");
+    history.replaceState(null, "", url);
+    if (edit) await editRecord({ id });
+    else await showRecord({ id });
+  }
 }
 function loginView() {
   $("#app").innerHTML =
@@ -1240,7 +1420,7 @@ function loginView() {
       role = me.role;
       page = location.hash.slice(1) || "dashboard";
       publishSession();
-      await refresh();
+      await openInitialPage();
     } catch (err) {
       if ($("#auth-error")) $("#auth-error").textContent = err.message;
       else showError(err);
@@ -1276,7 +1456,8 @@ function settingsView() {
       "查看当前身份、后台作业和真实服务接入状态。",
       btn("刷新状态", "refresh", false, "history"),
     ) +
-    `<section class="card"><div class="detail-content"><div class="switch-row"><div><h3>当前登录身份</h3><p>${esc(actor())} · ${roleName()}。授权范围由服务端控制。</p></div>${btn("退出登录", "logout")}</div><div class="switch-row"><div><h3>Agent 与归档 Worker</h3><p>${systemStatus.worker_last_seen ? "最近心跳：" + esc(new Date(systemStatus.worker_last_seen).toLocaleString("zh-CN")) : "尚未收到 Worker 心跳，请启动后台处理进程。"}</p></div><span class="badge ${systemStatus.worker_online ? "" : "amber"}">${systemStatus.worker_online ? "运行中" : "无近期心跳"}</span></div><div class="switch-row"><div><h3>Agent 审核服务</h3><p>${!capabilities.model_configured ? "Agent 服务待配置。设置接口后可启动材料解析、规则与证据审核。" : "已配置 Agent / 模型适配器，执行状态以任务结果为准。"} 审核通过自动归档；异常进入机构处理队列。</p></div><span class="badge">${capabilities.model_configured ? esc(capabilities.mode) : "待配置"}</span></div><div class="switch-row"><div><h3>附件与业务存储</h3><p>材料与版本写入数据库；附件保存于服务端受控目录。单份上限 50 MB。</p></div><span class="badge">服务端持久化</span></div><div class="switch-row"><div><h3>业务数据导出</h3><p>归档清单由后台生成，下载前重新校验授权与有效期。</p></div>${btn("打开成果档案", "navigate:archives")}</div><div class="callout amber" style="margin-top:20px">学校统一认证、OCR 与真实模型服务需要校方配置。当前仅显示已经执行的结果，不生成模拟评分或模拟审核结论。</div></div></section>`
+    (role === "operator" ? '<div id="annual-operations"></div>' : "") +
+    `<section class="card"><div class="detail-content"><div class="switch-row"><div><h3>当前登录身份</h3><p>${esc(actor())} · ${roleName()}。授权范围由服务端控制。</p></div>${btn("退出登录", "logout")}</div><div class="switch-row"><div><h3>Agent 与归档 Worker</h3><p>${systemStatus.worker_last_seen ? "最近心跳：" + esc(new Date(systemStatus.worker_last_seen).toLocaleString("zh-CN")) : "尚未收到 Worker 心跳，请启动后台处理进程。"}</p></div><span class="badge ${systemStatus.worker_online ? "" : "amber"}">${systemStatus.worker_online ? "运行中" : "无近期心跳"}</span></div><div class="switch-row"><div><h3>Agent 审核服务</h3><p>${!capabilities.model_configured ? "Agent 服务待配置。设置接口后可启动材料解析、规则与证据审核。" : "已配置 Agent / 模型适配器，执行状态以任务结果为准。"} 年度报告审核通过后自动归档，证据争议和申诉交由有权限的教师裁定。</p></div><span class="badge">${capabilities.model_configured ? esc(capabilities.mode) : "待配置"}</span></div><div class="switch-row"><div><h3>附件与业务存储</h3><p>材料与版本写入数据库；附件保存于服务端受控目录。单份上限 50 MB。</p></div><span class="badge">服务端持久化</span></div><div class="switch-row"><div><h3>业务数据导出</h3><p>归档清单由后台生成，下载前重新校验授权与有效期。</p></div>${btn("打开成果档案", "navigate:archives")}</div><div class="callout amber" style="margin-top:20px">学校统一认证、OCR 与真实模型服务需要校方配置。当前仅显示已经执行的结果，不生成模拟评分或模拟审核结论。</div></div></section>`
   );
 }
 function versionFields(kind, form) {
@@ -1285,15 +1466,16 @@ function versionFields(kind, form) {
     formatValue,
   });
 }
-function findDuplicateRecords(r) {
+async function findDuplicateRecords(r) {
   if (!r.dedupeKey) return [];
-  return records().filter(
-    (other) =>
-      other.id !== r.id &&
-      other.student === r.student &&
-      other.kind === r.kind &&
-      other.dedupeKey === r.dedupeKey,
+  const matches = await api(
+    "/workbench/duplicates?submission_id=" + encodeURIComponent(r.id),
   );
+  return matches.map((row) => ({
+    id: row.id,
+    title: achievementTitle(row.kind, row.form),
+    status: displayStatus(row.status),
+  }));
 }
 function recordDetailBody(r) {
   if (r.kind === "competition") {
@@ -1320,24 +1502,52 @@ function recordDetailBody(r) {
       : r.activityDate || "—";
     return `<dl class="facts"><div><dt>材料类别</dt><dd>学术交流</dd></div><div><dt>参与方式</dt><dd><span class="mode-pill mode-${esc(r.participationMode || "attend")}">${esc(modeLabel)}</span> <span class="mode-pill mode-target">画像归入：${portraitTarget}</span></dd></div><div><dt>活动日期</dt><dd>${esc(dateRange)}</dd></div><div><dt>主办单位 / 地点</dt><dd>${esc(r.locationOrOrganizer || "—")}</dd></div>${r.presentationTitle ? `<div><dt>${r.participationMode === "talk" ? "报告题目" : "海报题目"}</dt><dd>${esc(r.presentationTitle)}</dd></div>` : ""}<div><dt>活动链接</dt><dd>${r.referenceUrl ? safeExternalLink(r.referenceUrl) : "—"}</dd></div></dl>${r.practiceTaskDescription ? `<h3>承担的具体实践任务</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.practiceTaskDescription)}</p>` : ""}${r.participationSummary ? `<h3>参与说明</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.participationSummary)}</p>` : ""}`;
   }
-  return `<dl class="facts"><div><dt>材料类别</dt><dd>${r.kind === "paper" ? "论文成果" : "年度报告"}</dd></div><div><dt>当前状态</dt><dd>${r.kind === "paper" ? { submitted: "已投稿", accepted: "已录用", published: "已发表" }[r.publication] : esc(state.tasks.find((t) => t.id === r.task)?.period || "—")}</dd></div></dl><h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`;
+  return "";
 }
 async function showRecord(record) {
-  const raw = await api("/submissions/" + record.id),
-    r = normalize(raw),
+  const sessionUser = me;
+  const isDashboardPreview = Boolean(workbench);
+  const [raw, currentCapabilities, currentPeople] = await Promise.all([
+    api("/submissions/" + record.id),
+    isDashboardPreview ? api("/ai/capabilities") : capabilities,
+    isDashboardPreview ? api("/people") : people,
+  ]);
+  if (me !== sessionUser) return;
+  capabilities = currentCapabilities;
+  people = currentPeople;
+  if (isAssessment(raw.kind)) return openAssessment(raw, assessmentContext());
+  const r = normalize(raw),
     mine = me.id === raw.student_id,
-    editable = mine && ["draft", "returned"].includes(raw.status),
+    editable =
+      mine && !raw.annual_review && ["draft", "returned"].includes(raw.status),
     review =
+      !raw.annual_review &&
       (role === "manager" ||
         (role === "teacher" && raw.reviewer_id === me.id)) &&
       raw.status === "pending_review";
   const job = raw.ai_jobs
-      .filter((j) => j.version_id === raw.current_version_id)
-      .at(-1),
-    ai = job ? await api("/ai-jobs/" + job.id) : null;
+    .filter((j) => j.version_id === raw.current_version_id)
+    .at(-1);
+  const [ai, duplicates, detailTasks] = await Promise.all([
+    job && !raw.annual_review ? api("/ai-jobs/" + job.id) : null,
+    findDuplicateRecords(r),
+    isDashboardPreview && r.task ? api("/me/tasks") : tasks(),
+  ]);
+  if (me !== sessionUser) return;
+  const studentName =
+    currentPeople.find((p) => p.id === r.student)?.name ||
+    student(r.student).name;
   const canConfirm =
     review && (capabilities.workflow !== "agent" || ai?.institution_required);
-  const duplicates = findDuplicateRecords(r);
+  const correction =
+    mine && r.kind !== "annual" && r.effective
+      ? raw.corrections.find(
+          (item) => item.status === "opened" && item.archive_id === r.effective.id,
+        )
+      : null;
+  const correctionOpinion = correction?.opinion
+    ? `<div class="callout" style="margin-top:17px"><strong>更正批准意见</strong><p style="white-space:pre-wrap">${esc(correction.opinion)}</p></div>`
+    : "";
   const duplicateBanner = duplicates.length
     ? `<div class="callout amber" style="margin-top:14px">检测到同学生存在 ${duplicates.length} 条相同标识的申报记录：${duplicates.map((d) => `<button class="linkbtn" data-action="record:${d.id}">${esc(d.title)}（${esc(statusLabels[d.status] || d.status)}）↗</button>`).join("、")}。</div>`
     : "";
@@ -1355,7 +1565,7 @@ async function showRecord(record) {
       cancelled: "已取消",
     };
   const customDetail = renderAchievementDetail(r.kind, r.form, r.files, esc);
-  const taskPeriod = state.tasks.find((t) => t.id === r.task)?.period || "";
+  const taskPeriod = detailTasks.find((t) => t.id === r.task)?.period || "";
   const isAchievement = [
     "paper",
     "software_copyright",
@@ -1363,7 +1573,7 @@ async function showRecord(record) {
   ].includes(r.kind);
   modal(
     (KIND_LABELS[r.kind] || "培养材料") + " · 材料详情",
-    `<div class="actions" style="margin-bottom:18px">${badge(r.status)}<span class="muted">${esc(student(r.student).name)} · ${esc(r.reviewer)}复核 · ${r.versions.length ? "V" + r.versions.length : "工作稿"}</span></div><h2>${esc(r.title)}</h2>${r.effective ? `<div class="callout" style="margin-top:17px">有效认定 V${r.effective.number} · ${esc(r.effective.title)} · ${date(r.effective.time)}。新版本归档前，此认定持续有效。</div>` : ""}${r.status === "approved" ? '<div class="callout amber" style="margin-top:17px">审核已通过，正在自动归档并更新画像。点击“刷新详情”查看真实处理状态。</div>' : ""}<dl class="facts"><div><dt>材料类别</dt><dd>${esc(KIND_LABELS[r.kind] || "年度报告")}</dd></div><div><dt>当前状态</dt><dd>${esc(achievementStatusSummary(r.kind, r.form, taskPeriod))}</dd></div></dl>${duplicateBanner}${["competition", "exchange"].includes(r.kind) ? recordDetailBody(r) : customDetail || `<h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`}${r.refs.length ? `<h3>引用成果</h3>${r.refs.map((ref) => `<div class="evidence">${esc(achievementTitle(ref.kind || "paper", ref.form))} · ${ref.recognition === "archived" ? "已认定" : "待核验"}<small> · 固定版本 ${esc(ref.version_id.slice(0, 8))}</small></div>`).join("")}` : ""}<h3>证明材料</h3>${r.files.map((f) => `<div class="file"><span>${icon("paper", 15)} ${esc(f.name)} <small>${esc(allFileRoleLabels[f.role] || "其他证明材料")} · ${Math.ceil(f.size / 1024)} KB</small></span><button class="linkbtn" data-action="file:${f.id}">下载原件</button></div>`).join("") || '<p class="muted">尚无附件。</p>'}<div class="evidence" style="margin-top:23px"><h4>${icon("spark")} Agent 材料审核 · ${ai?.result?.simulation ? "模拟报告 · 未调用真实 Agent" : !capabilities.model_configured ? "待配置" : ai ? esc(jobNames[ai.status] || ai.status) : "尚未启动"}</h4><p>${ai ? "运行模式：" + esc(ai.mode) : "正式提交后自动进入 Agent 审核队列。"} ${ai?.historical_only ? "此结果仅供历史参考。" : ""}</p>${ai?.institution_required ? `<div class="callout amber">已转交机构处理：${esc(ai.material_review.label)}</div>` : ""}${ai?.error ? `<p class="warn">${esc(ai.error)}</p>` : ""}${(ai?.result?.checks || []).map((c) => `<div style="border-top:1px solid #dfe8d9;margin-top:10px;padding-top:10px"><strong>${esc(conclusions[c.conclusion] || c.conclusion)} · ${esc(c.rule_id)}</strong><p>${esc(c.explanation)}</p>${c.suggestion ? `<p>建议：${esc(c.suggestion)}</p>` : ""}${(c.evidence || []).map((e) => `<blockquote>${esc(e.quote)}</blockquote><button class="linkbtn" data-action="file:${e.file_id}">原件 ${e.page_number ? "第 " + e.page_number + " 页" : "段落 " + esc(e.paragraph_id)}</button>`).join("")}${(c.limitations || []).map((l) => `<p class="muted">${esc(l)}</p>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px">${raw.current_version_id ? btn(capabilities.model_configured ? "启动 / 重试 Agent" : "查看 Agent 配置", "ai:" + r.id) : ""}${ai && ["queued", "running"].includes(ai.status) ? btn("取消 Agent 任务", "cancel-ai:" + ai.id + ":" + r.id) : ""}${btn("刷新详情", "record:" + r.id)}</div></div>${canConfirm ? `<h3 style="margin-top:20px">机构异常处理意见</h3><textarea id="opinion" aria-label="机构异常处理意见" style="width:100%;margin:12px 0" placeholder="填写复核依据或明确的补正要求"></textarea><label style="display:flex;gap:8px;margin-bottom:15px"><input id="confirm-evidence" type="checkbox">我已核对异常项与原件，确认此次处理意见</label><div class="actions">${btn("退回补正", "decide:" + r.id + ":returned")}${btn("异常核验通过并归档", "decide:" + r.id + ":approved", true, "check")}</div>` : ""}<h3 style="margin-top:25px">流转记录</h3><div class="timeline">${r.history.map((h) => `<div class="timeline-item"><p>${esc(h.text)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("")}</div><div class="version-list">${[
+    `<div class="actions" style="margin-bottom:18px">${badge(r.status, raw.annual_review)}<span class="muted">${esc(studentName)} · ${esc(r.reviewer)}复核 · ${r.versions.length ? "V" + r.versions.length : "工作稿"}</span></div><h2>${esc(r.title)}</h2>${raw.annual_review ? '<div id="annual-review-detail"></div>' : ""}${r.effective ? `<div class="callout" style="margin-top:17px">有效认定 V${r.effective.number} · ${esc(r.effective.title)} · ${date(r.effective.time)}。新版本归档前，此认定持续有效。</div>` : ""}${correctionOpinion}${!raw.annual_review && r.status === "approved" ? '<div class="callout amber" style="margin-top:17px">审核已通过，正在自动归档并更新画像。点击“刷新详情”查看真实处理状态。</div>' : ""}<dl class="facts"><div><dt>材料类别</dt><dd>${esc(KIND_LABELS[r.kind] || "培养材料")}</dd></div><div><dt>${raw.annual_review ? "培养周期" : "当前状态"}</dt><dd>${esc(achievementStatusSummary(r.kind, r.form, taskPeriod))}</dd></div></dl>${duplicateBanner}${["competition", "exchange"].includes(r.kind) ? recordDetailBody(r) : customDetail || `<h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`}${r.refs.length ? `<h3>引用成果</h3>${r.refs.map((ref) => `<div class="evidence">${esc(achievementTitle(ref.kind || "paper", ref.form))} · ${ref.recognition === "archived" ? "已认定" : "待核验"}<small> · 固定版本 ${esc(ref.version_id.slice(0, 8))}</small></div>`).join("")}` : ""}<h3>证明材料</h3>${r.files.map((f) => `<div class="file"><span>${icon("paper", 15)} ${esc(f.name)} <small>${esc(allFileRoleLabels[f.role] || "其他证明材料")} · ${Math.ceil(f.size / 1024)} KB</small></span><button class="linkbtn" data-action="file:${f.id}">下载原件</button></div>`).join("") || '<p class="muted">尚无附件。</p>'}${raw.annual_review ? "" : `<div class="evidence" style="margin-top:23px"><h4>${icon("spark")} Agent 材料审核 · ${ai?.result?.simulation ? "模拟报告 · 未调用真实 Agent" : !capabilities.model_configured ? "待配置" : ai ? esc(jobNames[ai.status] || ai.status) : "尚未启动"}</h4><p>${ai ? "运行模式：" + esc(ai.mode) : "正式提交后自动进入 Agent 审核队列。"} ${ai?.historical_only ? "此结果仅供历史参考。" : ""}</p>${ai?.institution_required ? `<div class="callout amber">已转交机构处理：${esc(ai.material_review.label)}</div>` : ""}${ai?.error ? `<p class="warn">${esc(ai.error)}</p>` : ""}${(ai?.result?.checks || []).map((c) => `<div style="border-top:1px solid #dfe8d9;margin-top:10px;padding-top:10px"><strong>${esc(conclusions[c.conclusion] || c.conclusion)} · ${esc(c.rule_id)}</strong><p>${esc(c.explanation)}</p>${c.suggestion ? `<p>建议：${esc(c.suggestion)}</p>` : ""}${(c.evidence || []).map((e) => `<blockquote>${esc(e.quote)}</blockquote><button class="linkbtn" data-action="file:${e.file_id}">原件 ${e.page_number ? "第 " + e.page_number + " 页" : "段落 " + esc(e.paragraph_id)}</button>`).join("")}${(c.limitations || []).map((l) => `<p class="muted">${esc(l)}</p>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px">${raw.current_version_id ? btn(capabilities.model_configured ? "启动 / 重试 Agent" : "查看 Agent 配置", "ai:" + r.id) : ""}${ai && ["queued", "running"].includes(ai.status) ? btn("取消 Agent 任务", "cancel-ai:" + ai.id + ":" + r.id) : ""}${btn("刷新详情", "record:" + r.id)}</div></div>`}${canConfirm ? `<h3 style="margin-top:20px">机构异常处理意见</h3><textarea id="opinion" aria-label="机构异常处理意见" style="width:100%;margin:12px 0" placeholder="填写复核依据或明确的补正要求"></textarea><label style="display:flex;gap:8px;margin-bottom:15px"><input id="confirm-evidence" type="checkbox">我已核对异常项与原件，确认此次处理意见</label><div class="actions">${btn("退回补正", "decide:" + r.id + ":returned")}${btn("异常核验通过并归档", "decide:" + r.id + ":approved", true, "check")}</div>` : ""}<h3 style="margin-top:25px">流转记录</h3><div class="timeline">${r.history.map((h) => `<div class="timeline-item"><p>${esc(h.text)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("")}</div><div class="version-list">${[
       ...r.versions,
     ]
       .reverse()
@@ -1374,6 +1584,24 @@ async function showRecord(record) {
       .join("")}</div>`,
     `${editable ? btn("编辑材料", "edit:" + r.id, true) : ""}${mine && r.status === "archived" && isAchievement ? btn("更新成果进展", "update:" + r.id) : ""}${r.effective ? btn("生成归档导出", "export-record:" + r.id) : ""}${r.status === "archived" ? btn("申请更正", "correct:" + r.id) : ""}${role === "manager" && ["pending", "returned"].includes(r.status) ? btn("调整复核教师", "reassign:" + r.id) : ""}<button class="btn" data-close>关闭</button>`,
   );
+  if (raw.annual_review) {
+    $("#annual-review-detail").append(
+      renderAnnualReview(raw, {
+        student: mine,
+        primaryClass: "btn primary",
+        api,
+        run: (fn) => fn().catch(showError),
+        reload: async () => {
+          await refresh();
+          await showRecord({ id: r.id });
+        },
+        edit: () => editRecord({ id: r.id }),
+        buttonClass: "btn",
+        isVisible: () => $("#dialog").open,
+      }),
+    );
+  }
+  detailFiles = raw.files;
   $("#dialog").dataset.record = JSON.stringify({
     id: r.id,
     lock: raw.lock_version,
@@ -1395,7 +1623,11 @@ window.addEventListener("innograd:open-portrait", (event) => {
 });
 async function editRecord(record) {
   const raw = await api("/submissions/" + record.id);
-  if (raw.student_id !== me.id || !["draft", "returned"].includes(raw.status))
+  if (isAssessment(raw.kind)) return editAssessment(raw, assessmentContext());
+  if (
+    raw.student_id !== me.id ||
+    !(raw.annual_review?.can_edit ?? ["draft", "returned"].includes(raw.status))
+  )
     throw Error("当前记录不可编辑");
   const form = raw.draft?.form || {},
     isPaper = raw.kind === "paper",
@@ -1498,7 +1730,10 @@ async function editRecord(record) {
               `${task?.requirements.instructions ? `<div class="full callout">${esc(task.requirements.instructions)}</div>` : ""}${area("研究进展与总结", "summary", form.summary || "")}${area("下一阶段计划" + (required.includes("plan") ? "（必填）" : "（选填）"), "plan", form.plan || "", required.includes("plan"))}<div class="full"><p>引用本人已提交成果（待核验成果会明确标记）</p><div class="checklist">${
                 records()
                   .filter(
-                    (p) => p.kind !== "annual" && p.raw.current_version_id,
+                    (p) =>
+                      p.kind !== "annual" &&
+                      !isAssessment(p.kind) &&
+                      p.raw.current_version_id,
                   )
                   .map(
                     (p) =>
@@ -1515,9 +1750,17 @@ async function editRecord(record) {
         : isExchange
           ? "参与证明材料（参会 / 报告 / 海报 / 实践任务证明，PDF / DOCX / JPG / PNG，单份 ≤ 50 MB）"
           : "证明材料（PDF / DOCX / JPG / PNG，单份 ≤ 50 MB）";
+  const review = raw.annual_review;
+  const openIssues =
+    review?.issues.filter((issue) =>
+      ["needs_evidence", "returned"].includes(issue.state),
+    ) || [];
+  const supplementFields = openIssues.length
+    ? `<label class="full">新版回应的疑点（选填）<select name="supplement_issue_id"><option value="">不附说明</option>${openIssues.map((issue) => `<option value="${esc(issue.id)}">${esc(annualIssueName(issue))}</option>`).join("")}</select></label>${area("新版补证说明", "supplement_note", "", false)}`
+    : "";
   modal(
     "编辑" + (KIND_LABELS[raw.kind] || "材料"),
-    `<form id="edit-form"><div class="form-grid">${formBody}<label class="full">${uploadPrompt}<input type="file" id="attachments" multiple accept=".pdf,.docx,.jpg,.jpeg,.png"></label><div class="full" id="attached"></div></div><div class="actions" style="justify-content:flex-end;margin-top:22px"><button type="button" class="btn" data-close>取消</button><button class="btn" value="draft" formnovalidate>保存草稿</button><button class="btn primary" value="submit">确认并提交</button></div></form>`,
+    `<form id="edit-form"><div class="form-grid">${formBody}${supplementFields}<label class="full">${uploadPrompt}<input type="file" id="attachments" multiple accept=".pdf,.docx,.jpg,.jpeg,.png"></label><div class="full" id="attached"></div></div><div class="actions" style="justify-content:flex-end;margin-top:22px"><button type="button" class="btn" data-close>取消</button><button class="btn" value="draft" formnovalidate>保存草稿</button><button class="btn primary" value="submit">${review ? "提交新版并复审" : "确认并提交"}</button></div></form>`,
   );
   const editFormEl = $("#edit-form");
   if (isSoftware) bindSoftwareCopyrightForm(editFormEl);
@@ -1685,6 +1928,9 @@ async function editRecord(record) {
       } else {
         values = Object.fromEntries(data);
         delete values.reference_ids;
+        delete values.supplement_issue_id;
+        delete values.supplement_note;
+        if (raw.kind === "annual") values = { ...form, ...values };
         if (isPaper) {
           values.paper_metadata_version = 2;
           values.authors = String(values.authors || "")
@@ -1696,11 +1942,10 @@ async function editRecord(record) {
         } else if (isCompetition) {
           values.competition_metadata_version = 1;
           values.title = values.competition_name;
-          values.team_members = String(values.team_members || "")
-            .split(/[\r\n,，、]+/)
-            .map((name) => name.trim())
-            .filter(Boolean)
-            .map((name, index) => ({ name, order: index + 1 }));
+          values.team_members = updateTeamMembers(
+            values.team_members,
+            form.team_members,
+          );
         } else if (isExchange) {
           values.exchange_metadata_version = 1;
           values.title = values.activity_name;
@@ -1726,6 +1971,11 @@ async function editRecord(record) {
             throw Error("学术交流申报至少需要上传一份参与证明附件");
         }
       }
+      const issueId = data.get("supplement_issue_id");
+      const note = data.get("supplement_note")?.trim();
+      if (b.value === "submit" && Boolean(issueId) !== Boolean(note)) {
+        throw Error("请选择要回应的疑点并填写新版补证说明");
+      }
       const fallbackRole = defaultFileRole();
       const result = await patch("/submissions/" + raw.id + "/draft", {
         expected_lock_version: lock,
@@ -1739,18 +1989,26 @@ async function editRecord(record) {
               : fallbackRole,
           ]),
         ),
-        reference_ids: data.getAll("reference_ids"),
+        reference_ids:
+          raw.kind === "annual"
+            ? data.getAll("reference_ids")
+            : raw.draft.reference_ids || [],
       });
       lock = result.lock_version;
       if (b.value === "submit")
         await post("/submissions/" + raw.id + "/submit", {
           expected_lock_version: lock,
+          ...(issueId && note
+            ? { supplement: { issue_id: issueId, note } }
+            : {}),
         });
       $("#dialog").close();
       await refresh();
+      if (b.value === "submit" && raw.kind === "annual")
+        await showRecord({ id: raw.id });
       toast(
         b.value === "submit"
-          ? "已正式提交，材料审核任务已创建，请查看 Agent 状态"
+          ? "已正式提交，请查看审核进度"
           : "草稿已保存到服务器",
       );
     } catch (e) {
@@ -1796,13 +2054,15 @@ function credentialsDialog(rows) {
   );
 }
 async function exportData(type) {
-  if (type === "archives")
+  if (type === "archives") {
+    const materials = await loadSubmissions();
     return exportArchive(
-      records()
-        .filter((r) => r.effective)
-        .map((r) => r.id),
+      materials.filter((r) => r.effective_archive).map((r) => r.id),
     );
-  let data =
+  }
+  const summary =
+    type === "overview" && workbench ? await api("/workbench/summary") : null;
+  const data =
     type === "logs"
       ? await api("/audit-logs")
       : type === "portrait"
@@ -1818,26 +2078,26 @@ async function exportData(type) {
           ? {
               generated_at: new Date().toISOString(),
               scope: roleName(),
-              students: state.students.length,
-              tasks: tasks().length,
-              pending: pending().length,
-              archived: records().filter((r) => r.effective).length,
+              students: summary?.student_count ?? state.students.length,
+              tasks: summary?.task_count ?? tasks().length,
+              pending: summary?.todos.pending.count ?? pendingCount(),
+              archived: summary?.archived ?? archivedCount(),
             }
-          : records()
-              .filter((r) => {
-                if (type === "papers") return r.kind === "paper";
-                if (type === "software") return r.kind === "software_copyright";
-                if (type === "projects") return r.kind === "research_project";
-                if (type === "competitions") return r.kind === "competition";
-                if (type === "exchanges") return r.kind === "exchange";
-                return true;
-              })
-              .map((r) => r.raw);
+          : (await loadSubmissions()).filter((r) => {
+              if (type === "papers") return r.kind === "paper";
+              if (type === "software") return r.kind === "software_copyright";
+              if (type === "projects") return r.kind === "research_project";
+              if (type === "competitions") return r.kind === "competition";
+              if (type === "exchanges") return r.kind === "exchange";
+              return true;
+            });
   download("InnoGrad-" + type + "-" + date(new Date()) + ".json", data);
   toast("已导出当前授权数据");
 }
 async function action(raw) {
   const [a, arg, extra] = raw.split(":");
+  if (a === "assessment-results")
+    return showAssessmentResults(arg, assessmentContext());
   if (a.startsWith("growth-") || a === "warning" || a === "warning-method") {
     return growthAction(a, arg, extra);
   } else if (a === "menu") {
@@ -1851,6 +2111,8 @@ async function action(raw) {
     await post("/auth/logout");
     me = null;
     csrf = "";
+    workbench = null;
+    detailFiles = [];
     publishSession();
     portraitsCache = {};
     $("#dialog").close();
@@ -1861,7 +2123,7 @@ async function action(raw) {
     pageNum = 1;
     render();
   } else if (a === "record") await showRecord({ id: arg });
-  else if (a === "task") taskDialog(tasks().find((t) => t.id === arg));
+  else if (a === "task") await openTask(arg);
   else if (a === "student") {
     selectedStudent = arg;
     growthTab = "personal";
@@ -1887,13 +2149,13 @@ async function action(raw) {
       "new-software": {
         kind: "software_copyright",
         title: "登记软件著作权",
-        targetPage: "software",
+        targetPage: CAMPUS_ACHIEVEMENT_PAGES.software_copyright,
         msg: "软件著作权工作稿已创建，请从列表继续填写",
       },
       "new-project": {
         kind: "research_project",
         title: "登记科研项目阶段成果",
-        targetPage: "projects",
+        targetPage: CAMPUS_ACHIEVEMENT_PAGES.research_project,
         msg: "科研项目工作稿已创建，请从列表继续填写",
       },
       "new-competition": {
@@ -1926,26 +2188,39 @@ async function action(raw) {
     );
   } else if (a === "start-task") {
     let r = records().find((r) => r.task === arg && r.student === me.id);
-    if (!r) r = await post("/submissions", { kind: "annual", task_id: arg });
+    if (r && !["draft", "returned"].includes(r.raw?.status))
+      return showRecord(r);
+    if (!r)
+      r = await post("/submissions", {
+        kind:
+          state.tasks.find((t) => t.id === arg)?.requirements.kind || "annual",
+        task_id: arg,
+      });
     await editRecord(r);
   } else if (a === "new-task") {
+    const orderedRules = [...state.rules].reverse();
+    const defaultRule = arg
+      ? orderedRules.find((r) => r.requirements?.kind === arg)?.id
+      : undefined;
     formModal(
-      "发布培养任务",
+      arg === "scholarship"
+        ? "发布奖学金评审任务"
+        : arg === "midterm"
+          ? "发布中期考核任务"
+          : "发布培养任务",
       field("任务名称", "title") +
         field("统计周期", "period", String(new Date().getFullYear())) +
         field("截止日期", "deadline", "", "date") +
+        `<label>中期考核权重模板（其他任务忽略）<select name="assessment_profile"><option value="balanced">综合平衡</option><option value="evidence-strict">证据严格</option><option value="early-stage">博一博二培养</option><option value="graduation-stage">毕业阶段成果</option></select></label><label>中期培养方案要求学分（未提供可留空）<input name="required_credits" type="number" min="0" max="999" step="0.1"></label>` +
         `<label>复核教师<select name="reviewer_id">${people
           .filter((p) => p.role === "teacher")
           .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
           .join(
             "",
-          )}</select></label><label class="full">已发布规则版本<select name="rule_id">${[
-          ...state.rules,
-        ]
-          .reverse()
+          )}</select></label><label class="full">已发布规则版本<select name="rule_id">${orderedRules
           .map(
             (r) =>
-              `<option value="${r.id}">${esc(r.title)} · ${esc(r.id.slice(0, 8))}</option>`,
+              `<option value="${r.id}"${r.id === defaultRule ? " selected" : ""}>${esc(r.title)} · ${esc(r.id.slice(0, 8))}</option>`,
           )
           .join(
             "",
@@ -1958,6 +2233,11 @@ async function action(raw) {
           deadline: d.get("deadline") + "T23:59:59+08:00",
           reviewer_id: d.get("reviewer_id"),
           rule_id: d.get("rule_id"),
+          assessment_profile: d.get("assessment_profile"),
+          required_credits:
+            d.get("required_credits") === ""
+              ? null
+              : Number(d.get("required_credits")),
           student_ids: d.getAll("student_ids"),
         });
         toast("培养任务已发布");
@@ -1996,9 +2276,11 @@ async function action(raw) {
     await post("/ai-jobs/" + arg + "/cancel");
     await showRecord({ id: extra });
   } else if (a === "file") {
-    let f = records()
-      .flatMap((r) => r.raw.files)
-      .find((f) => f.id === arg);
+    const f =
+      detailFiles.find((f) => f.id === arg) ||
+      records()
+        .flatMap((r) => r.raw.files)
+        .find((f) => f.id === arg);
     await downloadFile(
       "/api/v1/files/" + arg + "/download",
       f?.name || "证明材料",
@@ -2060,7 +2342,9 @@ async function action(raw) {
       },
     );
   } else if (a === "alert") {
-    const al = state.alerts.find((x) => x.id === arg);
+    const alerts = workbench ? await api("/alerts") : state.alerts;
+    const al = alerts.find((x) => x.id === arg);
+    if (!al) throw Error("提醒已更新，请刷新查看");
     formModal(
       "提醒跟进 · " + student(al.student).name,
       `<div class="full callout">${esc(al.title)}<br>${esc(al.text)}</div>` +
@@ -2076,7 +2360,9 @@ async function action(raw) {
       },
     );
   } else if (a === "remind") {
-    const t = tasks().find((t) => t.id === arg);
+    const scopedTasks = workbench ? await api("/me/tasks") : tasks();
+    const t = scopedTasks.find((t) => t.id === arg);
+    if (!t) throw Error("当前没有该任务的访问范围");
     await post("/alerts", {
       student_id: extra,
       task_id: arg,
@@ -2216,11 +2502,13 @@ function agentReviewView() {
     const r = records().find((r) => r.id === q.submission_id);
     return (
       r &&
+      (!q.annual_review || q.annual_review.can_decide) &&
       (!query || (r.title + student(r.student).name).includes(query)) &&
       (filter === "all" ||
         (filter === "exceptions" &&
-          q.institution_required &&
-          q.business_status === "pending_review") ||
+          (q.annual_review?.can_decide ||
+            (q.institution_required &&
+              q.business_status === "pending_review"))) ||
         q.job_status === filter)
     );
   });
@@ -2233,7 +2521,7 @@ function agentReviewView() {
     ) +
     (!capabilities.model_configured
       ? '<div class="callout amber">Agent 服务待配置。材料和历史记录已保存在服务器；接口就绪后可逐项启动审核。既有规则检查不作为 Agent 审核结果。</div>'
-      : '<div class="callout">Agent 审核通过后自动归档并更新学生画像；仅异常、证据不足、无法判断或执行失败的任务转交机构处理。</div>') +
+      : '<div class="callout">Agent 审核通过后自动归档并更新学生画像；年度报告仅在学生主动申诉后进入审核待办。</div>') +
     `<section class="card"><div class="review-flow"><span>01 材料解析</span> → <span>02 规则与证据核验</span> → <span>03 Agent 报告</span> → <span>04 自动归档与画像更新</span></div><div class="toolbar"><input id="list-query" aria-label="筛选材料" placeholder="搜索学生或材料标题" value="${esc(query)}"><select id="status-filter" aria-label="任务状态"><option value="all">全部任务</option><option value="exceptions" ${filter === "exceptions" ? "selected" : ""}>仅机构异常</option>${[
       ["queued", "排队中"],
       ["running", "执行中"],
@@ -2247,12 +2535,12 @@ function agentReviewView() {
       )
       .join(
         "",
-      )}</select>${btn("查询", "search-list", false, "search")}</div><div class="callout" style="margin:16px 23px">${reviewQueue.filter((q) => q.institution_required && q.business_status === "pending_review").length} 项异常待机构处理 · 正常通过无需人工确认</div>${
+      )}</select>${btn("查询", "search-list", false, "search")}</div><div class="callout" style="margin:16px 23px">${reviewQueue.filter((q) => (q.annual_review ? q.annual_review.can_decide : q.institution_required && q.business_status === "pending_review")).length} 份材料待处理 · 正常通过无需人工确认</div>${
       rows.length
         ? `<div class="table-wrap"><table><thead><tr><th>学生</th><th>材料与版本</th><th>Agent 状态</th><th>操作</th></tr></thead><tbody>${rows
             .map((q) => {
               const r = records().find((r) => r.id === q.submission_id);
-              return `<tr><td>${person(r.student)}</td><td><span class="cell-title">${esc(r.title)}</span><small style="display:block;margin-top:5px">V${r.versions.length} · ${esc(r.reviewer)}</small></td><td><span class="badge ${q.outcome.state === "passed" ? "" : "amber"}">${q.simulation ? "模拟审核异常" : q.business_status === "archived" ? "已归档" : q.business_status === "approved" ? "正在自动归档" : capabilities.model_configured ? esc(q.outcome.label) : "Agent 待配置"}</span></td><td><div class="actions"><button class="linkbtn" data-action="record:${r.id}">查看材料与报告 ↗</button><button class="linkbtn" data-action="ai:${r.id}">${capabilities.model_configured ? "启动 / 重试" : "配置说明"}</button></div></td></tr>`;
+              return `<tr><td>${person(r.student)}</td><td><span class="cell-title">${esc(r.title)}</span><small style="display:block;margin-top:5px">V${r.versions.length} · ${esc(r.reviewer)}</small></td><td><span class="badge ${q.outcome.state === "passed" ? "" : "amber"}">${q.annual_review ? esc(recordStatusLabel({ annual_review: q.annual_review, status: q.business_status }, statusLabels)) : q.simulation ? "模拟审核异常" : q.business_status === "archived" ? "已归档" : q.business_status === "approved" ? "正在自动归档" : capabilities.model_configured ? esc(q.outcome.label) : "Agent 待配置"}</span></td><td><div class="actions"><button class="linkbtn" data-action="record:${r.id}">${q.annual_review ? "查看争议项" : "查看材料与报告"} ↗</button>${q.annual_review ? "" : `<button class="linkbtn" data-action="ai:${r.id}">${capabilities.model_configured ? "启动 / 重试" : "配置说明"}</button>`}</div></td></tr>`;
             })
             .join("")}</tbody></table></div>`
         : empty("暂无审核任务", "学生正式提交后，任务会出现在这里。")
@@ -2382,6 +2670,7 @@ async function growthAction(a, arg, extra) {
     return;
   }
   if (a === "warning") {
+    if (workbench) warningsData = await api("/warnings");
     const w = warningsData.find((x) => x.id === arg);
     if (!w) throw Error("预警已更新，请刷新查看");
     const statusText = {
@@ -2418,9 +2707,7 @@ async function growthAction(a, arg, extra) {
       return;
     }
     if (w.source_type === "task") {
-      const t = tasks().find((t) => t.id === w.source_id);
-      if (!t) throw Error("当前没有该任务的访问范围");
-      taskDialog(t);
+      await openTask(w.source_id);
       return;
     }
     selectedStudent = w.student;
@@ -2457,8 +2744,8 @@ try {
   me = await api("/me");
   csrf = me.csrf_token;
   role = me.role;
-  publishSession();
-  await refresh();
+  publishSession({ initial: true });
+  await openInitialPage();
 } catch (e) {
   if (me) showError(e);
   else loginView();

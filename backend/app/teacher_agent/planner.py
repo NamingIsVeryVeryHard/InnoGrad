@@ -20,21 +20,19 @@ from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import httpx
-from .budget import TurnBudget
 from .contract import (
-    ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec, PaperTimeRange, PatchSpecAction,
-    PlannerOutput, PlannerOutputAdapter, PublicationStatusFilter, QueryPatch, QuerySpec,
-    ReplaceSpecAction, ReviewStatusFilter, StudentIdFilter, UnsupportedAction, YearFilter, apply_patch,
+    MCP_QUERY_TOOL, MCP_SERVER, SUBJECT_FIELDS, ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec,
+    PaperTimeRange, PatchSpecAction,
+    PlannerConfigError, PlannerInvalidOutputError, PlannerOutput, PlannerOutputAdapter, PlannerUnavailableError,
+    PublicationStatusFilter, QueryPatch, QuerySpec,
+    ReplaceSpecAction, ReviewStatusFilter, StudentIdFilter, TurnBudget, UnsupportedAction, YearFilter, apply_patch,
     export_paper_tool_input_schema,
 )
-from .errors import PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError
-from .privacy import SELECTED_STUDENT, SUBJECT_FIELDS, planner_view, safe_language, with_subject
+from .privacy import SELECTED_STUDENT, planner_view, safe_language, with_subject
 
 
 PlannerMode = Literal["rules", "innoagent", "chat"]
 TOOL_NAME = "mcp"
-MCP_SERVER = "innograd_teacher"
-MCP_QUERY_TOOL = "query_papers"
 MCP_INVALID_ARGS = "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串，并且只含一个 spec 或 patch 对象。"
 SKILL_NAME = "teacher-query-planner"
 CLARIFY = "请明确要查询的论文范围、筛选条件或学生。"

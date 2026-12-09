@@ -14,10 +14,10 @@ from app.db import (
     ExportJob,
     now,
 )
-from app.main import password_hash
+from app.access import password_hash
 from app.worker import drain
-from app.jobs import process_exports, run_ai
-from app.agent import Check, Evidence, validate_evidence, analyze
+from app.worker import process_exports, run_ai
+from app.submissions.review import Check, Evidence, validate_evidence, analyze
 import pytest
 
 
@@ -447,7 +447,7 @@ def test_local_backup_restore_checks_database_and_files(env, tmp_path):
 
 
 def test_model_adapter_contract_and_invalid_evidence(monkeypatch):
-    from app.agent import invoke_model
+    from app.submissions.review import invoke_model
     import httpx
 
     captured = {}
@@ -485,7 +485,7 @@ def test_model_adapter_contract_and_invalid_evidence(monkeypatch):
                 request=httpx.Request("POST", url),
             )
 
-    monkeypatch.setattr("app.agent.httpx.Client", Client)
+    monkeypatch.setattr("app.model_client.requests.httpx.Client", Client)
     payload = {
         "version_id": "v1",
         "form": {"title": "测试"},

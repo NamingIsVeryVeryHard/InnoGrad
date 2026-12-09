@@ -4,6 +4,9 @@
 **/*.pyc
 **/.pytest_cache/
 **/.env
+**/.env.local
+**/.env.*.local
+**/*.egg-info/
 **/runtime/
 .DS_Store
 

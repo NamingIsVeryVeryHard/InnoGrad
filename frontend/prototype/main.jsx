@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChat } from "../AgentChat.jsx";
+import "../annual-review.css";
 
 function CampusWorkspace() {
   useEffect(() => {
