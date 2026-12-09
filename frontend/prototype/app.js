@@ -783,11 +783,11 @@ function logsView() {
       "查看当前授权范围内的服务器审计记录，最近 1000 条可导出。",
       btn("导出记录", "export:logs", false, "download"),
     ) +
-    `<section class="card"><div class="table-wrap"><table><thead><tr><th>操作时间</th><th>操作人</th><th>操作内容</th></tr></thead><tbody>${state.logs
+    `<section class="card"><div class="table-wrap"><table><thead><tr><th>操作时间</th><th>操作人</th><th>操作内容</th><th>结果</th></tr></thead><tbody>${state.logs
       .slice(0, 100)
       .map(
         (l) =>
-          `<tr><td>${esc(l.time)}</td><td>${esc(l.actor)}</td><td style="white-space:normal">${esc(l.action)}</td></tr>`,
+          `<tr><td>${esc(l.time)}</td><td>${esc(l.actor)}</td><td style="white-space:normal">${esc(l.action)}</td><td>${esc({ success: "成功", failure: "失败" }[l.result] || "—")}</td></tr>`,
       )
       .join("")}</tbody></table></div></section>`
   );
@@ -1256,19 +1256,22 @@ async function loadSubmissions() {
   }
 }
 let refreshInFlight = null;
-async function refresh() {
+async function refresh(manual = false) {
   if (!me) return loginView();
   const sessionUser = me;
   if (refreshInFlight) {
     await refreshInFlight.catch(() => {});
-    if (me === sessionUser) return refresh();
+    if (me === sessionUser) return refresh(manual);
     return;
   }
   normalizePage();
   const requestedPage = page;
+  const activity = manual
+    ? { headers: { "X-Session-Activity": "1" } }
+    : undefined;
   refreshInFlight = (async () => {
     if (role === "teacher" && requestedPage === "dashboard") {
-      const summary = await api("/workbench/summary");
+      const summary = await api("/workbench/summary", activity);
       if (me !== sessionUser || page !== requestedPage) return;
       for (const todo of Object.values(summary.todos)) {
         todo.items = todo.items.map(normalizePreview);
@@ -1296,7 +1299,7 @@ async function refresh() {
         api("/rules"),
         api("/audit-logs"),
         api("/ai/capabilities"),
-        api("/workspace/status"),
+        api("/workspace/status", activity),
         api("/review-queue"),
         api("/warnings"),
         role === "operator" && requestedPage === "settings"
@@ -2094,7 +2097,7 @@ async function action(raw) {
   } else if (a === "navigate") await go(arg);
   else if (a === "agent-config") agentConfigDialog();
   else if (a === "refresh") {
-    await refresh();
+    await refresh(true);
   } else if (a === "logout") {
     await post("/auth/logout");
     me = null;
