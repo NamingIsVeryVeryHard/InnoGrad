@@ -186,8 +186,31 @@ def test_repeated_conflict_stays_with_student_until_explicit_appeal(annual):
         ).status_code
         == 409
     )
-    final = accepted(post(teacher, path, decision, "adjudicate-conflict"))
-    assert accepted(post(teacher, path, decision, "adjudicate-conflict")) == final
+    other_id = accepted(other.get("/api/v1/me"))["id"]
+    manager = clients["manager"]
+    reassigned = accepted(
+        post(
+            manager,
+            url + "/reviewer",
+            {
+                "reviewer_id": other_id,
+                "expected_lock_version": detail["lock_version"],
+                "reason": "交由另一位授权教师裁定",
+            },
+        )
+    )
+    assert accepted(teacher.get("/api/v1/review-queue")) == []
+    assert _student_pending(teacher)["count"] == 0
+    (queued,) = accepted(other.get("/api/v1/review-queue"))
+    assert queued["submission_id"] == detail["id"] and queued["institution_required"]
+    assert _student_pending(other)["items"][0]["id"] == detail["id"]
+    assert not accepted(teacher.get(url))["annual_review"]["can_decide"]
+    assert accepted(other.get(url))["annual_review"]["can_decide"]
+
+    decision["expected_lock_version"] = reassigned["lock_version"]
+    assert post(teacher, path, decision).status_code == 403
+    final = accepted(post(other, path, decision, "adjudicate-conflict"))
+    assert accepted(post(other, path, decision, "adjudicate-conflict")) == final
     drain(factory)
     detail = accepted(student.get(url))
     assert detail["status"] == "archived"

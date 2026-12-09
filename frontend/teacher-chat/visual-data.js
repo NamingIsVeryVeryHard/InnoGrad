@@ -23,6 +23,9 @@ function mapItem(item, titleCounts) {
   return {
     statusLabel: formatValue(item.publication_status),
     dateLabel: date ? `${labelFor(dateField)} ${formatDate(date)}` : "",
+    submission_date: item.submission_date ?? "",
+    acceptance_date: item.acceptance_date ?? "",
+    publication_date: item.publication_date ?? "",
     submissionId: item.submission_id || "",
     studentId: item.student_id || "",
     studentName: item.student_name || "未标注学生",

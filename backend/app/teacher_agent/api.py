@@ -31,7 +31,7 @@ from .contract import (
     export_paper_tool_input_schema,
     export_schemas,
 )
-from .conversation import ActorContext, TeacherQueryEngine
+from .conversation import ActorContext, TeacherQueryEngine, _scope
 from .dsh_tools import TOOLS as DSH_TOOLS, call_tool
 from .planner import PlanRequest, PlanResult, QueryPlanner, build_planner, teacher_agent_config
 
@@ -128,6 +128,14 @@ def query(
     engine: TeacherEngine,
 ) -> ResultEnvelope:
     return engine.execute_spec(current, body)
+
+@router.get("/dsh-scope")
+def dsh_scope(authorization: McpBearer, session=Depends(get_session)) -> dict:
+    user = login_user(session, find_login(session, authorization.credentials if authorization else None))
+    current = ActorContext.from_user(user)
+    _, scope = _scope(session, user)
+    return {"teacher_id": current.user_id, "role": current.role, "scope": scope}
+
 
 @router.post("/mcp")
 @router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)

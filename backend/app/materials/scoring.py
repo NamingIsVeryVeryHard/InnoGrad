@@ -8,8 +8,9 @@ from .facts import Facts, Observation, PipelineError
 
 
 RULE_VERSION = "annual-six-v1-trial"
+_YEAR_RANGE = r"(?<!\d)(20\d{2})(?:年)?[-‐‑–—－~/～至到](20\d{2})(?!\d)"
 _ACADEMIC_YEAR = re.compile(
-    r"(20\d{2})(?:年)?[-‐‑–—－~/～至到](20\d{2})(?:学年|年度|年)?"
+    _YEAR_RANGE + r"(?:学年|年度|年|academic-?year)?", re.IGNORECASE
 )
 _PARTIAL_COVERAGE = re.compile(
     r"截至|截止|迄至|[至到]\s*(?:\d{1,2}\s*月|20\d{2}[-/.]\d{1,2}|20\d{2}年\d{1,2}月)"
@@ -19,7 +20,7 @@ _PARTIAL_COVERAGE = re.compile(
     re.IGNORECASE,
 )
 _FULL_YEAR = re.compile(
-    r"全年|全学年|整个学年|整个年度"
+    rf"(?:{_YEAR_RANGE}\s*(?:学年|年度)\s*)?(?:全年|全学年|整个学年|整个年度)"
     r"|\b(?:full|entire|whole)\s+(?:20\d{2}\s*[-–—]\s*20\d{2}\s+)?(?:academic[ -])?year\b",
     re.IGNORECASE,
 )
@@ -131,18 +132,28 @@ def score_rules(
     )
 
     def coverage_year(observation: Observation) -> int | None:
-        period = _normalize(observation.coverage_period or "")
-        match = _ACADEMIC_YEAR.fullmatch(period)
-        if not match or int(match[2]) != int(match[1]) + 1:
-            return None
         documents = {
             page_map[e.page_id].get("document_id", e.page_id)
             for e in observation.evidence
         }
-        literal = re.compile(rf"(?<!\d){re.escape(period)}(?!\d)")
-        if len(documents) != 1 or not any(
-            literal.search(_normalize(e.quote)) for e in observation.evidence
-        ):
+        if len(documents) != 1:
+            return None
+        if observation.coverage_period is None:
+            # With no model-supplied period, use only a year named in the full-year declaration.
+            years = {
+                int(match[1])
+                for evidence in observation.evidence
+                for declaration in _FULL_YEAR.finditer(evidence.quote)
+                for match in _ACADEMIC_YEAR.finditer(_normalize(declaration[0]))
+                if int(match[2]) == int(match[1]) + 1
+            }
+            return years.pop() if len(years) == 1 else None
+        period = _normalize(observation.coverage_period)
+        match = _ACADEMIC_YEAR.fullmatch(period)
+        if not match or int(match[2]) != int(match[1]) + 1:
+            return None
+        literal = re.compile(rf"(?<!\d){re.escape(period)}(?!\d)", re.IGNORECASE)
+        if not any(literal.search(_normalize(e.quote)) for e in observation.evidence):
             return None
         return int(match[1])
 

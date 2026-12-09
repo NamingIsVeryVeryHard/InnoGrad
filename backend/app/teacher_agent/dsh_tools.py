@@ -106,7 +106,9 @@ _DEFINITIONS = {
                              "匹配多人时请教师根据 candidates 中的学号区分，再查询所选学生。"),
     **{name: (category.model, category.description) for name, category in ACHIEVEMENT_TOOLS.items()},
     "summarize_scholarships": (ScholarshipSummaryInput, "统计当前导师范围内已提交的奖学金申请份数和去重学生数。"
-                                "按一个维度分组时，每组提供可直接执行的 list_scholarships 下钻参数。"),
+                                "按一个维度分组时，每组提供可直接执行的 list_scholarships 下钻参数。"
+                                "按申请标题分组时，逐组从 breakdown[].tasks 读取所属任务和对应份数，"
+                                "同一标题可能对应多项任务。不要按上一轮任务分组的顺序或计数推断归属。"),
     "list_scholarships": (ScholarshipListInput, "分页列出奖学金申请或去重学生，并提供最新提交版本、核定总分及原件链接。"
                             "追问时传入完整筛选条件，查看指定分组时使用该组的 drilldown.arguments。"),
 }

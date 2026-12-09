@@ -61,7 +61,12 @@ export INNOGRAD_TEACHER_TOKEN='<当前教师的session值>'
       - id: persona
         name: '@deepseek-ai/dsh-persona'
         config:
-          prefix: 你是教师的研究生培养助手。根据授权的查询结果回答。教师询问画像时，附上本次返回的画像页链接。对未涵盖的数据说明范围；查不到指定学生时，请教师澄清。
+          prefix: >-
+            你是教师的研究生培养助手。根据当前查询结果回答。教师询问画像时，附上本次返回的画像页链接。
+            对未涵盖的数据说明范围；查不到指定学生时，请教师澄清。
+            奖学金按申请标题分组时，从同一个分组的 tasks 数组逐项读取任务和份数。
+            教师指定完整竞赛奖项时，首次调用 list_competitions 就须传入 award_level 和其他筛选条件。
+            指定奖项结果为空时报告零条。
 ```
 
 启动 DSH Web。
@@ -231,7 +236,9 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 
 工具应返回 `NOT_FOUND`。不要根据错误响应推断该学生是否存在。
 
-如果教师的指导关系被撤销，后续查询和原件下载都必须重新按当前权限判断。之前对话中的结果不会绕过新的权限检查。
+指导关系被撤销后，InnoGrad 会按当前权限处理新的 MCP 查询、原件下载和画像链接。普通 DSH 接入由 DSH 自身存储和回放旧对话，也会将旧消息用于后续模型请求。
+
+需要撤权后收回历史查看和模型上下文权限的教师场景，应使用固定版本的教师入口。入口实时校验当前指导范围，范围发生变化时在原 Web 地址切换到干净的 DSH 上下文。教师可以重新查询当前授权数据。原对话日志仍由服务操作方保管。[教师入口部署说明](../tools/dsh-teacher/README.md)
 
 ## 处理常见错误
 
@@ -251,7 +258,7 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 - `summarize_papers` 返回 `metrics`、`breakdown` 和 `data_as_of`。
 - `list_papers` 返回 `items`、`pagination` 和每条记录的 `files`。
 - `get_student_portrait` 返回 `portrait`，重名时返回 `candidates`。
-- `summarize_scholarships` 的 `metrics` 分别用 `application_count` 表示申请份数、`applicant_count` 表示去重学生数。`breakdown` 中每组的 `record_count` 和 `student_count` 使用相同口径。
+- `summarize_scholarships` 的 `metrics` 分别用 `application_count` 表示申请份数、`applicant_count` 表示去重学生数。`breakdown` 中每组的 `record_count` 和 `student_count` 使用相同口径。按申请标题分组时，`breakdown[].tasks` 逐项列出所属任务的 `task_id`、`task_title` 和 `record_count`。同一申请标题可对应多个任务，未关联任务的 `task_id` 和 `task_title` 为 `null`。
 - `list_scholarships` 默认列出每份申请最近一次提交的版本，涵盖待审、退回、已通过和已归档。申请明细中的 `title` 是学生提交的标题，`task_title` 和 `period` 标明所属任务与批次。`total` 是该版本的核定总分，未核定时为 `null`。`files[].download_url` 指向该版本的附件。按学生查询时，`items[].applications` 保留该生符合条件的全部申请明细。
 - 其余四个列表工具返回 `items` 和 `pagination`。用 `items[].title` 显示成果名称，用 `submission_id` 和 `version_id` 核对申报与版本。业务日期和专属字段也在该条记录中。仅用公示链接作证明的竞赛可读取 `publicity_url`，学术交流的活动链接位于 `reference_url`。
 

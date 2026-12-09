@@ -10,7 +10,7 @@ from .access import authenticated, get_session, get_sub, supervised_students
 from .db import Assignment, FollowUp, StudentProfile, Submission, Task, User, Version
 from .growth.warnings import warnings_for
 from .submissions import annual
-from .submissions.queries import current_review_rows
+from .submissions.queries import current_review_rows, review_todo_scope
 
 router = APIRouter(prefix="/api/v1/workbench")
 
@@ -232,7 +232,7 @@ def summary(
         status_counts[status] = count
         archived += effective
     annual_views = {}
-    todo_allowed = and_(allowed, annual.todo_scope(user))
+    todo_allowed = and_(allowed, review_todo_scope(user))
     rows = current_review_rows(
         session,
         todo_allowed,

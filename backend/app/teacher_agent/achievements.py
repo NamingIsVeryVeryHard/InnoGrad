@@ -63,7 +63,10 @@ class _ProjectListInput(_AchievementListInput):
 
 
 class _CompetitionListInput(_AchievementListInput):
-    award_level: str | None = Field(None, min_length=1, max_length=200, description="奖项，精确匹配。")
+    award_level: str | None = Field(
+        None, min_length=1, max_length=200,
+        description="精确匹配完整奖项，含层级和等次，例如 国家级一等奖、校级二等奖。教师指定完整奖项时必须传入。",
+    )
     organizer: str | None = Field(None, min_length=1, max_length=300, description="主办方，精确匹配。")
 
 
@@ -81,10 +84,11 @@ class _Category:
     fields: tuple[str, ...]
     count_fields: tuple[str, ...] = ()
     names_fields: tuple[str, ...] = ()
+    query_guidance: str = ""
 
     @property
     def description(self):
-        return f"分页列出当前导师范围内的{self.label}申报。默认查询有效归档，按{self.date_label}筛选日期。"
+        return f"分页列出当前导师范围内的{self.label}申报。默认查询有效归档，按{self.date_label}筛选日期。{self.query_guidance}"
 
     def project(self, form):
         fields = {key: form[key] for key in (*self.fields, "title") if isinstance(form.get(key), str)}
@@ -114,6 +118,9 @@ ACHIEVEMENT_TOOLS = {
         _CompetitionListInput, "competition", "竞赛与获奖", "award_date", "获奖日期",
         ("competition_name", "organizer", "award_level", "my_role", "proof_mode", "publicity_url"),
         count_fields=("team_size",),
+        query_guidance="教师指定奖项时，在首次查询就传入完整 award_level，并同时传入年份等其余条件。"
+                       "例如「2026 年国家级一等奖」传 year=2026、award_level=国家级一等奖。"
+                       "按指定奖项查询为空时直接报告零条，不扩大到全年或其他奖项。",
     ),
     "list_academic_exchanges": _Category(
         _ExchangeListInput, "exchange", "学术交流", "activity_date", "活动开始日期",

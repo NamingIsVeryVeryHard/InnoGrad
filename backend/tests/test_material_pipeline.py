@@ -9,6 +9,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import select
 
 from app.db import Supervision
+from app.materials import parsing
 from app.materials.facts import PipelineError
 from app.materials.pipeline import organize_materials, to_bundle
 from app.materials.scoring import score_rules
@@ -58,6 +59,30 @@ def test_material_model_requires_normal_finish(monkeypatch, stream, finish_reaso
             organize_materials(context, [])
     else:
         assert organize_materials(context, []) == organized
+
+
+def test_split_ocr_identity_requires_the_same_uuid(monkeypatch):
+    student_id = "34e684fe-3a84-4fae-96fd-31ef0305d33e"
+    raw = "Student 34e684fe-3a84-4fae-96fd-3 1\nef0305d33e."
+    monkeypatch.setattr(parsing, "recognize_page", lambda *_: raw)
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=300)
+    pdf = BytesIO()
+    writer.write(pdf)
+    pages = parsing.parse_pdf(pdf.getvalue(), "doc")
+    assert pages[0]["text"] == f"Student {student_id}."
+    assert pages[0]["quality"] == "review"
+    facts = {
+        "studentId": student_id,
+        "identityEvidence": [{"pageId": "doc:p1", "quote": student_id}],
+        "observations": [],
+    }
+    score_rules(facts, {"student_id": student_id, "academic_year": 2025}, pages)
+    other_id = student_id[:-1] + "f"
+    facts["studentId"] = other_id
+    facts["identityEvidence"][0]["quote"] = other_id
+    with pytest.raises(PipelineError, match="身份缺少可定位的原文证据"):
+        score_rules(facts, {"student_id": other_id, "academic_year": 2025}, pages)
 
 
 def test_practice_evidence_survives_missing_prerequisite():
@@ -149,6 +174,10 @@ def test_material_pipeline_score_and_bundle_contract():
     ("submission_quote", "coverage_period", "coverage_date", "expected_score"),
     [
         ("2025—2026学年全年投稿清单完整，共零项。", "2025—2026学年", None, "30.00"),
+        ("2025—2026学年全年投稿清单完整，共零项。", None, None, "30.00"),
+        ("Full 2025-2026 academic year: zero submissions.", None, None, "30.00"),
+        ("Full 2025-2026 academic year: zero submissions.", "2025-2026 academic year", None, "30.00"),
+        ("Full 2024-2025 academic year: zero submissions.", None, None, None),
         (
             "2025—2026学年至10月31日的投稿清单完整，共零项。",
             "2025—2026学年",
@@ -347,7 +376,6 @@ def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
         source = json.loads(body["messages"][1]["content"])
         assert [(page["id"], page["text"]) for page in source["pages"]] == [
             (f"{file_id}:p1", text),
-            (f"{file_id}:p2", ""),
         ]
         identity = {"pageId": f"{file_id}:p1", "quote": ids["student1"]}
         training = {"pageId": f"{file_id}:p1", "quote": training_text}
@@ -424,6 +452,13 @@ def test_pipeline_uses_frozen_pdf_scope_and_keeps_page_evidence(
     assert [(page["method"], page["quality"]) for page in result["pages"]] == [
         ("native", "accepted"),
         ("native", "failed"),
+    ]
+    assert result["organization"]["unresolved"] == [
+        {
+            "code": "unreadable_page",
+            "message": "第 2 页未提取到可用文字，请核对原件",
+            "evidence": [],
+        }
     ]
     assert [fact["date"] for fact in result["bundle"]["facts"]["observations"]] == [
         "2026-02-01",

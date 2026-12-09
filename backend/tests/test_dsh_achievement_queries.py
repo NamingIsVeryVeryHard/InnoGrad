@@ -236,6 +236,23 @@ def test_competition_pages_match_organizer_before_pagination(app_env, teacher):
         assert [item["submission_id"] for item in result["items"]] == [submission_id]
 
 
+def test_competition_award_filters_same_year_before_pagination(app_env, teacher):
+    form = fixture_json("competition-and-exchange/competition-valid.json")
+    expected = {}
+    for level, day in [("国家级一等奖", "2026-10-15"), ("校级二等奖", "2026-10-16")]:
+        record, submitted = submit_record(app_env, "competition", {**form, "award_level": level, "award_date": day})
+        archive(app_env, record, submitted)
+        expected[level] = record
+
+    tool = "list_competitions"
+    assert call(teacher, tool, {"year": 2026})["pagination"]["total"] == 2
+    for level, record in expected.items():
+        result = call(teacher, tool, {"year": 2026, "award_level": level, "page_size": 1})
+        assert result["pagination"]["total"] == 1
+        assert [item["submission_id"] for item in result["items"]] == [record]
+    assert call(teacher, tool, {"year": 2026, "award_level": "国家级二等奖"})["items"] == []
+
+
 def test_filters_reject_invalid_dates_and_fields_from_other_categories(teacher):
     for arguments in (
         {"date_from": "2026-01-01"}, {"date_from": "2026-02-30", "date_to": "2026-03-01"},

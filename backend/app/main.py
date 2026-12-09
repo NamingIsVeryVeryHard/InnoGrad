@@ -26,11 +26,18 @@ from .assessments.api import router as assessment_router
 from .cultivation import router as cultivation_router
 from .db import (
     AIJob,
+    Archive,
+    Assignment,
     Audit,
     Correction,
     Decision,
+    ExportJob,
     File,
     FollowUp,
+    PortraitSnapshot,
+    QueryConversation,
+    RuleTemplate,
+    StudentImport,
     Submission,
     User,
     Version,
@@ -121,10 +128,30 @@ def audit_logs(user=Depends(authenticated), session=Depends(get_session)):
     for v in session.scalars(select(Version).where(Version.id.in_(versions))):
         visible_files.update(v.snapshot.get("file_ids", []))
     ids.update(f.id for f in files if f.owner_id == user.id or f.id in visible_files)
+    ids.update(session.scalars(
+        select(PortraitSnapshot.id).join(Archive).where(Archive.version_id.in_(versions))
+    ))
+    ids.update(session.scalars(
+        select(QueryConversation.id).where(QueryConversation.teacher_id == user.id)
+    ))
+    visible_submissions = set(sub_ids)
+    for export in session.scalars(select(ExportJob).where(ExportJob.requested_by == user.id)):
+        if all(item["submission_id"] in visible_submissions for item in export.manifest):
+            ids.add(export.id)
+    if user.role == "manager":
+        for model in (RuleTemplate, StudentImport):
+            ids.update(session.scalars(select(model.id).where(model.created_by == user.id)))
+    # Task events name the task, not an individual assignment. Keep the actor's
+    # task events while at least one assignment is in their current scope.
+    own_task_events = (Audit.actor_id == user.id) & Audit.action.in_(
+        ("task.published", "assessment.export")
+    ) & Audit.object_id.in_(
+        select(Assignment.task_id).where(Assignment.student_id.in_(students))
+    )
     logs = session.execute(
         select(Audit, User.name)
         .join(User, User.id == Audit.actor_id)
-        .where((Audit.actor_id == user.id) | Audit.object_id.in_(ids))
+        .where(Audit.object_id.in_(ids) | own_task_events)
         .order_by(Audit.created_at.desc())
         .limit(1000)
     ).all()

@@ -574,6 +574,11 @@ window.addEventListener("innograd:open-submission", (event) => {
     $("detail").scrollIntoView({ block: "start" });
   });
 });
+window.addEventListener("innograd:open-portrait", (event) => {
+  const studentId = event.detail?.studentId;
+  if (typeof studentId !== "string" || !/^[A-Za-z0-9-]+$/.test(studentId)) return;
+  window.location.assign(`/prototype/?student=${studentId}#portraits`);
+});
 
 $("loginForm").onsubmit = (e) => {
   e.preventDefault();

@@ -101,6 +101,31 @@ def test_scholarship_counts_groups_and_lists(app_env):
         assert {r["submission_id"] for p in pages for r in p["items"]} == {sid, other, masters}
 
 
+def test_title_group_reports_tasks_from_matching_applications(app_env):
+    app, clients, ids = app_env
+    first = make_task(app_env, "scholarship", title="合成任务甲")
+    second = make_task(app_env, "scholarship", title="合成任务乙")
+    submit(app_env, first, "scholarship", form=scholarship(title="共享申请标题"))
+    submit(app_env, first, "scholarship", name="student2", form=scholarship(title="共享申请标题"))
+    submit(app_env, second, "scholarship", form=scholarship(title="共享申请标题"))
+    with TestClient(app) as teacher:
+        teacher.headers["Authorization"] = "Bearer " + clients["teacher"].cookies["session"]
+        batch = {"period": "2026-2027"}
+        call(teacher, SUMMARY, {**batch, "group_by": "task"})
+        group, = call(teacher, SUMMARY, {**batch, "group_by": "title"})["breakdown"]
+        assert group["label"] == "共享申请标题"
+        assert (group["record_count"], group["student_count"]) == (3, 2)
+        assert {row["task_id"]: (row["task_title"], row["record_count"]) for row in group["tasks"]} == {
+            first: ("合成任务甲", 2), second: ("合成任务乙", 1),
+        }
+
+        with app.state.sessions.begin() as session:
+            relation(session, ids["teacher"], ids["student1"]).valid_to = "2000-01-01"
+        group, = call(teacher, SUMMARY, {**batch, "group_by": "title"})["breakdown"]
+        assert group["tasks"] == [{"task_id": first, "task_title": "合成任务甲", "record_count": 1}]
+        assert (group["record_count"], group["student_count"]) == (1, 1)
+
+
 def test_resubmission_counts_once_and_only_lists_latest_evidence(app_env):
     app, clients, _ = app_env
     task = make_task(app_env, "scholarship")

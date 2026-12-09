@@ -2,10 +2,10 @@
 
 from collections import defaultdict
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 
 from ..access import supervised_students
-from ..assessments.rules import preview
+from ..assessments.rules import ASSESSMENT_KINDS, preview
 from ..db import (
     AIJob,
     AnnualReview,
@@ -123,11 +123,26 @@ def current_review_rows(session, *conditions):
     )
 
 
+def review_todo_scope(user):
+    scope = annual.todo_scope(user)
+    if user.role == "teacher":
+        scope = and_(
+            scope,
+            or_(
+                annual.current_scope(),
+                Submission.kind.in_(ASSESSMENT_KINDS),
+                Submission.status != "pending_review",
+                Submission.reviewer_id == user.id,
+            ),
+        )
+    return scope
+
+
 def review_queue(session, user):
     allowed = Submission.student_id == user.id
     if user.role in ("teacher", "manager"):
         allowed = allowed | Submission.student_id.in_(supervised_students(user))
-    rows = current_review_rows(session, allowed, annual.todo_scope(user))
+    rows = current_review_rows(session, allowed, review_todo_scope(user))
     result = []
     for sub, version, review, job in rows:
         view = annual.projection(user, sub, version, review, job)

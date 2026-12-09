@@ -84,9 +84,11 @@ function visualResponse(reply) {
         section { display:grid; gap:.45rem; }
         @media (width > 480px) { section { grid-template-columns: repeat(2, minmax(0,1fr)); } }
       </style>
-      <h2 data-model-visual>论文发表进度</h2><section id="rows"></section>
+      <h2 data-model-visual>论文发表进度</h2><p id="published-date"></p><section id="rows"></section>
       <script>
         const run = window.__INNOGRAD_DATA__.runs[0];
+        const published = run.items.find((item) => item.publication_date);
+        document.querySelector("#published-date").textContent = published?.publication_date ?? "";
         const rows = document.querySelector("#rows");
         function button(label, action) {
           const node = document.createElement("button");
@@ -1065,6 +1067,7 @@ test("model-authored HTML, CSS and JS render with verified actions and progressi
   await sendQuestion(firstQuestion);
   const guest = visualGuest(panel);
   await guest.getByRole("heading", { name: "论文发表进度" }).waitFor();
+  await guest.getByText("2026-10-20", { exact: true }).waitFor();
   assert.equal(
     await guest.getByRole("button", { name: "已发表", exact: true }).getAttribute("data-group-key"),
     "published",
@@ -1513,6 +1516,21 @@ test("material and portrait actions stay inside the app", async (testContext) =>
   assert.equal(new URL(page.url()).hash, "#portraits");
   assert.equal(page.url().includes("/api/v1/students/"), false);
   assert.deepEqual(errors, []);
+});
+
+test("the console portrait button opens the student's workspace portrait", async (testContext) => {
+  const { page, panel, openAgent, sendQuestion } = await openWorkspace(
+    testContext,
+    "teacher",
+    "/",
+  );
+  await openAgent();
+  await sendQuestion("查看学生画像");
+  await resultCard(panel, portraitRun)
+    .getByRole("button", { name: "查看完整成长画像", exact: true })
+    .click();
+  await page.waitForURL("**/prototype/?student=stu-1#portraits");
+  assert.equal(await page.getByLabel("选择画像学生").inputValue(), "stu-1");
 });
 
 test("a canonical portrait renders inline with paper records and verified facts", async (testContext) => {

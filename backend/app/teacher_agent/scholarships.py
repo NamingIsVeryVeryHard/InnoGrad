@@ -1,6 +1,6 @@
 """教师 MCP 奖学金申请统计与名单查询。"""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -138,9 +138,16 @@ def _summary(params, roster, applications):
                 label = rows[0].task_title or (value if value is not None else "未关联任务")
             elif dimension == "review_status":
                 label = _REVIEW_LABELS[value]
-            breakdown.append({"group_key": group_key, "label": label, "record_count": len(rows),
-                              "student_count": len({row.student_id for row in rows}),
-                              "drilldown": _drilldown({**filters, **group_key}, "application")})
+            group = {"group_key": group_key, "label": label, "record_count": len(rows),
+                     "student_count": len({row.student_id for row in rows}),
+                     "drilldown": _drilldown({**filters, **group_key}, "application")}
+            if dimension == "title":
+                tasks = Counter((row.task_id, row.task_title) for row in rows)
+                group["tasks"] = [
+                    {"task_id": task_id, "task_title": task_title, "record_count": count}
+                    for (task_id, task_title), count in tasks.items()
+                ]
+            breakdown.append(group)
     return {"summary": f"共有 {len(applications)} 份符合条件的奖学金申请，涉及 {student_count} 名学生。",
             "metrics": metrics, "breakdown": breakdown}
 

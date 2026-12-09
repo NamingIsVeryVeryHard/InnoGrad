@@ -379,7 +379,8 @@ export function scoreTable(result, schema) {
     }`;
 }
 
-export function assessmentStatus(agent) {
+export function assessmentStatus(agent, confirmed = false) {
+  if (confirmed) return "教师已核定本版本评分。";
   if (!agent) return "尚未启动自动评审";
   if (agent.error || agent.assessment_error)
     return agent.error || agent.assessment_error;
@@ -413,12 +414,13 @@ export async function openAssessment(raw, c) {
     c.api("/submissions/" + raw.id + "/assessment"),
     c.api("/assessments/schema"),
   ]);
-  const current = data.history.find(
-    (h) => h.version_id === raw.current_version_id,
+  const currentReview = (assessment) => assessment.history.find(
+    (review) => review.version_id === assessment.version_id,
   );
+  const current = currentReview(data);
+  const confirmed = (review) => Boolean(review && review.conclusion !== "returned");
   const suggestion = data.suggestion;
-  const display =
-    current && current.conclusion !== "returned" ? current.result : suggestion;
+  const display = confirmed(current) ? current.result : suggestion;
   const version = raw.versions?.find((v) => v.id === raw.current_version_id);
   const form = (version?.snapshot || version)?.form || raw.draft?.form || {};
   const currentFileIds =
@@ -428,7 +430,7 @@ export async function openAssessment(raw, c) {
   );
   const editable =
     raw.student_id === c.me.id && ["draft", "returned"].includes(raw.status);
-  const modelStatus = assessmentStatus(data.agent);
+  const modelStatus = assessmentStatus(data.agent, confirmed(current));
   const scoring =
     raw.kind === "scholarship"
       ? schema.scholarship_fields
@@ -504,7 +506,7 @@ export async function openAssessment(raw, c) {
     try {
       const latest = await c.api("/submissions/" + raw.id + "/assessment");
       if (stopped || !dialog.open || !statusElement.isConnected) return;
-      statusElement.textContent = assessmentStatus(latest.agent);
+      statusElement.textContent = assessmentStatus(latest.agent, confirmed(currentReview(latest)));
       if (retry) retry.disabled = active(latest.agent);
       if (!active(latest.agent)) {
         if (!dirty) await c.showRecord({ id: raw.id });

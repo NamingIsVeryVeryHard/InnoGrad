@@ -81,4 +81,7 @@ test("assessment progress distinguishes processing, failure, cancellation and ru
     assessmentStatus({ status: "succeeded", mode: "rules" }),
     /本地规则/,
   );
+  const succeeded = { status: "succeeded", model: "synthetic" };
+  assert.match(assessmentStatus(succeeded), /仍需教师核定/);
+  assert.equal(assessmentStatus(succeeded, true), "教师已核定本版本评分。");
 });

@@ -40,6 +40,28 @@ def totals(summary):
     return metrics["paper_record_count"], metrics["paper_student_count"]
 
 
+def test_dsh_scope_requires_live_teacher_and_tracks_guidance_changes(env):
+    app, clients, ids = env
+    path = "/api/v1/teacher-agent/dsh-scope"
+    with TestClient(app) as dsh:
+        assert dsh.get(path).status_code == 401
+        student_headers = {"Authorization": "Bearer " + clients["student1"].cookies["session"]}
+        assert dsh.get(path, headers=student_headers).status_code == 403
+        dsh.headers["Authorization"] = "Bearer " + clients["teacher"].cookies["session"]
+        before = dsh.get(path)
+        assert before.status_code == 200 and before.headers["Cache-Control"] == "no-store"
+        assert before.json()["teacher_id"] == ids["teacher"]
+        assert before.json()["role"] == "teacher"
+        with app.state.sessions.begin() as session:
+            relation(session, ids["teacher"], ids["student1"]).valid_to = "2000-01-01"
+        after = dsh.get(path)
+        assert after.status_code == 200 and after.json()["scope"] != before.json()["scope"]
+        assert dsh.get(path).json() == after.json()
+        with app.state.sessions.begin() as session:
+            session.get(User, ids["teacher"]).enabled = False
+        assert dsh.get(path).status_code == 401
+
+
 def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env):
     handshake = rpc(cohort, "initialize", params={
         "protocolVersion": "2025-06-18", "clientInfo": {"name": "acceptance", "version": "1"}, "capabilities": {},

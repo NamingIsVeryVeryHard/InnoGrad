@@ -119,6 +119,7 @@ async def _chat_json(config, payload, instruction, *, headers=None):
         headers = {"Authorization": f"Bearer {key}"} if key else {}
     stream = config.get("stream", True)
     body = {"model": config["model"], "temperature": 0, "stream": stream,
+            "response_format": {"type": "json_object"},
             "max_tokens": config.get("max_tokens", 8192),
             "messages": [{"role": "system", "content": instruction},
                          {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]}

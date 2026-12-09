@@ -15,6 +15,13 @@ from ..ocr.tesseract import recognize_page
 from .facts import PipelineError
 
 
+_UUID_TEXT = re.compile(
+    r"\b(?:[0-9a-f]\s*){8}-\s*(?:(?:[0-9a-f]\s*){4}-\s*){3}"
+    r"(?:[0-9a-f]\s*){11}[0-9a-f]\b",
+    re.IGNORECASE,
+)
+
+
 def parse_pdf(
     pdf: bytes, document_id: str, force_ocr: bool = False
 ) -> list[dict[str, Any]]:
@@ -42,8 +49,8 @@ def parse_pdf(
         if needs_ocr:
             recognized = recognize_page(pdf, number)
             if recognized:
-                text, method, quality = recognized, "tesseract", "review"
-                confidence = None
+                text = _UUID_TEXT.sub(lambda match: re.sub(r"\s+", "", match[0]), recognized)
+                method, quality = "tesseract", "review"
         pages.append(
             {
                 "id": f"{document_id}:p{number}",
