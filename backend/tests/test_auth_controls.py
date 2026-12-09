@@ -87,6 +87,25 @@ def test_unconfigured_policy_preserves_absolute_lifetime_and_audit(
     assert client.get("/api/v1/me").status_code == 401
 
 
+def test_default_threshold_is_ten(monkeypatch, clock, request):
+    monkeypatch.delenv("AUTH_FAILURE_LIMIT", raising=False)
+    monkeypatch.setenv("AUTH_COOLDOWN_SECONDS", "60")
+    app, _, ids = request.getfixturevalue("app_env")
+    with app.state.sessions.begin() as session:
+        session.get(User, ids["student1"]).password_hash = access.password_hash(
+            PASSWORD
+        )
+    client = TestClient(app)
+    for _ in range(9):
+        assert sign_in(client, "student1", "incorrect").status_code == 401
+    assert sign_in(client, "student1", PASSWORD).status_code == 200
+    for _ in range(10):
+        assert sign_in(client, "student1", "incorrect").status_code == 401
+    assert sign_in(client, "student1", PASSWORD).status_code == 401
+    clock(60)
+    assert sign_in(client, "student1", PASSWORD).status_code == 200
+
+
 def test_failure_limit_and_reset(auth_env, clock):
     app, _, _ = auth_env
     client = TestClient(app)

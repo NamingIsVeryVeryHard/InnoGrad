@@ -80,9 +80,9 @@ def _positive_setting(name):
 def _failure_policy():
     limit = _positive_setting("AUTH_FAILURE_LIMIT")
     cooldown = _positive_setting("AUTH_COOLDOWN_SECONDS")
-    if (limit is None) != (cooldown is None):
-        raise ValueError("Set AUTH_FAILURE_LIMIT and AUTH_COOLDOWN_SECONDS together")
-    return limit, cooldown
+    if limit is not None and cooldown is None:
+        raise ValueError("Set AUTH_COOLDOWN_SECONDS when overriding AUTH_FAILURE_LIMIT")
+    return limit or 10, cooldown
 
 
 def validate_auth_settings():
