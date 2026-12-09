@@ -1,0 +1,415 @@
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 63bc2ae841f89c215e1dada2d483b906d0f8ab7e..41aba7c06d59b5c757d69170b1321777305bfe41 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -226,140 +226,7 @@ def create_app(database_url=None, storage=None):
+         session.commit()
+         return result
+ 
+-    def serialize(session, user, sub):
+-        versions = session.scalars(
+-            select(Version)
+-            .where(Version.submission_id == sub.id)
+-            .order_by(Version.number)
+-        ).all()
+-        version_ids = [v.id for v in versions]
+-        decisions = (
+-            session.scalars(
+-                select(Decision).where(Decision.version_id.in_(version_ids))
+-            ).all()
+-            if version_ids
+-            else []
+-        )
+-        from .db import Correction, AIJob, ReviewChange
+-
+-        corrections = session.scalars(
+-            select(Correction)
+-            .where(Correction.submission_id == sub.id)
+-            .order_by(Correction.created_at)
+-        ).all()
+-        ai_jobs = session.scalars(
+-            select(AIJob)
+-            .where(AIJob.submission_id == sub.id)
+-            .order_by(AIJob.created_at)
+-        ).all()
+-        changes = session.scalars(
+-            select(ReviewChange)
+-            .where(ReviewChange.submission_id == sub.id)
+-            .order_by(ReviewChange.created_at)
+-        ).all()
+-        visible_file_ids = {
+-            fid for v in versions for fid in v.snapshot.get("file_ids", [])
+-        }
+-        if user.id == sub.student_id:
+-            visible_file_ids.update(sub.draft.get("file_ids", []))
+-        files = session.scalars(
+-            select(File).where(
+-                File.id.in_(visible_file_ids), File.submission_id == sub.id
+-            )
+-        ).all()
+-        file_roles = {}
+-        for version in versions:
+-            file_roles.update(version.snapshot.get("file_roles", {}))
+-        if user.id == sub.student_id:
+-            file_roles.update(sub.draft.get("file_roles", {}))
+-        archive = (
+-            session.get(Archive, sub.effective_archive_id)
+-            if sub.effective_archive_id
+-            else None
+-        )
+-        archived_version = session.get(Version, archive.version_id) if archive else None
+-        return dict(
+-            created_at=sub.created_at,
+-            files=[
+-                dict(
+-                    id=f.id,
+-                    name=f.name,
+-                    size=f.size,
+-                    media_type=f.media_type,
+-                    sha256=f.sha256,
+-                    role=file_roles.get(f.id, "other_proof"),
+-                )
+-                for f in files
+-            ],
+-            effective_archive=dict(
+-                id=archive.id,
+-                version_id=archive.version_id,
+-                number=archived_version.number,
+-                snapshot=archived_version.snapshot,
+-                created_at=archive.created_at,
+-            )
+-            if archive
+-            else None,
+-            corrections=[
+-                dict(
+-                    id=c.id,
+-                    reason=c.reason,
+-                    status=c.status,
+-                    opinion=c.opinion,
+-                    archive_id=c.archive_id,
+-                )
+-                for c in corrections
+-            ],
+-            ai_jobs=[
+-                dict(
+-                    id=j.id,
+-                    status=j.status,
+-                    version_id=j.version_id,
+-                    mode=j.config["mode"],
+-                )
+-                for j in ai_jobs
+-            ],
+-            reviewer_changes=[
+-                dict(
+-                    reviewer_id=c.reviewer_id,
+-                    actor_id=c.actor_id,
+-                    reason=c.reason,
+-                    created_at=c.created_at,
+-                )
+-                for c in changes
+-            ],
+-            id=sub.id,
+-            student_id=sub.student_id,
+-            kind=sub.kind,
+-            task_id=sub.task_id,
+-            reviewer_id=sub.reviewer_id,
+-            status=sub.status,
+-            lock_version=sub.lock_version,
+-            current_version_id=sub.current_version_id,
+-            effective_archive_id=sub.effective_archive_id,
+-            draft=sub.draft if user.id == sub.student_id else None,
+-            versions=[
+-                dict(
+-                    id=v.id,
+-                    number=v.number,
+-                    snapshot=v.snapshot,
+-                    created_at=v.created_at,
+-                )
+-                for v in versions
+-            ],
+-            decisions=[
+-                dict(
+-                    version_id=d.version_id,
+-                    outcome=d.outcome,
+-                    opinion=d.opinion,
+-                    reviewer_id=d.reviewer_id,
+-                    actor_type=d.actor_type,
+-                    ai_job_id=d.ai_job_id,
+-                    created_at=d.created_at,
+-                )
+-                for d in decisions
+-            ],
+-        )
++    from .submissions.queries import serialize, submissions_page
+ 
+     @app.exception_handler(IntegrityError)
+     async def integrity_error(request, exc):
+@@ -635,25 +502,7 @@ def create_app(database_url=None, storage=None):
+     ):
+         if offset < 0 or limit < 1 or limit > 100:
+             error(422, "分页参数无效")
+-        # Deliberately narrow initial development cohort; no unrestricted admin listing.
+-        if user.role == "student":
+-            query = select(Submission).where(Submission.student_id == user.id)
+-        else:
+-            allowed = select(Supervision.student_id).where(
+-                Supervision.teacher_id == user.id,
+-                Supervision.valid_from <= now(),
+-                (Supervision.valid_to.is_(None)) | (Supervision.valid_to > now()),
+-            )
+-            query = select(Submission).where(
+-                Submission.student_id.in_(allowed),
+-                Submission.current_version_id.is_not(None),
+-            )
+-        rows = session.scalars(
+-            query.order_by(Submission.created_at.desc(), Submission.id)
+-            .offset(offset)
+-            .limit(limit)
+-        ).all()
+-        return [serialize(session, user, s) for s in rows]
++        return submissions_page(session, user, offset, limit)
+ 
+     @app.get("/api/v1/submissions/{ident}")
+     def detail(ident: str, user=Depends(authenticated), session=Depends(db)):
+diff --git a/backend/app/submissions/queries.py b/backend/app/submissions/queries.py
+index bd49bdc80088e940fdf8bbe2c8bb2b9a8bfed49b..48c99f2336faedb95b051ce5efb3d954f08331b7 100644
+--- a/backend/app/submissions/queries.py
++++ b/backend/app/submissions/queries.py
+@@ -1,10 +1,21 @@
+ """Authorized submission queries and response projections."""
+ 
++from collections import defaultdict
++
+ from sqlalchemy import and_, func, select
+ 
+ from ..policy import supervised_students
+ from ..auto_review import assess
+-from ..db import AIJob, Submission
++from ..db import (
++    AIJob,
++    Archive,
++    Correction,
++    Decision,
++    File,
++    ReviewChange,
++    Submission,
++    Version,
++)
+ 
+ 
+ def material_outcome(job):
+@@ -100,3 +111,214 @@ def queue_entry(sid, vid, status, job):
+         "error": job.error if job else None,
+         "business_status": status,
+     }
++
++
++def _by_submission(rows):
++    grouped = defaultdict(list)
++    for row in rows:
++        grouped[row.submission_id].append(row)
++    return grouped
++
++
++def serialize_page(session, user, rows):
++    if not rows:
++        return []
++    ids = [sub.id for sub in rows]
++    versions = _by_submission(
++        session.scalars(
++            select(Version)
++            .where(Version.submission_id.in_(ids))
++            .order_by(Version.number)
++        )
++    )
++    by_version = {v.id: v for group in versions.values() for v in group}
++    decisions = defaultdict(list)
++    if by_version:
++        for decision in session.scalars(
++            select(Decision)
++            .join(Version, Version.id == Decision.version_id)
++            .where(Version.submission_id.in_(ids))
++            .order_by(Decision.version_id)
++        ):
++            decisions[by_version[decision.version_id].submission_id].append(decision)
++
++    def history(model):
++        return _by_submission(
++            session.scalars(
++                select(model)
++                .where(model.submission_id.in_(ids))
++                .order_by(model.created_at)
++            )
++        )
++
++    corrections, jobs, changes = (
++        history(Correction),
++        history(AIJob),
++        history(ReviewChange),
++    )
++    visible_files = {
++        sub.id: {
++            fid for v in versions[sub.id] for fid in v.snapshot.get("file_ids", [])
++        }
++        for sub in rows
++    }
++    for sub in rows:
++        if user.id == sub.student_id:
++            visible_files[sub.id].update(sub.draft.get("file_ids", []))
++    files = defaultdict(list)
++    if any(visible_files.values()):
++        for file in session.scalars(
++            select(File).where(File.submission_id.in_(ids)).order_by(File.id)
++        ):
++            if file.id in visible_files[file.submission_id]:
++                files[file.submission_id].append(file)
++    archive_ids = [s.effective_archive_id for s in rows if s.effective_archive_id]
++    archives = (
++        {
++            a.id: a
++            for a in session.scalars(select(Archive).where(Archive.id.in_(archive_ids)))
++        }
++        if archive_ids
++        else {}
++    )
++    result = []
++    for sub in rows:
++        archive = archives.get(sub.effective_archive_id)
++        result.append(
++            _record(
++                user,
++                sub,
++                versions[sub.id],
++                decisions[sub.id],
++                corrections[sub.id],
++                jobs[sub.id],
++                changes[sub.id],
++                files[sub.id],
++                archive,
++                by_version[archive.version_id] if archive else None,
++            )
++        )
++    return result
++
++
++def serialize(session, user, sub):
++    return serialize_page(session, user, [sub])[0]
++
++
++def _record(
++    user,
++    sub,
++    versions,
++    decisions,
++    corrections,
++    ai_jobs,
++    changes,
++    files,
++    archive,
++    archived_version,
++):
++    file_roles = {}
++    for version in versions:
++        file_roles.update(version.snapshot.get("file_roles", {}))
++    if user.id == sub.student_id:
++        file_roles.update(sub.draft.get("file_roles", {}))
++    return dict(
++        created_at=sub.created_at,
++        files=[
++            dict(
++                id=f.id,
++                name=f.name,
++                size=f.size,
++                media_type=f.media_type,
++                sha256=f.sha256,
++                role=file_roles.get(f.id, "other_proof"),
++            )
++            for f in files
++        ],
++        effective_archive=dict(
++            id=archive.id,
++            version_id=archive.version_id,
++            number=archived_version.number,
++            snapshot=archived_version.snapshot,
++            created_at=archive.created_at,
++        )
++        if archive
++        else None,
++        corrections=[
++            dict(
++                id=c.id,
++                reason=c.reason,
++                status=c.status,
++                opinion=c.opinion,
++                archive_id=c.archive_id,
++            )
++            for c in corrections
++        ],
++        ai_jobs=[
++            dict(
++                id=j.id,
++                status=j.status,
++                version_id=j.version_id,
++                mode=j.config["mode"],
++            )
++            for j in ai_jobs
++        ],
++        reviewer_changes=[
++            dict(
++                reviewer_id=c.reviewer_id,
++                actor_id=c.actor_id,
++                reason=c.reason,
++                created_at=c.created_at,
++            )
++            for c in changes
++        ],
++        id=sub.id,
++        student_id=sub.student_id,
++        kind=sub.kind,
++        task_id=sub.task_id,
++        reviewer_id=sub.reviewer_id,
++        status=sub.status,
++        lock_version=sub.lock_version,
++        current_version_id=sub.current_version_id,
++        effective_archive_id=sub.effective_archive_id,
++        draft=sub.draft if user.id == sub.student_id else None,
++        versions=[
++            dict(
++                id=v.id,
++                number=v.number,
++                snapshot=v.snapshot,
++                created_at=v.created_at,
++            )
++            for v in versions
++        ],
++        decisions=[
++            dict(
++                version_id=d.version_id,
++                outcome=d.outcome,
++                opinion=d.opinion,
++                reviewer_id=d.reviewer_id,
++                actor_type=d.actor_type,
++                ai_job_id=d.ai_job_id,
++                created_at=d.created_at,
++            )
++            for d in decisions
++        ],
++    )
++
++
++def submissions_page(session, user, offset, limit):
++    if user.role == "student":
++        condition = Submission.student_id == user.id
++    else:
++        condition = and_(
++            Submission.student_id.in_(supervised_students(user)),
++            Submission.current_version_id.is_not(None),
++        )
++    rows = session.scalars(
++        select(Submission)
++        .where(condition)
++        .order_by(Submission.created_at.desc(), Submission.id)
++        .offset(offset)
++        .limit(limit)
++    ).all()
++    return serialize_page(session, user, rows)

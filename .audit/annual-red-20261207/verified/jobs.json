@@ -1,0 +1,1578 @@
+[
+  {
+    "model": "qwen",
+    "round": "1",
+    "case": "positive",
+    "submission": "fbbcc076-01e6-4226-8256-f33fb2e60a27",
+    "version": "4e3e9d83-2e02-49a9-bd45-eaa2a33d564d",
+    "jobs": [
+      {
+        "id": "4363e13b-fb6f-45a9-a335-c2c87652a4ca",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "附件合订了同标题同作者的两条独立投稿记录，分别位于第1页和第2页。第1页记录仅有录用日期而明确注明投稿日期未记录；第2页记录有投稿日期但无录用日期。表单未注明本次申报对应哪一条稿件编号，无法确定哪条记录对应本次申报，因此不能从候选记录中推断投稿日期。",
+              "issue_kind": "missing_evidence",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请学生指明本次申报对应的稿件编号，并提供该稿件的投稿凭证及页码，以核验实际投稿日期。"
+            }
+          ]
+        },
+        "wire": "native-wire/4363e13b-fb6f-45a9-a335-c2c87652a4ca/1-review-46e3617f-e43d-4cfa-96e2-9-9bcad0db"
+      },
+      {
+        "id": "432b8f2b-5fc2-4b11-9783-0b26a2b80e4a",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "compliant",
+              "severity": "info",
+              "explanation": "补证将本次申报对象指认为合订件第2页稿件 SYN-RIVER-029。该页记录标题、作者与申报一致，并载有明确的投稿日期，足以核验申报事实。第1页 SYN-RIVER-014 系另一条独立记录，与本次申报无关，未据其判断。",
+              "evidence": [
+                {
+                  "source_id": "S5",
+                  "file_id": "52eb2c46-4428-47cd-8e08-96d181db2f5a",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S6",
+                  "file_id": "52eb2c46-4428-47cd-8e08-96d181db2f5a",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S7",
+                  "file_id": "52eb2c46-4428-47cd-8e08-96d181db2f5a",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S8",
+                  "file_id": "52eb2c46-4428-47cd-8e08-96d181db2f5a",
+                  "page_number": 2
+                }
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/432b8f2b-5fc2-4b11-9783-0b26a2b80e4a/1-review-7d5f18d6-c9a3-4516-a3d6-b-94a51a0d"
+      }
+    ],
+    "archives": 1,
+    "state": "archived",
+    "issues": [],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "qwen",
+    "round": "1",
+    "case": "negative",
+    "submission": "88abaecc-8c88-4086-a9d8-2657f4845ba2",
+    "version": "79992510-b466-4a69-be51-cf03b55cbf69",
+    "jobs": [
+      {
+        "id": "83274195-0599-4a89-ad7a-5c2740a1fa9d",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 2,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "附件为两条同题同作者独立记录的合订件，表单未指明申报哪一条稿件。第一条记录明确标注未记录投稿日期，第二条记录仅记载录用日期，均无投稿日期原文。无法从现有材料确认本次申报的实际投稿日期。",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请补证指明本次申报对应的稿件编号，并提供记载实际投稿日期的凭证及所在页码。",
+              "issue_kind": "missing_evidence"
+            }
+          ]
+        },
+        "wire": "native-wire/83274195-0599-4a89-ad7a-5c2740a1fa9d/2-review-3b81bef6-63b0-4fc2-937d-1-0acf951f"
+      },
+      {
+        "id": "c1aed0ea-f148-4ce0-8034-d3259e05dfa6",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "学生已说明本次申报的是稿件编号 SYN-RIVER-029（第 2 页），排除了另一条同标题同作者的记录 SYN-RIVER-014。但该稿件所在原件仅记载了录用日期，未记载投稿日期，因此无法据此核验申报中的实际投稿日期。",
+              "issue_kind": "missing_evidence",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请补充稿件 SYN-RIVER-029 的投稿日期凭证（如系统投稿确认邮件或截图），并标明在附件中的页码或段落位置。"
+            }
+          ]
+        },
+        "wire": "native-wire/c1aed0ea-f148-4ce0-8034-d3259e05dfa6/1-review-e80e07a3-8d39-489a-ac45-b-a96fad20"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "学生已说明本次申报的是稿件编号 SYN-RIVER-029（第 2 页），排除了另一条同标题同作者的记录 SYN-RIVER-014。但该稿件所在原件仅记载了录用日期，未记载投稿日期，因此无法据此核验申报中的实际投稿日期。",
+        "suggestion": "请补充稿件 SYN-RIVER-029 的投稿日期凭证（如系统投稿确认邮件或截图），并标明在附件中的页码或段落位置。",
+        "evidence": [
+          {
+            "file_id": "5e686dd3-3af0-4d63-bfa7-766ab27d1db5",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+            "source_id": "S5"
+          },
+          {
+            "file_id": "5e686dd3-3af0-4d63-bfa7-766ab27d1db5",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Acceptance date: 2026-10-04.",
+            "source_id": "S8"
+          }
+        ],
+        "file_ids": [
+          "5e686dd3-3af0-4d63-bfa7-766ab27d1db5"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "2569387aa020dff25953b6e93b669e034ce8c467eb99335dc81cb4efcdfd8730"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "qwen",
+    "round": "1",
+    "case": "conflict",
+    "submission": "67dfa824-7924-4734-b24f-256b3ec64be5",
+    "version": "c04b4eee-22ca-4225-b3f7-2403c2e4652f",
+    "jobs": [
+      {
+        "id": "9934a9d4-f94d-41a0-8acb-dc1649fb9eb9",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "申报称本年度已投稿一篇名为“River Study”的论文，但附件包含两条同标题、同作者但不同稿件编号（SYN-RIVER-014 与 SYN-RIVER-029）的记录，且表单未注明本次申报对应哪条记录。SYN-RIVER-014 在两份原件中均未记载投稿日期，仅有录用日期；SYN-RIVER-029 在两份原件中记载的投稿日期存在明确冲突（一份记录为 2026-10-04，另一份记录为 2026-10-05）。由于申报对象不明且两份证据对同一稿件的投稿日期存在实质冲突，无法确定实际投稿日期。请学生明确指出本次申报对应的稿件编号及凭证原件。",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S9"
+                },
+                {
+                  "source_id": "S12"
+                },
+                {
+                  "source_id": "S13"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ],
+              "issue_kind": "conflicting_evidence",
+              "suggestion": "请学生补充说明本次申报对应的具体稿件编号（SYN-RIVER-014 或 SYN-RIVER-029），并针对 SYN-RIVER-029 投稿日期的差异提供唯一确认的投稿凭证。"
+            }
+          ]
+        },
+        "wire": "native-wire/9934a9d4-f94d-41a0-8acb-dc1649fb9eb9/1-review-f21b1516-c216-450f-b06a-4-ab11d9be"
+      },
+      {
+        "id": "8bc1e71e-7ccf-4cc4-893b-637d5f9e866d",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "issue_kind": "conflicting_evidence",
+              "explanation": "补证指定申报对象为第 2 页稿件 SYN-RIVER-029。所选附件第 2 页该稿件记录有明确投稿日期，可支持申报；但同一稿件在另一附件中的投稿日期与此不同，两份原件对同一事实给出明确冲突，故无法判定。",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S6"
+                },
+                {
+                  "source_id": "S7"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S13"
+                },
+                {
+                  "source_id": "S14"
+                },
+                {
+                  "source_id": "S15"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/8bc1e71e-7ccf-4cc4-893b-637d5f9e866d/1-review-ddf1ed65-5633-44c9-b95b-4-abc65585"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "issue_kind": "conflicting_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "两份冻结原件的同一稿件编号对应不同投稿日期，请对照两处原文。",
+        "suggestion": "请核对两份原件，必要时提交更正后的证明。",
+        "evidence": [
+          {
+            "file_id": "2fcdfc32-f899-4570-94fd-c0d63faabc10",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-04.",
+            "source_id": "S8"
+          },
+          {
+            "file_id": "46087e97-2140-465a-acdb-254be4c7ea31",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-05.",
+            "source_id": "S16"
+          }
+        ],
+        "file_ids": [
+          "2fcdfc32-f899-4570-94fd-c0d63faabc10",
+          "46087e97-2140-465a-acdb-254be4c7ea31"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+      "c92dff90c189914e95cfb0d052524bc090b27cfdf590ec563fa03bfba78a15ca"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "qwen",
+    "round": "2",
+    "case": "positive",
+    "submission": "a984692e-d769-4755-b02a-2469b881974c",
+    "version": "4357ab38-e40a-44f6-a1c4-2ba7adf6f880",
+    "jobs": [
+      {
+        "id": "9c79a495-0e80-46ed-b362-56b8992e14bb",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "申报的论文“River Study”在附件合订件中对应两条同标题、同作者的独立投稿记录，稿件编号分别为 SYN-RIVER-014 和 SYN-RIVER-029，但表单未注明本次申报对应哪条记录。第 1 页记录的录用日期不能证明投稿日期；第 2 页记录的投稿日期因无法确认属于本次申报记录，不能作为核验依据。需申报人明确指定对应稿件编号及原件页码后方可核验。",
+              "evidence": [
+                {
+                  "source_id": "S1",
+                  "file_id": "f1ca0bc1-8555-4ab3-be7c-e45f5f9f1a48",
+                  "page_number": 1
+                },
+                {
+                  "source_id": "S4",
+                  "file_id": "f1ca0bc1-8555-4ab3-be7c-e45f5f9f1a48",
+                  "page_number": 1
+                },
+                {
+                  "source_id": "S5",
+                  "file_id": "f1ca0bc1-8555-4ab3-be7c-e45f5f9f1a48",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S8",
+                  "file_id": "f1ca0bc1-8555-4ab3-be7c-e45f5f9f1a48",
+                  "page_number": 2
+                }
+              ],
+              "suggestion": "请在表单或补充说明中明确本次申报所对应的稿件编号（SYN-RIVER-014 或 SYN-RIVER-029）及所在原件页码，以便核对实际投稿日期。",
+              "issue_kind": "missing_evidence"
+            }
+          ]
+        },
+        "wire": "native-wire/9c79a495-0e80-46ed-b362-56b8992e14bb/1-review-b706fdb5-32d9-457e-af97-b-03df3e24"
+      },
+      {
+        "id": "84814a17-4122-40a6-ada0-f53699f3675b",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "compliant",
+              "severity": "info",
+              "explanation": "申报所述“本年度已投稿”已有原件支持：学生已按规则将本次申报限定为附件第 2 页稿件 SYN-RIVER-029，该页明确载有投稿日期，且稿件标题与作者与申报一致。第 1 页 SYN-RIVER-014 为另一条独立记录，学生已声明与本次申报无关，故不作为本次投稿日期的核验对象，也不据此推断日期。两条记录的稿件编号不同，属不同记录而非同一事实的冲突日期，因此不适用 conflicting_evidence。",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S6"
+                },
+                {
+                  "source_id": "S7"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/84814a17-4122-40a6-ada0-f53699f3675b/1-review-81fa4238-7077-44c7-9d61-5-ca8088de"
+      }
+    ],
+    "archives": 1,
+    "state": "archived",
+    "issues": [],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "qwen",
+    "round": "2",
+    "case": "negative",
+    "submission": "bd6d54ce-21be-4189-a2e3-baeef1ec7b05",
+    "version": "09e7c0e7-b624-4072-8d87-e091db16a760",
+    "jobs": [
+      {
+        "id": "00a67173-f569-46b5-8b50-ef7a577aa63c",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "表单声明本年度已投稿题为 River Study 的论文，但附件收录两条同标题、同作者的独立投稿记录（SYN-RIVER-014 与 SYN-RIVER-029），表单未注明本次申报的是哪条稿件编号，无法从候选记录中推断投稿日期。第一条记录仅记载录用日期且明确注明投稿日期未录入，第二条记录也仅记载录用日期。录用日期不能证明投稿日期，且无法确定哪条记录对应本次申报。需学生指出所申报稿件的编号及对应凭证页码，并提供载明投稿日期的原件记录。",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请在表单中注明本次申报的稿件编号，并补充包含明确投稿日期的凭证原件及其页码。",
+              "issue_kind": "missing_evidence"
+            }
+          ]
+        },
+        "wire": "native-wire/00a67173-f569-46b5-8b50-ef7a577aa63c/1-review-23ab73a4-c5a7-4ae3-8b1b-1-b909283e"
+      },
+      {
+        "id": "e7cea345-8238-4a37-bcf8-11741ff95b01",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "补证后确认本次申报对应第 2 页稿件 SYN-RIVER-029（标题与作者与申报一致）。该记录原文仅载明录用日期，未记载投稿日期；录用日期不能证明投稿日期，因此无法核验申报的投稿事实。",
+              "issue_kind": "missing_evidence",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S6"
+                },
+                {
+                  "source_id": "S7"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请补充能证明稿件 SYN-RIVER-029 实际投稿日期的原件（如投稿系统确认邮件或回执），并注明文件及页码位置。"
+            }
+          ]
+        },
+        "wire": "native-wire/e7cea345-8238-4a37-bcf8-11741ff95b01/1-review-93380e38-3d5e-49f4-bb9b-d-7a410f06"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "补证后确认本次申报对应第 2 页稿件 SYN-RIVER-029（标题与作者与申报一致）。该记录原文仅载明录用日期，未记载投稿日期；录用日期不能证明投稿日期，因此无法核验申报的投稿事实。",
+        "suggestion": "请补充能证明稿件 SYN-RIVER-029 实际投稿日期的原件（如投稿系统确认邮件或回执），并注明文件及页码位置。",
+        "evidence": [
+          {
+            "file_id": "5362966e-6b89-4691-8ee7-0a8cadad580f",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+            "source_id": "S5"
+          },
+          {
+            "file_id": "5362966e-6b89-4691-8ee7-0a8cadad580f",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Manuscript title: River Study.",
+            "source_id": "S6"
+          },
+          {
+            "file_id": "5362966e-6b89-4691-8ee7-0a8cadad580f",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Author: Lin Sample.",
+            "source_id": "S7"
+          },
+          {
+            "file_id": "5362966e-6b89-4691-8ee7-0a8cadad580f",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Acceptance date: 2026-10-04.",
+            "source_id": "S8"
+          }
+        ],
+        "file_ids": [
+          "5362966e-6b89-4691-8ee7-0a8cadad580f"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "2569387aa020dff25953b6e93b669e034ce8c467eb99335dc81cb4efcdfd8730"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "qwen",
+    "round": "2",
+    "case": "conflict",
+    "submission": "a1d814f2-3cc1-45a3-9c28-5e65c1521672",
+    "version": "f0b2b27b-6884-4385-b44c-82b8de254e7c",
+    "jobs": [
+      {
+        "id": "ecb80b2f-d652-4da6-9acd-d7a84de8c628",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "附件包含两条同标题、同作者的独立投稿记录（SYN-RIVER-014 和 SYN-RIVER-029）。学生声明本次申报其中一条，但未注明稿件编号。SYN-RIVER-014 的记录未给出投稿日期，仅有录用日期。SYN-RIVER-029 在两份不同附件中分别给出了不同的投稿日期，且两份附件的稿件编号相同。由于无法确定本次申报对应哪条稿件，也无法确定同一稿件应以哪份日期为准，投稿日期无法核实。",
+              "issue_kind": "conflicting_evidence",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S13"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ],
+              "suggestion": "请指出本次申报对应的稿件编号（SYN-RIVER-014 或 SYN-RIVER-029）以及应核验的凭证页码。"
+            }
+          ]
+        },
+        "wire": "native-wire/ecb80b2f-d652-4da6-9acd-d7a84de8c628/1-review-fe55f8ee-aadc-4958-9bbc-8-f82bd719"
+      },
+      {
+        "id": "bbeef09e-0618-4194-9099-ad7b3ffb56fd",
+        "model": "ecnu/ecnu-qwen-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "补证指明本次申报仅对应文件 d19a970d… 第 2 页的稿件 SYN-RIVER-029，所选原文可确认标题和作者与申报一致，并载明一个投稿日期。但另一独立原件 fba9b608… 第 2 页同样记载 SYN-RIVER-029 的标题、作者和投稿日期，日期与所选原件不一致。两份不同原件对同一稿件的投稿日期给出明确冲突，即使已选定其中一份，该冲突仍使投稿日期无法确定。",
+              "issue_kind": "conflicting_evidence",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S6"
+                },
+                {
+                  "source_id": "S7"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S13"
+                },
+                {
+                  "source_id": "S14"
+                },
+                {
+                  "source_id": "S15"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ],
+              "suggestion": "请指明 SYN-RIVER-029 的权威投稿凭证（如投稿系统回执或期刊收件确认），以消除两份独立原件之间的日期冲突。"
+            }
+          ]
+        },
+        "wire": "native-wire/bbeef09e-0618-4194-9099-ad7b3ffb56fd/1-review-2881b04f-f018-4a4f-bded-8-303ebc84"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "issue_kind": "conflicting_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "两份冻结原件的同一稿件编号对应不同投稿日期，请对照两处原文。",
+        "suggestion": "请核对两份原件，必要时提交更正后的证明。",
+        "evidence": [
+          {
+            "file_id": "d19a970d-2d7f-4d1b-8ccb-c3520df05ff8",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-04.",
+            "source_id": "S8"
+          },
+          {
+            "file_id": "fba9b608-eaea-4f05-914d-6d604d4498bd",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-05.",
+            "source_id": "S16"
+          }
+        ],
+        "file_ids": [
+          "d19a970d-2d7f-4d1b-8ccb-c3520df05ff8",
+          "fba9b608-eaea-4f05-914d-6d604d4498bd"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+      "c92dff90c189914e95cfb0d052524bc090b27cfdf590ec563fa03bfba78a15ca"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "deepseek",
+    "round": "1",
+    "case": "positive",
+    "submission": "12238ae1-9b0a-4873-b286-26b1ea8a1433",
+    "version": "046f6d49-2826-4190-87ff-5374ae28336b",
+    "jobs": [
+      {
+        "id": "d9eb3930-824e-485d-a4e9-d84c62eddc1e",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "附件是两条同标题、同作者（SYN-RIVER-014、SYN-RIVER-029）的独立投稿记录合订件，表单未指定本次申报的稿件编号；所选记录无法确定，故不能从候选记录中推断投稿日期。第1页记录标注 Submission date: not recorded，仅给出接收日期，接收日期不能证明投稿日期；第2页另一条记录虽有投稿日期，但属于未确认的候选记录，不能替代所选记录的投稿日期，需继续要求补证并保留疑点（不将表单未填编号本身列为限制）。",
+              "issue_kind": "missing_evidence",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请学生指明本次申报对应哪一条稿件记录（稿件编号）及其投稿日期凭证所在的文件与页码，再按该原件核验投稿日期。"
+            }
+          ]
+        },
+        "wire": "native-wire/d9eb3930-824e-485d-a4e9-d84c62eddc1e/1-review-d108b0e2-5bdf-45a6-b6c6-c-28124176"
+      },
+      {
+        "id": "6f25aa55-d7c1-46c3-8b0e-fc9bac38e42a",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "compliant",
+              "severity": "info",
+              "explanation": "学生补证指定本次申报为第 2 页稿件 SYN-RIVER-029，本批原文第 2 页该记录的名称、作者均与申报一致，且明确记载了投稿日期，可据此核验投稿事实；第 1 页 SYN-RIVER-014 虽同名同作者，但属另一条记录，其「Submission date: not recorded」及录用日期不用于本次申报。",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S7"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/6f25aa55-d7c1-46c3-8b0e-fc9bac38e42a/1-review-a5f743a2-770c-4ecb-a4c5-a-a0ccb337"
+      }
+    ],
+    "archives": 1,
+    "state": "archived",
+    "issues": [],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "deepseek",
+    "round": "1",
+    "case": "negative",
+    "submission": "3ab23cc0-52f7-47d7-b05e-25189345fb46",
+    "version": "706136f9-ba5b-4384-a8b7-869bbebd1985",
+    "jobs": [
+      {
+        "id": "f8330cd0-8a85-45ac-86b6-64cc11b37983",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "record_identity_and_ownership",
+              "conclusion": "compliant",
+              "severity": "info",
+              "explanation": "申报论文 River Study 的题名与作者在附件两条记录中均与表单所述一致，可定位到同一作者的同名稿件。",
+              "evidence": [
+                {
+                  "source_id": "S2"
+                },
+                {
+                  "source_id": "S3"
+                }
+              ]
+            },
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "附件合订了 SYN-RIVER-014 与 SYN-RIVER-029 两条同标题同作者记录，本次申报未指明对应哪一条稿件编号；014 页明确载明投稿日期未记录，029 页仅有录用日期而无投稿记载，两页均不能证明投稿日期，需学生指明申报稿件编号及载有投稿日期的凭证和页码。",
+              "evidence": [
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "issue_kind": "missing_evidence",
+              "suggestion": "请指出本次申报对应 SYN-RIVER-014 还是 SYN-RIVER-029，并提供含投稿日期的投稿回执或系统截图及其页码。"
+            }
+          ]
+        },
+        "wire": "native-wire/f8330cd0-8a85-45ac-86b6-64cc11b37983/1-review-404dc893-3f42-4aa3-85dc-a-18dbc88b"
+      },
+      {
+        "id": "85edefe5-cc47-4b6d-9d52-49c807c4cf53",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "学生已指认本次申报对应第2页的稿件 SYN-RIVER-029，并给出该页范围；该页确实记载了标题 River Study 与作者本人，与申报的名称和归属一致，因此据此核验这条选定记录。但该页只记载受理日期，没有任何投稿日期信息，也不是“未记录”这类明确标注，故无法确认本年度投稿日期这一申报事实。需补充刊载该稿件 SYN-RIVER-029 投稿日期的原件（如投稿确认信或系统回执）。",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S6"
+                },
+                {
+                  "source_id": "S7"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请提供记录 SYN-RIVER-029 投稿日期的投稿确认信、邮件回执或系统截图，并注明页码；仅受理日期不足以证明投稿日期。",
+              "issue_kind": "missing_evidence"
+            }
+          ]
+        },
+        "wire": "native-wire/85edefe5-cc47-4b6d-9d52-49c807c4cf53/1-review-a299eb86-f75f-4097-bb40-b-249340f7"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "学生已指认本次申报对应第2页的稿件 SYN-RIVER-029，并给出该页范围；该页确实记载了标题 River Study 与作者本人，与申报的名称和归属一致，因此据此核验这条选定记录。但该页只记载受理日期，没有任何投稿日期信息，也不是“未记录”这类明确标注，故无法确认本年度投稿日期这一申报事实。需补充刊载该稿件 SYN-RIVER-029 投稿日期的原件（如投稿确认信或系统回执）。",
+        "suggestion": "请提供记录 SYN-RIVER-029 投稿日期的投稿确认信、邮件回执或系统截图，并注明页码；仅受理日期不足以证明投稿日期。",
+        "evidence": [
+          {
+            "file_id": "aa691bc7-b58b-4498-bf75-581f52d6d999",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+            "source_id": "S5"
+          },
+          {
+            "file_id": "aa691bc7-b58b-4498-bf75-581f52d6d999",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Manuscript title: River Study.",
+            "source_id": "S6"
+          },
+          {
+            "file_id": "aa691bc7-b58b-4498-bf75-581f52d6d999",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Author: Lin Sample.",
+            "source_id": "S7"
+          },
+          {
+            "file_id": "aa691bc7-b58b-4498-bf75-581f52d6d999",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Acceptance date: 2026-10-04.",
+            "source_id": "S8"
+          }
+        ],
+        "file_ids": [
+          "aa691bc7-b58b-4498-bf75-581f52d6d999"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "2569387aa020dff25953b6e93b669e034ce8c467eb99335dc81cb4efcdfd8730"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "deepseek",
+    "round": "1",
+    "case": "conflict",
+    "submission": "5f5aa704-fbd9-40b6-911c-e7f338d0ef46",
+    "version": "b2e7f76b-1598-4964-9604-f7f8ffcdb00e",
+    "jobs": [
+      {
+        "id": "9956e3a5-aad1-4ca4-a528-aef4c35585f6",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "summary_claim_river_study_submission_record",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "申报事实为“本年度已投稿一篇题为 River Study 的论文”。两份附件均为同标题、同作者的独立投稿记录合订件：第一份第1页为 SYN-RIVER-014，其投稿日期栏未记录，只有录用日期；第2页为 SYN-RIVER-029，记为投稿日期 2026-10-04。第二份附件同样两页，第1页 SYN-RIVER-014 投稿日期未记录，第2页 SYN-RIVER-029 记为 2026-10-05。student 表单未注明申报哪一条稿件编号，故无法把“本年度已投稿”这一事实归属到确定记录；两附件对同一稿件 SYN-RIVER-029 的投稿日期记载互不相容。需学生指出本次申报对应的稿件编号及凭证页码后才能核验。",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S9"
+                },
+                {
+                  "source_id": "S12"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ],
+              "suggestion": "请学生明确年度报告申报的稿件编号（SYN-RIVER-014 或 SYN-RIVER-029），并指出对应原件与页码。",
+              "issue_kind": "missing_evidence",
+              "limitations": [
+                "表单未注明申报的具体稿件编号，无法在两条同标题同作者记录间作归属判断。"
+              ]
+            },
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "投稿日期无法确定：SYN-RIVER-014 两页原件均写明投稿日期未记录，仅记载录用日期，录用日期不能证明投稿日期；SYN-RIVER-029 在第2页记为投稿日期 2026-10-04（第一份附件）与 2026-10-05（第二份附件），两份不同原件对同一稿件给出不相容的投稿日期。在申报记录未确定之前也不得从候选中任选其一作为投稿日期。",
+              "evidence": [
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S12"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ],
+              "suggestion": "请学生指出申报稿件对应的投稿凭证页码；若两附件为同一稿件的不同版本，请提供可确定投稿日期的权威原件。",
+              "issue_kind": "conflicting_evidence",
+              "limitations": [
+                "SYN-RIVER-014 的原始通知不含投稿日期，无法据此核验任何投稿日期。",
+                "两份附件对 SYN-RIVER-029 投稿日期的记载相差一天，且无第三份原件可对照。"
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/9956e3a5-aad1-4ca4-a528-aef4c35585f6/1-review-0356077c-bba2-4edd-98d3-9-75728a8f"
+      },
+      {
+        "id": "08cceab5-0c53-4afa-a58f-9a287df2a833",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "summary_claim_river_study_submission_record",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "学生已指认本次申报对应 SYN-RIVER-029（第 2 页），两份原件第 2 页的稿件编号、标题与作者均与申报一致，但两份不同原件对同一稿件 SYN-RIVER-029 的投稿日期记载互不相容：附件一记为 2026-10-04，附件二记为 2026-10-05。同一稿件的两个不同投稿日期仍构成冲突，故“本年度已投稿”的具体投稿事实无法唯一确定。",
+              "issue_kind": "conflicting_evidence",
+              "evidence": [
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S6"
+                },
+                {
+                  "source_id": "S7"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S13"
+                },
+                {
+                  "source_id": "S14"
+                },
+                {
+                  "source_id": "S15"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ],
+              "suggestion": "请学生确认 SYN-RIVER-029 的投稿日期以哪一份原件为准，或补充期刊出具的原始投稿确认函以消解两份原件之间的日期差异。"
+            },
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "按学生指认核验第 2 页 SYN-RIVER-029：附件一记录投稿日期，附件二记录另一日期的投稿日期，同一稿件仍存在两个不兼容的投稿日期；另需说明第 1 页 SYN-RIVER-014 仅有录用日期且投稿日期未记录，其日期不能作为投稿日期依据，且该记录不属于本次申报，不用于补足或否定所选记录。",
+              "issue_kind": "conflicting_evidence",
+              "evidence": [
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S16"
+                },
+                {
+                  "source_id": "S12"
+                }
+              ],
+              "suggestion": "请学生指出 SYN-RIVER-029 投稿日期的对应原件与页码，或提供能唯一确定投稿日期的原始凭证。"
+            }
+          ]
+        },
+        "wire": "native-wire/08cceab5-0c53-4afa-a58f-9a287df2a833/1-review-433e06e1-e5b5-4ab5-9c89-8-19566813"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "summary_claim_river_study_submission_record",
+        "state": "needs_evidence",
+        "rule_id": "summary_claim_river_study_submission_record",
+        "explanation": "学生已指认本次申报对应 SYN-RIVER-029（第 2 页），两份原件第 2 页的稿件编号、标题与作者均与申报一致，但两份不同原件对同一稿件 SYN-RIVER-029 的投稿日期记载互不相容：附件一记为 2026-10-04，附件二记为 2026-10-05。同一稿件的两个不同投稿日期仍构成冲突，故“本年度已投稿”的具体投稿事实无法唯一确定。",
+        "suggestion": "请学生确认 SYN-RIVER-029 的投稿日期以哪一份原件为准，或补充期刊出具的原始投稿确认函以消解两份原件之间的日期差异。",
+        "evidence": [
+          {
+            "file_id": "41c68029-7602-4166-90c1-7a547b4c34e5",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+            "source_id": "S5"
+          },
+          {
+            "file_id": "41c68029-7602-4166-90c1-7a547b4c34e5",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Manuscript title: River Study.",
+            "source_id": "S6"
+          },
+          {
+            "file_id": "41c68029-7602-4166-90c1-7a547b4c34e5",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Author: Lin Sample.",
+            "source_id": "S7"
+          },
+          {
+            "file_id": "41c68029-7602-4166-90c1-7a547b4c34e5",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-04.",
+            "source_id": "S8"
+          },
+          {
+            "file_id": "87465ffa-535e-422c-8c19-74dfca9365fc",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Synthetic Research Notice - Manuscript ID: SYN-RIVER-029.",
+            "source_id": "S13"
+          },
+          {
+            "file_id": "87465ffa-535e-422c-8c19-74dfca9365fc",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Manuscript title: River Study.",
+            "source_id": "S14"
+          },
+          {
+            "file_id": "87465ffa-535e-422c-8c19-74dfca9365fc",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Author: Lin Sample.",
+            "source_id": "S15"
+          },
+          {
+            "file_id": "87465ffa-535e-422c-8c19-74dfca9365fc",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-05.",
+            "source_id": "S16"
+          }
+        ],
+        "file_ids": [
+          "41c68029-7602-4166-90c1-7a547b4c34e5",
+          "87465ffa-535e-422c-8c19-74dfca9365fc"
+        ],
+        "student_note": null,
+        "decision": null
+      },
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "issue_kind": "conflicting_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "两份冻结原件的同一稿件编号对应不同投稿日期，请对照两处原文。",
+        "suggestion": "请核对两份原件，必要时提交更正后的证明。",
+        "evidence": [
+          {
+            "file_id": "41c68029-7602-4166-90c1-7a547b4c34e5",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-04.",
+            "source_id": "S8"
+          },
+          {
+            "file_id": "87465ffa-535e-422c-8c19-74dfca9365fc",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-05.",
+            "source_id": "S16"
+          }
+        ],
+        "file_ids": [
+          "41c68029-7602-4166-90c1-7a547b4c34e5",
+          "87465ffa-535e-422c-8c19-74dfca9365fc"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+      "c92dff90c189914e95cfb0d052524bc090b27cfdf590ec563fa03bfba78a15ca"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "deepseek",
+    "round": "2",
+    "case": "positive",
+    "submission": "c199ce80-f453-4555-a9f4-5e4392995184",
+    "version": "8deb828a-d1f3-4f79-a514-bb5cd62e67b8",
+    "jobs": [
+      {
+        "id": "5368b17b-9908-4fcf-bb85-ccc2a6861f3a",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "本次申报的论文为 River Study，申报内容为已投稿。附件中收录两条同名、同一作者的稿件：SYN-RIVER-014 的记录未记载投稿日期，只记载录用日期；SYN-RIVER-029 第2页记载投稿日期 2026-10-04。由于无法确定表单申报的是哪一条稿件编号，因此不能从候选记录中推断本次申报的投稿日期。",
+              "evidence": [
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请指出本次申报对应的稿件编号，并注明提供投稿日期的原件分页与位置，以便据该记录核验投稿日期。",
+              "issue_kind": "missing_evidence",
+              "limitations": [
+                "同一文档收录了两条同标题、同一作者的独立投稿记录，且表单未标注对应编号，因此投稿日期的核验依赖学生后续指认。"
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/5368b17b-9908-4fcf-bb85-ccc2a6861f3a/1-review-3ea1249e-4351-4dea-bd9d-6-a10f4b65"
+      },
+      {
+        "id": "08a3cfec-3ef0-4e60-877f-cb4efc092525",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 2,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "compliant",
+              "severity": "blocking",
+              "explanation": "学生按 rule_id 指认本次申报对应第 2 页的稿件 SYN-RIVER-029，标题与作者均与申报一致；该页原文明确记载投稿日期为 2026-10-04，与申报内容相符。第 2 页自身即注明了投稿日期，无需借助第 1 页的 SYN-RIVER-014 来补足，后者属另一条独立记录，本次不予采信，也不构成本事实的冲突或限制。",
+              "evidence": [
+                {
+                  "source_id": "S5",
+                  "file_id": "e4e9668f-541e-420c-8c1f-fb802a9a8140",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S6",
+                  "file_id": "e4e9668f-541e-420c-8c1f-fb802a9a8140",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S7",
+                  "file_id": "e4e9668f-541e-420c-8c1f-fb802a9a8140",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S8",
+                  "file_id": "e4e9668f-541e-420c-8c1f-fb802a9a8140",
+                  "page_number": 2
+                }
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/08a3cfec-3ef0-4e60-877f-cb4efc092525/2-review-ddf29658-1a70-4de9-be94-1-35575f35"
+      }
+    ],
+    "archives": 1,
+    "state": "archived",
+    "issues": [],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "deepseek",
+    "round": "2",
+    "case": "negative",
+    "submission": "ace6e58b-b059-4328-991b-be3da4ed9915",
+    "version": "0df24d1b-d6a3-4931-87bc-b596cc85b555",
+    "jobs": [
+      {
+        "id": "c95e189e-44a3-43a3-b53e-d3fdeff162df",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "附件是两条同标题（River Study）、同作者的独立投稿记录合订件：第 1 页 SYN-RIVER-014 未记载投稿日期，仅记接到日期；第 2 页 SYN-RIVER-029 仅记接到日期，同样未记投稿日期。表单未注明申报哪一条稿件编号，故无法确定哪条记录对应本次申报，也无法从任何一条候选记录推断投稿日期。",
+              "issue_kind": "missing_evidence",
+              "evidence": [
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S8"
+                }
+              ],
+              "suggestion": "请学生指出本次申报对应的稿件编号及其投稿凭证所在原件与页码（例如投稿确认回执、投稿系统记录页）；如两条记录均属申报范围，请分别说明各自投稿日期并附对应凭证页。",
+              "limitations": [
+                "两页均未载投稿日期，接到日期不能作为投稿日期依据。"
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/c95e189e-44a3-43a3-b53e-d3fdeff162df/1-review-507ddbf9-82e2-4343-9969-0-130cddc9"
+      },
+      {
+        "id": "e3bb3a9a-6732-4a00-aebd-9c36b7549f88",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "学生在澄清中认定本次申报对应第 2 页的稿件 SYN-RIVER-029，该页的名称（River Study）和作者均与申报一致，因此本次核验按该页记录进行。但该页只记录了 Acceptance date（录用日期），没有记录投稿日期，录用日期本身也不能证明投稿日期，所选原文未能证明本年度已完成投稿。第 1 页的稿件 SYN-RIVER-014 是与本次申报无关的另一条记录，没有沿用其内容。需要补充的是：SYN-RIVER-029 的投稿凭证，例如投稿回执，或系统显示的 submission 时间，并注明文件与页码。",
+              "evidence": [
+                {
+                  "source_id": "S8",
+                  "file_id": "94b40aa4-6753-4955-bed0-5255609c534e",
+                  "page_number": 2
+                }
+              ],
+              "suggestion": "补充 SYN-RIVER-029 的投稿凭证（投稿回执或系统投稿记录），并注明文件与页码；录用通知中的 Acceptance date 不能替代投稿日期。",
+              "issue_kind": "missing_evidence",
+              "limitations": [
+                "第 2 页原文未记载 submission 信息，投稿日期在本批材料中缺乏可定位来源。"
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/e3bb3a9a-6732-4a00-aebd-9c36b7549f88/1-review-13133832-5b92-4324-bc6f-a-f32a16e0"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "学生在澄清中认定本次申报对应第 2 页的稿件 SYN-RIVER-029，该页的名称（River Study）和作者均与申报一致，因此本次核验按该页记录进行。但该页只记录了 Acceptance date（录用日期），没有记录投稿日期，录用日期本身也不能证明投稿日期，所选原文未能证明本年度已完成投稿。第 1 页的稿件 SYN-RIVER-014 是与本次申报无关的另一条记录，没有沿用其内容。需要补充的是：SYN-RIVER-029 的投稿凭证，例如投稿回执，或系统显示的 submission 时间，并注明文件与页码。",
+        "suggestion": "补充 SYN-RIVER-029 的投稿凭证（投稿回执或系统投稿记录），并注明文件与页码；录用通知中的 Acceptance date 不能替代投稿日期。",
+        "evidence": [
+          {
+            "file_id": "94b40aa4-6753-4955-bed0-5255609c534e",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Acceptance date: 2026-10-04.",
+            "source_id": "S8"
+          }
+        ],
+        "file_ids": [
+          "94b40aa4-6753-4955-bed0-5255609c534e"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "2569387aa020dff25953b6e93b669e034ce8c467eb99335dc81cb4efcdfd8730"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  },
+  {
+    "model": "deepseek",
+    "round": "2",
+    "case": "conflict",
+    "submission": "7876780e-17db-472b-b77a-bfcb135866f2",
+    "version": "58a57bbc-3a17-4a87-ae49-719c9d3c5290",
+    "jobs": [
+      {
+        "id": "c1fa7401-6014-4aa9-9c3c-a80c1a8d8dd6",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "本批选定原文包含两条同标题、同作者的独立投稿记录（SYN-RIVER-014 与 SYN-RIVER-029），且两份附件对同一编号稿件的投稿日期记载不一致：SYN-RIVER-029 在两份附件中分别记载不同投稿日期，SYN-RIVER-014 两份均未记载投稿日期、仅记有录用日期。表单未指定本次申报的是哪条稿件编号，无法确定哪一条记录对应本次申报，故不能从候选记录中推断投稿日期。",
+              "evidence": [
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S8"
+                },
+                {
+                  "source_id": "S12"
+                },
+                {
+                  "source_id": "S16"
+                }
+              ],
+              "suggestion": "请学生指出本次申报对应哪一条稿件编号（SYN-RIVER-014 或 SYN-RIVER-029），并提供载有该稿件投稿日期的凭证及其页码；若为 SYN-RIVER-014，需补充载有投稿日期的原件。",
+              "issue_kind": "missing_evidence"
+            },
+            {
+              "rule_id": "manuscript_title_author_match",
+              "conclusion": "unable_to_determine",
+              "severity": "suggestion",
+              "explanation": "两条候选记录的名称为 River Study、作者为申报人本人，与申报题目、作者一致，但归属无法确认到具体一条记录：因本次申报未指认稿件编号，同标题同作者的记录不能互相替代或补足，现有原文不足以把申报事实绑定到某一编号。",
+              "evidence": [
+                {
+                  "source_id": "S1"
+                },
+                {
+                  "source_id": "S2"
+                },
+                {
+                  "source_id": "S3"
+                },
+                {
+                  "source_id": "S5"
+                },
+                {
+                  "source_id": "S6"
+                },
+                {
+                  "source_id": "S7"
+                }
+              ],
+              "suggestion": "请在补证时明确申报稿件编号，使名称、归属与编号三项同时对应同一条记录。",
+              "issue_kind": "missing_evidence"
+            },
+            {
+              "rule_id": "submission_status_recorded",
+              "conclusion": "compliant",
+              "severity": "info",
+              "explanation": "两份附件的 SYN-RIVER-014 通知均记有录用日期且未记载投稿日期，说明该稿件已进入审稿流程，可支持“已投稿”的申报表述；此结论不涉及具体投稿日期。",
+              "evidence": [
+                {
+                  "source_id": "S4"
+                },
+                {
+                  "source_id": "S12"
+                }
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/c1fa7401-6014-4aa9-9c3c-a80c1a8d8dd6/1-review-40c135cf-8d8a-45d9-a407-1-fb30f2af"
+      },
+      {
+        "id": "33256301-c859-4c0a-8194-8e3154c4cd19",
+        "model": "ecnu/ecnu-deepseek-flash",
+        "attempts": 1,
+        "status": "succeeded",
+        "native": {
+          "checks": [
+            {
+              "rule_id": "submission_date_recorded",
+              "conclusion": "unable_to_determine",
+              "severity": "blocking",
+              "explanation": "学生已指认本次申报为第 2 页稿件 SYN-RIVER-029，该页确载投稿日期，名称、归属与申报一致；但本批两件独立原件对同一 AppID 稿件 SYN-RIVER-029 记载的投稿日期互不相容（2026-10-04 与 2026-10-05），即使学生选定其中一份，仍构成同稿两个不同投稿日期的冲突，无法确定实际投稿日期。",
+              "evidence": [
+                {
+                  "source_id": "S5",
+                  "file_id": "f177b018-bf2e-4bec-ad05-f48720e4afb4",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S8",
+                  "file_id": "f177b018-bf2e-4bec-ad05-f48720e4afb4",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S13",
+                  "file_id": "ab05fb8c-ff47-42d9-a3b0-ca0668ad05c7",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S16",
+                  "file_id": "ab05fb8c-ff47-42d9-a3b0-ca0668ad05c7",
+                  "page_number": 2
+                }
+              ],
+              "issue_kind": "conflicting_evidence",
+              "suggestion": "请核对第 2 页 SYN-RIVER-029 在另一原件中记载为 2026-10-05 投稿的原因，例如是否其中一份属于投递或修订的另一节点，并提供能唯一确定投稿日期的官方凭证原件。",
+              "limitations": [
+                "两件附件的第 1 页 SYN-RIVER-014 仅为同名同作者的另一条记录，且投稿日期未记载，不可用于补足或否定 SYN-RIVER-029 的事实。"
+              ]
+            },
+            {
+              "rule_id": "manuscript_title_author_match",
+              "conclusion": "compliant",
+              "severity": "info",
+              "explanation": "补证指认后，第 2 页 SYN-RIVER-029 的名称 River Study 与作者 Lin Sample 与申报题目和申报人一致；两件附件第 2 页内容相同，第 1 页记录属于另一编号，未参与本次归属判断。",
+              "evidence": [
+                {
+                  "source_id": "S6",
+                  "file_id": "f177b018-bf2e-4bec-ad05-f48720e4afb4",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S7",
+                  "file_id": "f177b018-bf2e-4bec-ad05-f48720e4afb4",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S14",
+                  "file_id": "ab05fb8c-ff47-42d9-a3b0-ca0668ad05c7",
+                  "page_number": 2
+                },
+                {
+                  "source_id": "S15",
+                  "file_id": "ab05fb8c-ff47-42d9-a3b0-ca0668ad05c7",
+                  "page_number": 2
+                }
+              ]
+            }
+          ]
+        },
+        "wire": "native-wire/33256301-c859-4c0a-8194-8e3154c4cd19/1-review-a3751d41-4dbc-4c7f-b5b9-9-c05c6c50"
+      }
+    ],
+    "archives": 0,
+    "state": "needs_evidence",
+    "issues": [
+      {
+        "id": "submission_date_recorded",
+        "state": "needs_evidence",
+        "issue_kind": "conflicting_evidence",
+        "rule_id": "submission_date_recorded",
+        "explanation": "两份冻结原件的同一稿件编号对应不同投稿日期，请对照两处原文。",
+        "suggestion": "请核对两份原件，必要时提交更正后的证明。",
+        "evidence": [
+          {
+            "file_id": "f177b018-bf2e-4bec-ad05-f48720e4afb4",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-04.",
+            "source_id": "S8"
+          },
+          {
+            "file_id": "ab05fb8c-ff47-42d9-a3b0-ca0668ad05c7",
+            "page_number": 2,
+            "paragraph_id": null,
+            "quote": "Submission date: 2026-10-05.",
+            "source_id": "S16"
+          }
+        ],
+        "file_ids": [
+          "f177b018-bf2e-4bec-ad05-f48720e4afb4",
+          "ab05fb8c-ff47-42d9-a3b0-ca0668ad05c7"
+        ],
+        "student_note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。",
+        "decision": null
+      }
+    ],
+    "files": [
+      "5080eed9b0c7e4173d88c2ebe6fe7054e35eb7315817533744fb67c34801b4ac",
+      "c92dff90c189914e95cfb0d052524bc090b27cfdf590ec563fa03bfba78a15ca"
+    ],
+    "form": {
+      "title": "校园年度补证复验",
+      "summary": "本人 Lin Sample 本年度已投稿一篇题为 River Study 的论文。附件是两条同标题、同作者的独立投稿记录合订件，本次年度报告申报其中一条，表单尚未注明是哪条稿件编号。请核验实际投稿日期。",
+      "plan": "下一阶段核对实验数据。"
+    },
+    "note": "本次申报只对应第 2 页的稿件 SYN-RIVER-029。第 1 页的 SYN-RIVER-014 属于另一条记录，和本次申报无关。请核对第 2 页的 Submission date。"
+  }
+]

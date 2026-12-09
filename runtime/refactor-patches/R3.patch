@@ -1,0 +1,4925 @@
+diff --git a/backend/app/access.py b/backend/app/access.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0104b798dd9b0a7f415d189db1c0076f5e88397e
+--- /dev/null
++++ b/backend/app/access.py
+@@ -0,0 +1,223 @@
++"""Request authentication, active supervision and object access."""
++
++import json
++import hashlib
++import hmac
++import secrets
++
++from datetime import datetime, timedelta, timezone
++import os
++from fastapi import APIRouter, Depends, HTTPException, Request, Response
++from pydantic import BaseModel, ConfigDict, Field
++from sqlalchemy import and_, select
++
++from .db import Idempotency, Audit, LoginSession, Submission, Supervision, User, now
++
++
++def password_hash(password, salt=None):
++    salt = salt or secrets.token_hex(16)
++    value = hashlib.pbkdf2_hmac(
++        "sha256", password.encode(), salt.encode(), 310000
++    ).hex()
++    return f"{salt}${value}"
++
++
++def verify(password, encoded):
++    return hmac.compare_digest(password_hash(password, encoded.split("$")[0]), encoded)
++
++
++class Input(BaseModel):
++    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
++
++
++def get_session(request: Request):
++    with request.app.state.sessions() as session:
++        yield session
++
++
++def error(code, message):
++    raise HTTPException(code, message)
++
++
++def authenticated(request: Request, session=Depends(get_session)):
++    token = request.cookies.get("session", "")
++    login = (
++        session.get(LoginSession, hashlib.sha256(token.encode()).hexdigest())
++        if token
++        else None
++    )
++    if not login or login.expires_at < now():
++        error(401, "请重新登录")
++    user = session.get(User, login.user_id)
++    if not user or not user.enabled:
++        error(401, "账号不可用")
++    if request.method not in ("GET", "HEAD", "OPTIONS"):
++        if not hmac.compare_digest(request.headers.get("X-CSRF-Token", ""), login.csrf):
++            error(403, "请求校验失败，请重新登录")
++    return user
++
++
++def audit(session, user, action, obj):
++    session.add(Audit(actor_id=user.id, action=action, object_id=obj))
++
++
++def get_sub(session, user, ident, owner=False):
++    sub = session.get(Submission, ident)
++    if (
++        not sub
++        or not can_read(session, user, sub)
++        or (owner and sub.student_id != user.id)
++    ):
++        error(404, "记录不存在或无权访问")
++    return sub
++
++
++def active_supervision(instant=None):
++    instant = instant or now()
++    return and_(
++        Supervision.valid_from <= instant,
++        (Supervision.valid_to.is_(None)) | (Supervision.valid_to > instant),
++    )
++
++
++def relation(session, teacher, student):
++    return session.scalar(
++        select(Supervision).where(
++            Supervision.teacher_id == teacher,
++            Supervision.student_id == student,
++            active_supervision(),
++        )
++    )
++
++
++def can_read(session, user, sub):
++    if not user or not user.enabled or not sub:
++        return False
++    if sub.student_id == user.id:
++        return True
++    return bool(
++        sub.current_version_id
++        and user.role in ("teacher", "manager")
++        and relation(session, user.id, sub.student_id)
++    )
++
++
++def supervised_students(user):
++    return select(Supervision.student_id).where(
++        Supervision.teacher_id == user.id,
++        active_supervision(),
++    )
++
++
++def scope_ids(session, user):
++    if user.role == "student":
++        return [user.id]
++    if user.role in ("teacher", "manager"):
++        return list(session.scalars(supervised_students(user)))
++    return []
++
++
++def replay(session, request, user, body):
++    key = request.headers.get("Idempotency-Key", "")
++    if not key or len(key) > 100:
++        error(422, "必须提供长度不超过 100 的 Idempotency-Key")
++    digest = hashlib.sha256(
++        json.dumps(body, sort_keys=True, ensure_ascii=False).encode()
++    ).hexdigest()
++    operation = request.url.path
++    previous = session.scalar(
++        select(Idempotency).where(
++            Idempotency.user_id == user.id,
++            Idempotency.operation == operation,
++            Idempotency.key == key,
++        )
++    )
++    if previous:
++        if previous.request_hash != digest:
++            error(409, "幂等键已用于其他内容")
++        return previous.response, None
++    return None, dict(
++        user_id=user.id, operation=operation, key=key, request_hash=digest
++    )
++
++
++def finish(session, idem, result):
++    session.add(Idempotency(**idem, response=result))
++    session.commit()
++    return result
++
++
++class Login(Input):
++    username: str = Field(max_length=100)
++    password: str = Field(max_length=200)
++
++
++router = APIRouter()
++
++
++@router.post("/api/v1/auth/login")
++def login(
++    body: Login, request: Request, response: Response, session=Depends(get_session)
++):
++    origin = request.headers.get("origin")
++    if origin and origin != str(request.base_url).rstrip("/"):
++        error(403, "登录来源不允许")
++    user = session.scalar(select(User).where(User.username == body.username))
++    dummy = "0" * 32 + "$" + "0" * 64
++    valid = verify(body.password, user.password_hash if user else dummy)
++    if not user or not user.enabled or not valid:
++        error(401, "账号或密码错误")
++    token, csrf = secrets.token_urlsafe(32), secrets.token_hex(24)
++    session.add(
++        LoginSession(
++            token_hash=hashlib.sha256(token.encode()).hexdigest(),
++            user_id=user.id,
++            csrf=csrf,
++            expires_at=(datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
++        )
++    )
++    audit(session, user, "login", user.id)
++    session.commit()
++    response.set_cookie(
++        "session",
++        token,
++        httponly=True,
++        samesite="strict",
++        max_age=28800,
++        secure=os.getenv("COOKIE_SECURE", "0") == "1",
++    )
++    return {
++        "csrf_token": csrf,
++        "user": {"id": user.id, "name": user.name, "role": user.role},
++    }
++
++
++@router.get("/api/v1/me")
++def me(request: Request, user=Depends(authenticated), session=Depends(get_session)):
++    login = session.get(
++        LoginSession,
++        hashlib.sha256(request.cookies["session"].encode()).hexdigest(),
++    )
++    return {
++        "id": user.id,
++        "name": user.name,
++        "role": user.role,
++        "csrf_token": login.csrf,
++    }
++
++
++@router.post("/api/v1/auth/logout")
++def logout(
++    request: Request,
++    response: Response,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    login = session.get(
++        LoginSession,
++        hashlib.sha256(request.cookies["session"].encode()).hexdigest(),
++    )
++    session.delete(login)
++    session.commit()
++    response.delete_cookie("session")
++    return {"ok": True}
+diff --git a/backend/app/assessment_api.py b/backend/app/assessment_api.py
+index b1f3949df6720478a39d2e4cba3ca29ec2fe33ff..da369823bfae45487fa7392eb158888be1ca34a4 100644
+--- a/backend/app/assessment_api.py
++++ b/backend/app/assessment_api.py
+@@ -1,207 +1,326 @@
+-"""Scoped student submissions, teacher confirmation and task-local ranking/export."""
+-from typing import Literal
++"""Scoped assessment suggestions, teacher confirmations and task results."""
++
+ import csv
+ import io
+-import math
+-from fastapi import Depends, Request
++from typing import Literal
++
++from fastapi import APIRouter, Depends, Request
+ from fastapi.responses import Response
+ from pydantic import Field
+-from sqlalchemy import select
+-
+-from .db import (AssessmentReview, AIJob, Assignment, Decision, Outbox, Submission,
+-                 Task, User, Version, StudentProfile, uid)
+-from .policy import relation, can_read
+-from .workspace import scope_ids
+-from .assessment_rules import ASSESSMENT_KINDS, SCORE_FIELDS, preview, totals, rounded
+-from .annual_assessment import DIMENSIONS, js_round
+-
+-
+-def latest_suggestion(session, sub, version):
+-    rules = version.snapshot["requirements"]
+-    base = preview(sub.kind, version.snapshot["form"], rules)
+-    job = session.scalar(select(AIJob).where(AIJob.version_id == version.id)
+-                         .order_by(AIJob.created_at.desc(), AIJob.id.desc()).limit(1))
+-    if job and job.status == "succeeded" and (job.result or {}).get("assessment"):
+-        base = job.result["assessment"]
+-    return base, job
+-
+-
+-def assessment_job_status(job):
+-    # Older jobs stored processing success even when scoring failed.
+-    if job.status == "succeeded" and (job.result or {}).get("assessment_error"):
+-        return "failed"
+-    return job.status
+-
+-
+-def final_result(kind, body, rules):
+-    if kind == "scholarship":
+-        if set(body.scores) != set(SCORE_FIELDS) or body.dimensions:
+-            raise ValueError("奖学金必须逐项填写全部10个小分")
+-        for key, value in body.scores.items():
+-            if not math.isfinite(value) or not 0 <= value <= SCORE_FIELDS[key][1]:
+-                raise ValueError(f"{SCORE_FIELDS[key][0]}分数超出范围")
+-        scores = {key: rounded(value) for key, value in body.scores.items()}
+-        return {"source": "teacher", "rule_version": rules["version"], "scores": scores, **totals(scores)}
+-    if body.scores or len(body.dimensions) != 8 or {d.name for d in body.dimensions} != set(DIMENSIONS):
+-        raise ValueError("中期考核必须填写年度报告的八项指标")
+-    by_name = {d.name: d for d in body.dimensions}
+-    dimensions = []
+-    for name in DIMENSIONS:
+-        d = by_name[name]
+-        cap = 49 if d.information <= 9 else 100
+-        if name == "课程学习" and rules["targets"]["required_credits"] is None:
+-            cap = min(cap, 79)
+-        if d.target_status == "未达标" and name == "课程学习":
+-            cap = min(cap, 59)
+-        score = rounded(min(cap, d.information + d.target))
+-        dimensions.append({**d.model_dump(), "score": score, "cap": cap, "weight": rules["weights"][name]})
+-    total = js_round(sum(d["score"] * d["weight"] / 100 for d in dimensions))
+-    return {"source": "teacher", "rule_version": rules["version"], "dimensions": dimensions,
+-            "total": total, "suggested_conclusion": "合格" if total >= 60 else "不合格"}
+-
+-
+-def register(app, ctx):
+-    from .main import Input
+-    db, auth, get_sub, error, audit, cas, replay, finish = (
+-        ctx[k] for k in ("db", "authenticated", "get_sub", "error", "audit", "cas", "replay", "finish"))
+-
+-    class DimensionInput(Input):
+-        name: str
+-        information: float = Field(ge=0, le=40, allow_inf_nan=False)
+-        target: float = Field(ge=0, le=60, allow_inf_nan=False)
+-        target_status: Literal["达标", "部分达标", "未达标", "待核验", "未体现", "信息不足"] = "待核验"
+-        basis: str = Field(min_length=1, max_length=2000)
+-        suggestion: str = Field(default="", max_length=2000)
+-
+-    class ConfirmInput(Input):
+-        version_id: str
+-        expected_lock_version: int = Field(ge=0)
+-        outcome: Literal["approved", "returned"]
+-        scores: dict[str, float] = Field(default_factory=dict)
+-        dimensions: list[DimensionInput] = Field(default_factory=list, max_length=8)
+-        note: str = Field(min_length=1, max_length=5000)
+-
+-    @app.get("/api/v1/assessments/schema")
+-    def schema(user=Depends(auth)):
+-        from .annual_assessment import PROFILES, PROFILE_NAMES
+-        return {"scholarship_fields": [{"key": k, "label": v[0], "max": v[1]} for k, v in SCORE_FIELDS.items()],
+-                "annual_dimensions": DIMENSIONS,
+-                "profiles": [{"id": k, "name": PROFILE_NAMES[k], "weights": v} for k, v in PROFILES.items()]}
+-
+-    @app.get("/api/v1/submissions/{ident}/assessment")
+-    def assessment(ident: str, user=Depends(auth), session=Depends(db)):
+-        sub = get_sub(session, user, ident)
+-        if sub.kind not in ASSESSMENT_KINDS:
+-            error(422, "此材料不属于奖学金或中期考核")
+-        task = session.get(Task, sub.task_id)
+-        version = session.get(Version, sub.current_version_id) if sub.current_version_id else None
+-        result, job = (latest_suggestion(session, sub, version) if version else (None, None))
+-        reviews = session.scalars(select(AssessmentReview).join(Version)
+-                                  .where(Version.submission_id == sub.id)
+-                                  .order_by(AssessmentReview.created_at)).all()
+-        return {"submission_id": sub.id, "version_id": sub.current_version_id,
+-                "rules": version.snapshot["requirements"] if version else task.requirements, "suggestion": result,
+-                "can_review": bool(sub.status == "pending_review" and user.role == "teacher" and sub.reviewer_id == user.id and relation(session, user.id, sub.student_id)),
+-                "agent": {"id": job.id, "status": assessment_job_status(job), "mode": job.config.get("mode"), "model": job.config.get("model"), "error": job.error,
+-                          "progress": (job.result or {}).get("progress"),
+-                          "checks": (job.result or {}).get("checks", []),
+-                          "parse_warnings": (job.result or {}).get("limitations", []),
+-                          "ocr_pages": (job.result or {}).get("ocr_pages", []),
+-                          "assessment_error": (job.result or {}).get("assessment_error")} if job else None,
+-                "history": [{"version_id": r.version_id, "conclusion": r.conclusion,
+-                             "result": r.result, "note": r.note, "created_at": r.created_at} for r in reviews]}
+-
+-    @app.post("/api/v1/submissions/{ident}/assessment")
+-    def confirm(ident: str, body: ConfirmInput, request: Request, user=Depends(auth), session=Depends(db)):
+-        sub = get_sub(session, user, ident)
+-        if sub.kind not in ASSESSMENT_KINDS:
+-            error(422, "材料类别不支持此评审")
+-        if user.role != "teacher" or user.id != sub.reviewer_id or not relation(session, user.id, sub.student_id):
+-            error(403, "只有任务指定且仍有指导权限的复核教师可核定评分")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if sub.current_version_id != body.version_id or sub.status != "pending_review":
+-            error(409, "版本已变化或已处理，请刷新")
+-        version = session.get(Version, body.version_id)
+-        result = {}
+-        if body.outcome == "approved":
+-            try:
+-                result = final_result(sub.kind, body, version.snapshot["requirements"])
+-            except ValueError as exc:
+-                error(422, str(exc))
+-        suggestion, _ = latest_suggestion(session, sub, version)
+-        result["original_suggestion"] = suggestion
+-        conclusion = "returned" if body.outcome == "returned" else (
+-            "scored" if sub.kind == "scholarship" else "passed" if result["total"] >= 60 else "failed")
+-        review = AssessmentReview(id=uid(), version_id=version.id, reviewer_id=user.id,
+-                                  conclusion=conclusion, result=result, note=body.note)
+-        decision = Decision(id=uid(), version_id=version.id, reviewer_id=user.id,
+-                            outcome=body.outcome, opinion=f"[{conclusion}] {body.note}")
+-        session.add_all([review, decision])
+-        cas(session, sub, body.expected_lock_version, status=body.outcome)
+-        if body.outcome == "approved":
+-            session.add(Outbox(kind="review.approved", aggregate_id=sub.id,
+-                              payload={"version_id": version.id, "decision_id": decision.id}))
+-        audit(session, user, "assessment." + conclusion, version.id)
+-        return finish(session, idem, {"id": review.id, "conclusion": conclusion,
+-                                     "result": result, "lock_version": sub.lock_version})
+-
+-    def task_rows(task_id, user, session):
+-        task = session.get(Task, task_id)
+-        if not task or task.requirements.get("kind") not in ASSESSMENT_KINDS:
+-            error(404, "评审任务不存在")
+-        allowed = set(scope_ids(session, user))
+-        assigned = list(session.scalars(select(Assignment.student_id).where(Assignment.task_id == task.id)))
+-        visible = [sid for sid in assigned if sid in allowed]
+-        if not visible:
+-            error(404, "评审任务不在授权范围")
+-        rows = []
+-        for sid in visible:
+-            student = session.get(User, sid)
+-            profile = session.get(StudentProfile, sid)
+-            sub = session.scalar(select(Submission).where(Submission.task_id == task.id, Submission.student_id == sid))
+-            if sub and not can_read(session, user, sub):
+-                sub = None
+-            review = session.scalar(select(AssessmentReview).where(AssessmentReview.version_id == sub.current_version_id)) if sub and sub.current_version_id else None
+-            result = review.result if review and review.conclusion != "returned" else None
+-            rows.append({"student_id": sid, "name": student.name, "number": profile.number if profile else student.username,
+-                         "submission_id": sub.id if sub else None, "version_id": sub.current_version_id if sub else None,
+-                         "status": sub.status if sub else "not_submitted", "conclusion": review.conclusion if review else None,
+-                         "result": result, "total": result.get("total") if result else None, "rank": None})
+-        rows.sort(key=lambda r: (r["total"] is None, -(r["total"] or 0), r["number"]))
+-        if user.role != "student" and task.requirements["kind"] == "scholarship":
+-            previous, rank = None, 0
+-            for index, row in enumerate(rows, 1):
+-                if row["total"] is None:
+-                    continue
+-                if row["total"] != previous:
+-                    rank = index
+-                row["rank"], previous = rank, row["total"]
+-        return {"task_id": task.id, "title": task.title, "kind": task.requirements["kind"],
+-                "rule_version": task.requirements["version"], "rows": rows,
+-                "scope_note": "仅统计当前账号有权限且教师已核定的本任务结果；未评审不按0分；同分并列。"}
+-
+-    @app.get("/api/v1/assessment-tasks/{task_id}/results")
+-    def results(task_id: str, user=Depends(auth), session=Depends(db)):
+-        return task_rows(task_id, user, session)
+-
+-    @app.get("/api/v1/assessment-tasks/{task_id}/export")
+-    def export(task_id: str, user=Depends(auth), session=Depends(db)):
+-        report = task_rows(task_id, user, session)
+-        output = io.StringIO(newline="")
+-        writer = csv.writer(output)
+-        scholarship = report["kind"] == "scholarship"
+-        labels = [v[0] for v in SCORE_FIELDS.values()] if scholarship else [f"{n}-{s}" for n in DIMENSIONS for s in ("信息40", "目标60", "分项100", "权重%", "依据", "建议")]
+-        writer.writerow(["任务", "规则版本", "学号", "姓名", "授权范围内排名", "状态", "结论", *labels, "总分100", "提交版本"])
+-        def safe(value):
+-            text = str(value if value is not None else "")
+-            return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+-        for row in report["rows"]:
+-            result = row["result"] or {}
+-            details = [result.get("scores", {}).get(k) for k in SCORE_FIELDS] if scholarship else [d.get(k) for name in DIMENSIONS for d in [next((x for x in result.get("dimensions", []) if x["name"] == name), {})] for k in ("information", "target", "score", "weight", "basis", "suggestion")]
+-            writer.writerow([safe(x) for x in [report["title"], report["rule_version"], row["number"], row["name"], row["rank"], row["status"], row["conclusion"], *details, row["total"], row["version_id"]]])
+-        audit(session, user, "assessment.export", task_id)
+-        session.commit()
+-        return Response("\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8",
+-                        headers={"Content-Disposition": 'attachment; filename="assessment-results.csv"'})
++from sqlalchemy import and_, func, select
++
++from .access import (
++    Input,
++    audit,
++    authenticated,
++    error,
++    finish,
++    get_session,
++    get_sub,
++    replay,
++    supervised_students,
++)
++from .annual_assessment import DIMENSIONS, PROFILE_NAMES, PROFILES
++from .assessment_rules import ASSESSMENT_KINDS, SCORE_FIELDS
++from .db import (
++    Archive,
++    AssessmentReview,
++    Assignment,
++    StudentProfile,
++    Submission,
++    Task,
++    User,
++    Version,
++)
++from .submissions import commands
++from .submissions.queries import assessment_job_status, latest_suggestion
++
++router = APIRouter()
++
++
++class DimensionInput(Input):
++    name: str
++    information: float = Field(ge=0, le=40, allow_inf_nan=False)
++    target: float = Field(ge=0, le=60, allow_inf_nan=False)
++    target_status: Literal[
++        "达标", "部分达标", "未达标", "待核验", "未体现", "信息不足"
++    ] = "待核验"
++    basis: str = Field(min_length=1, max_length=2000)
++    suggestion: str = Field(default="", max_length=2000)
++
++
++class ConfirmInput(Input):
++    version_id: str
++    expected_lock_version: int = Field(ge=0)
++    outcome: Literal["approved", "returned"]
++    scores: dict[str, float] = Field(default_factory=dict)
++    dimensions: list[DimensionInput] = Field(default_factory=list, max_length=8)
++    note: str = Field(min_length=1, max_length=5000)
++
++
++@router.get("/api/v1/assessments/schema")
++def schema(user=Depends(authenticated)):
++    return {
++        "scholarship_fields": [
++            {"key": k, "label": v[0], "max": v[1]} for k, v in SCORE_FIELDS.items()
++        ],
++        "annual_dimensions": DIMENSIONS,
++        "profiles": [
++            {"id": k, "name": PROFILE_NAMES[k], "weights": v}
++            for k, v in PROFILES.items()
++        ],
++    }
++
++
++@router.get("/api/v1/submissions/{ident}/assessment")
++def assessment(ident: str, user=Depends(authenticated), session=Depends(get_session)):
++    sub = get_sub(session, user, ident)
++    if sub.kind not in ASSESSMENT_KINDS:
++        error(422, "此材料不属于奖学金或中期考核")
++    version = (
++        session.get(Version, sub.current_version_id) if sub.current_version_id else None
++    )
++    result, job = latest_suggestion(session, sub, version) if version else (None, None)
++    reviews = session.scalars(
++        select(AssessmentReview)
++        .join(Version)
++        .where(Version.submission_id == sub.id)
++        .order_by(AssessmentReview.created_at)
++    ).all()
++    return {
++        "submission_id": sub.id,
++        "version_id": sub.current_version_id,
++        "rules": version.snapshot["requirements"]
++        if version
++        else session.get(Task, sub.task_id).requirements,
++        "suggestion": result,
++        "can_review": bool(
++            sub.status == "pending_review"
++            and user.role == "teacher"
++            and sub.reviewer_id == user.id
++        ),
++        "agent": {
++            "id": job.id,
++            "status": assessment_job_status(job),
++            "mode": job.config.get("mode"),
++            "model": job.config.get("model"),
++            "error": job.error,
++            "progress": (job.result or {}).get("progress"),
++            "checks": (job.result or {}).get("checks", []),
++            "parse_warnings": (job.result or {}).get("limitations", []),
++            "ocr_pages": (job.result or {}).get("ocr_pages", []),
++            "assessment_error": (job.result or {}).get("assessment_error"),
++        }
++        if job
++        else None,
++        "history": [
++            {
++                "version_id": r.version_id,
++                "conclusion": r.conclusion,
++                "result": r.result,
++                "note": r.note,
++                "created_at": r.created_at,
++            }
++            for r in reviews
++        ],
++    }
++
++
++@router.post("/api/v1/submissions/{ident}/assessment")
++def confirm(
++    ident: str,
++    body: ConfirmInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    commands.assessment_reviewer(session, user, ident)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    return finish(
++        session, idem, commands.confirm_assessment(session, user, ident, body)
++    )
++
++
++def task_rows(task_id, user, session):
++    task = session.get(Task, task_id)
++    if not task or task.requirements.get("kind") not in ASSESSMENT_KINDS:
++        error(404, "评审任务不存在")
++    # Teachers can see assignments before submission, but only submitted materials.
++    visible_submission = and_(
++        Submission.task_id == Assignment.task_id,
++        Submission.student_id == Assignment.student_id,
++    )
++    if user.role == "student":
++        visible_students = Assignment.student_id == user.id
++    elif user.role in ("teacher", "manager"):
++        visible_students = Assignment.student_id.in_(supervised_students(user))
++        visible_submission = and_(
++            visible_submission, Submission.current_version_id.is_not(None)
++        )
++    else:
++        error(404, "评审任务不在授权范围")
++    version_id = func.coalesce(Archive.version_id, Submission.current_version_id)
++    query = (
++        select(
++            User.id,
++            User.name,
++            User.username,
++            StudentProfile.number,
++            Submission.id,
++            Submission.status,
++            Version.id,
++            Version.snapshot["requirements"]["version"].as_string(),
++            AssessmentReview,
++        )
++        .select_from(Assignment)
++        .join(User, User.id == Assignment.student_id)
++        .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
++        .outerjoin(Submission, visible_submission)
++        .outerjoin(Archive, Archive.id == Submission.effective_archive_id)
++        .outerjoin(Version, Version.id == version_id)
++        .outerjoin(AssessmentReview, AssessmentReview.version_id == Version.id)
++        .where(
++            Assignment.task_id == task_id,
++            visible_students,
++        )
++    )
++    rows = []
++    for (
++        sid,
++        name,
++        username,
++        number,
++        sub_id,
++        status,
++        vid,
++        rule_version,
++        review,
++    ) in session.execute(query):
++        result = review.result if review and review.conclusion != "returned" else None
++        rows.append(
++            {
++                "student_id": sid,
++                "name": name,
++                "number": number or username,
++                "submission_id": sub_id,
++                "version_id": vid,
++                "rule_version": rule_version or task.requirements["version"],
++                "status": status or "not_submitted",
++                "conclusion": review.conclusion if review else None,
++                "result": result,
++                "total": result.get("total") if result else None,
++                "rank": None,
++            }
++        )
++    if not rows:
++        error(404, "评审任务不在授权范围")
++    rows.sort(key=lambda r: (r["total"] is None, -(r["total"] or 0), r["number"]))
++    if user.role != "student" and task.requirements["kind"] == "scholarship":
++        previous, rank = None, 0
++        for index, row in enumerate(rows, 1):
++            if row["total"] is None:
++                continue
++            if row["total"] != previous:
++                rank = index
++            row["rank"], previous = rank, row["total"]
++    return {
++        "task_id": task.id,
++        "title": task.title,
++        "kind": task.requirements["kind"],
++        "rule_version": task.requirements["version"],
++        "rows": rows,
++        "scope_note": "仅统计当前账号有权限且教师已核定的本任务结果；未评审不按0分；同分并列。",
++    }
++
++
++@router.get("/api/v1/assessment-tasks/{task_id}/results")
++def results(task_id: str, user=Depends(authenticated), session=Depends(get_session)):
++    return task_rows(task_id, user, session)
++
++
++@router.get("/api/v1/assessment-tasks/{task_id}/export")
++def export(task_id: str, user=Depends(authenticated), session=Depends(get_session)):
++    report = task_rows(task_id, user, session)
++    output = io.StringIO(newline="")
++    writer = csv.writer(output)
++    scholarship = report["kind"] == "scholarship"
++    labels = (
++        [v[0] for v in SCORE_FIELDS.values()]
++        if scholarship
++        else [
++            f"{n}-{s}"
++            for n in DIMENSIONS
++            for s in ("信息40", "目标60", "分项100", "权重%", "依据", "建议")
++        ]
++    )
++    writer.writerow(
++        [
++            "任务",
++            "规则版本",
++            "学号",
++            "姓名",
++            "授权范围内排名",
++            "状态",
++            "结论",
++            *labels,
++            "总分100",
++            "提交版本",
++        ]
++    )
++
++    def safe(value):
++        text = str(value if value is not None else "")
++        return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
++
++    for row in report["rows"]:
++        result = row["result"] or {}
++        details = (
++            [result.get("scores", {}).get(k) for k in SCORE_FIELDS]
++            if scholarship
++            else [
++                d.get(k)
++                for name in DIMENSIONS
++                for d in [
++                    next(
++                        (x for x in result.get("dimensions", []) if x["name"] == name),
++                        {},
++                    )
++                ]
++                for k in (
++                    "information",
++                    "target",
++                    "score",
++                    "weight",
++                    "basis",
++                    "suggestion",
++                )
++            ]
++        )
++        writer.writerow(
++            [
++                safe(x)
++                for x in [
++                    report["title"],
++                    row["rule_version"],
++                    row["number"],
++                    row["name"],
++                    row["rank"],
++                    row["status"],
++                    row["conclusion"],
++                    *details,
++                    row["total"],
++                    row["version_id"],
++                ]
++            ]
++        )
++    audit(session, user, "assessment.export", task_id)
++    session.commit()
++    return Response(
++        "\ufeff" + output.getvalue(),
++        media_type="text/csv; charset=utf-8",
++        headers={
++            "Content-Disposition": 'attachment; filename="assessment-results.csv"'
++        },
++    )
+diff --git a/backend/app/assessment_rules.py b/backend/app/assessment_rules.py
+index b197e74ce3a9fe8464a9db15a2308fe64ef74f13..2dd808d94e4cfe592ca8d85d8cf89d5e632dfc00 100644
+--- a/backend/app/assessment_rules.py
++++ b/backend/app/assessment_rules.py
+@@ -7,6 +7,7 @@ Student declarations must never be presented as publisher verification.
+ from __future__ import annotations
+ 
+ from decimal import Decimal, ROUND_HALF_UP
++import math
+ import re
+ import unicodedata
+ from typing import Literal
+@@ -102,7 +103,7 @@ BUILTIN_RULES = [
+ ]
+ 
+ 
+-def validate_form(kind, form, file_ids):
++def validate_form(kind, form, file_ids, _task_requirements=None):
+     model = ScholarshipForm if kind == "scholarship" else MidtermForm
+     value = model.model_validate(form).model_dump()
+     if not file_ids:
+@@ -216,3 +217,32 @@ def preview(kind, form, rules):
+                             "weight": rules["weights"][name], "basis": "尚未完成语义审核"}
+                            for name in DIMENSIONS],
+             "warnings": ["等待模型提取年度报告事实或教师分项评分；未调用模型时不伪造审核分数。"]}
++
++
++def final_result(kind, body, rules):
++    from .annual_assessment import DIMENSIONS, js_round
++
++    if kind == "scholarship":
++        if set(body.scores) != set(SCORE_FIELDS) or body.dimensions:
++            raise ValueError("奖学金必须逐项填写全部10个小分")
++        for key, value in body.scores.items():
++            if not math.isfinite(value) or not 0 <= value <= SCORE_FIELDS[key][1]:
++                raise ValueError(f"{SCORE_FIELDS[key][0]}分数超出范围")
++        scores = {key: rounded(value) for key, value in body.scores.items()}
++        return {"source": "teacher", "rule_version": rules["version"], "scores": scores, **totals(scores)}
++    if body.scores or len(body.dimensions) != 8 or {d.name for d in body.dimensions} != set(DIMENSIONS):
++        raise ValueError("中期考核必须填写年度报告的八项指标")
++    by_name = {d.name: d for d in body.dimensions}
++    dimensions = []
++    for name in DIMENSIONS:
++        d = by_name[name]
++        cap = 49 if d.information <= 9 else 100
++        if name == "课程学习" and rules["targets"]["required_credits"] is None:
++            cap = min(cap, 79)
++        if d.target_status == "未达标" and name == "课程学习":
++            cap = min(cap, 59)
++        score = rounded(min(cap, d.information + d.target))
++        dimensions.append({**d.model_dump(), "score": score, "cap": cap, "weight": rules["weights"][name]})
++    total = js_round(sum(d["score"] * d["weight"] / 100 for d in dimensions))
++    return {"source": "teacher", "rule_version": rules["version"], "dimensions": dimensions,
++            "total": total, "suggested_conclusion": "合格" if total >= 60 else "不合格"}
+diff --git a/backend/app/auto_review.py b/backend/app/auto_review.py
+index 5f0101dfa17fe30b52a9f87a557390fbad428035..53f9d525a0e2bcc9d817148f66f3e528a9c39b35 100644
+--- a/backend/app/auto_review.py
++++ b/backend/app/auto_review.py
+@@ -1,7 +1,5 @@
+ """Deterministic routing of validated material reports, fenced to the current version."""
+ 
+-from sqlalchemy import select, update
+-from .db import User, AIJob, Submission, Decision, Outbox, Audit, uid
+ from .agent import Check, validate_evidence
+ 
+ 
+@@ -63,99 +61,3 @@ def assess(job):
+     if job.input_pack["snapshot"].get("late"):
+         return "exception", "逾期提交需机构核验"
+     return "passed", "Agent 材料审核通过"
+-
+-
+-def apply_auto_decision(session, job):
+-    if job.config.get("workflow") != "agent":
+-        return
+-    sub = session.get(Submission, job.submission_id)
+-    if (
+-        not sub
+-        or sub.current_version_id != job.version_id
+-        or sub.status != "pending_review"
+-    ):
+-        return
+-    latest = session.scalar(
+-        select(AIJob.id)
+-        .where(AIJob.submission_id == sub.id, AIJob.version_id == job.version_id)
+-        .order_by(AIJob.created_at.desc(), AIJob.id.desc())
+-        .limit(1)
+-    )
+-    if latest != job.id:
+-        return
+-    outcome, reason = assess(job)
+-    job.result = {**(job.result or {}), "routing": {"state": outcome, "reason": reason}}
+-    if outcome != "passed":
+-        return
+-    from .policy import relation
+-
+-    student = session.get(User, sub.student_id)
+-    reviewer = session.get(User, sub.reviewer_id)
+-    if (
+-        not student
+-        or not student.enabled
+-        or not reviewer
+-        or not reviewer.enabled
+-        or not relation(session, sub.reviewer_id, sub.student_id)
+-    ):
+-        job.result = {
+-            **job.result,
+-            "routing": {
+-                "state": "exception",
+-                "reason": "账号或指导授权已变化，需机构核验",
+-            },
+-        }
+-        return
+-    changed = session.execute(
+-        update(Submission)
+-        .where(
+-            Submission.id == sub.id,
+-            Submission.lock_version == sub.lock_version,
+-            Submission.current_version_id == job.version_id,
+-            Submission.status == "pending_review",
+-        )
+-        .values(status="approved", lock_version=Submission.lock_version + 1)
+-    )
+-    if changed.rowcount != 1:
+-        return
+-    agent = session.scalar(select(User).where(User.username == "__innograd_agent__"))
+-    if not agent:
+-        agent = User(
+-            id=uid(),
+-            username="__innograd_agent__",
+-            name="InnoGrad 审核 Agent",
+-            role="service",
+-            enabled=0,
+-            password_hash="disabled$disabled",
+-        )
+-        session.add(agent)
+-        session.flush()
+-    if agent.role != "service" or agent.enabled:
+-        raise ValueError("Invalid Agent service identity")
+-    decision = Decision(
+-        id=uid(),
+-        version_id=job.version_id,
+-        reviewer_id=agent.id,
+-        outcome="approved",
+-        opinion="Agent 审核通过：材料检查完整，证据可追溯。报告 " + job.id,
+-        actor_type="agent",
+-        ai_job_id=job.id,
+-    )
+-    session.add(decision)
+-    session.flush()
+-    session.add(
+-        Outbox(
+-            kind="review.approved",
+-            aggregate_id=sub.id,
+-            payload={
+-                "version_id": job.version_id,
+-                "decision_id": decision.id,
+-                "ai_job_id": job.id,
+-            },
+-        )
+-    )
+-    session.add(
+-        Audit(
+-            actor_id=agent.id, action="agent.review_approved", object_id=job.version_id
+-        )
+-    )
+diff --git a/backend/app/extensions.py b/backend/app/extensions.py
+deleted file mode 100644
+index 6987c523889d6f34a33afc008b1d1f6ee8829a7e..0000000000000000000000000000000000000000
+--- a/backend/app/extensions.py
++++ /dev/null
+@@ -1,440 +0,0 @@
+-"""Manual workflow completion and read-only AI review endpoints."""
+-
+-from datetime import datetime, timezone, timedelta
+-from typing import Literal
+-import hashlib
+-import json
+-import os
+-from fastapi import Depends, Request
+-from fastapi.responses import JSONResponse
+-from pydantic import Field
+-from sqlalchemy import select, update
+-from .db import (
+-    User,
+-    Submission,
+-    Version,
+-    Archive,
+-    Correction,
+-    ExportJob,
+-    AIJob,
+-    uid,
+-    now,
+-)
+-from .achievement_forms import ACHIEVEMENT_KINDS
+-from .policy import relation
+-
+-
+-def register(app, ctx):
+-    from .main import Input, Submit
+-    from .agent import job_config
+-
+-    db, auth, get_sub, error, audit, cas, replay, finish = (
+-        ctx[k]
+-        for k in (
+-            "db",
+-            "authenticated",
+-            "get_sub",
+-            "error",
+-            "audit",
+-            "cas",
+-            "replay",
+-            "finish",
+-        )
+-    )
+-
+-    class Reassign(Submit):
+-        reviewer_id: str
+-        reason: str = Field(min_length=1, max_length=2000)
+-
+-    class CorrectionInput(Submit):
+-        reason: str = Field(min_length=1, max_length=2000)
+-
+-    class CorrectionHandle(Submit):
+-        outcome: Literal["approve", "reject"]
+-        opinion: str = Field(min_length=1, max_length=2000)
+-
+-    class ExportInput(Input):
+-        submission_ids: list[str] = Field(min_length=1, max_length=100)
+-
+-    class RunInput(Input):
+-        version_id: str
+-
+-    @app.post("/api/v1/submissions/{ident}/reviewer")
+-    def reassign(
+-        ident: str,
+-        body: Reassign,
+-        request: Request,
+-        user=Depends(auth),
+-        session=Depends(db),
+-    ):
+-        sub = get_sub(session, user, ident)
+-        if user.role != "manager" or not relation(session, user.id, sub.student_id):
+-            error(403, "仅范围内管理教师可调整审核责任")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if sub.status not in ("pending_review", "returned"):
+-            error(409, "仅待复核或待补正材料可调整复核人")
+-        teacher = session.get(User, body.reviewer_id)
+-        if (
+-            not teacher
+-            or not teacher.enabled
+-            or teacher.role != "teacher"
+-            or not relation(session, teacher.id, sub.student_id)
+-        ):
+-            error(422, "复核人不在有效授权范围内")
+-        cas(session, sub, body.expected_lock_version, reviewer_id=teacher.id)
+-        # Immutable audit detail, independent of mutable reviewer pointer.
+-        from .db import ReviewChange
+-
+-        session.add(
+-            ReviewChange(
+-                submission_id=sub.id,
+-                reviewer_id=teacher.id,
+-                actor_id=user.id,
+-                reason=body.reason,
+-            )
+-        )
+-        audit(session, user, "reviewer.reassigned", sub.id)
+-        return finish(
+-            session,
+-            idem,
+-            {"reviewer_id": sub.reviewer_id, "lock_version": sub.lock_version},
+-        )
+-
+-    @app.post("/api/v1/submissions/{ident}/corrections", status_code=201)
+-    def request_correction(
+-        ident: str,
+-        body: CorrectionInput,
+-        request: Request,
+-        user=Depends(auth),
+-        session=Depends(db),
+-    ):
+-        sub = get_sub(session, user, ident)
+-        if user.role not in ("student", "teacher", "manager"):
+-            error(403, "没有更正申请权限")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if sub.status != "archived" or not sub.effective_archive_id:
+-            error(409, "仅已归档记录可申请更正")
+-        if session.scalar(
+-            select(Correction).where(
+-                Correction.submission_id == sub.id,
+-                Correction.status.in_(["pending", "opened"]),
+-            )
+-        ):
+-            error(409, "已有待处理或进行中的更正")
+-        cas(session, sub, body.expected_lock_version)
+-        row = Correction(
+-            id=uid(),
+-            submission_id=sub.id,
+-            archive_id=sub.effective_archive_id,
+-            requested_by=user.id,
+-            reason=body.reason,
+-        )
+-        session.add(row)
+-        audit(session, user, "correction.requested", row.id)
+-        return finish(
+-            session,
+-            idem,
+-            {"id": row.id, "status": "pending", "lock_version": sub.lock_version},
+-        )
+-
+-    @app.post("/api/v1/corrections/{ident}/handle")
+-    def handle_correction(
+-        ident: str,
+-        body: CorrectionHandle,
+-        request: Request,
+-        user=Depends(auth),
+-        session=Depends(db),
+-    ):
+-        row = session.get(Correction, ident)
+-        if not row:
+-            error(404, "更正申请不存在")
+-        sub = get_sub(session, user, row.submission_id)
+-        if user.role != "manager" or not relation(session, user.id, sub.student_id):
+-            error(403, "只有范围内管理教师可处理更正")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if (
+-            row.status != "pending"
+-            or sub.status != "archived"
+-            or sub.effective_archive_id != row.archive_id
+-        ):
+-            error(409, "更正或档案状态已变化")
+-        if body.outcome == "approve":
+-            archived = session.get(Archive, row.archive_id)
+-            original = session.get(Version, archived.version_id).snapshot
+-            draft = {
+-                "form": original["form"],
+-                "file_ids": original["file_ids"],
+-                "file_roles": original.get("file_roles", {}),
+-                "reference_ids": [
+-                    r["submission_id"] for r in original.get("references", [])
+-                ],
+-            }
+-            cas(
+-                session, sub, body.expected_lock_version, status="returned", draft=draft
+-            )
+-            row.status = "opened"
+-        else:
+-            cas(session, sub, body.expected_lock_version)
+-            row.status = "rejected"
+-        row.handled_by, row.opinion = user.id, body.opinion
+-        audit(session, user, "correction." + row.status, row.id)
+-        return finish(
+-            session, idem, {"status": row.status, "lock_version": sub.lock_version}
+-        )
+-
+-    @app.post("/api/v1/submissions/{ident}/updates")
+-    def paper_update(
+-        ident: str,
+-        body: CorrectionInput,
+-        request: Request,
+-        user=Depends(auth),
+-        session=Depends(db),
+-    ):
+-        sub = get_sub(session, user, ident, owner=True)
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if sub.kind not in ACHIEVEMENT_KINDS or sub.status != "archived":
+-            error(409, "仅已归档成果可发起正常进展更新")
+-        if session.scalar(
+-            select(Correction).where(
+-                Correction.submission_id == sub.id,
+-                Correction.status.in_(["pending", "opened"]),
+-            )
+-        ):
+-            error(409, "请先处理进行中的更正")
+-        original = session.get(
+-            Version, session.get(Archive, sub.effective_archive_id).version_id
+-        ).snapshot
+-        cas(
+-            session,
+-            sub,
+-            body.expected_lock_version,
+-            status="returned",
+-            draft={
+-                "form": original["form"],
+-                "file_ids": original["file_ids"],
+-                "file_roles": original.get("file_roles", {}),
+-                "reference_ids": [],
+-            },
+-        )
+-        from .db import ReviewChange
+-
+-        session.add(
+-            ReviewChange(
+-                submission_id=sub.id,
+-                reviewer_id=sub.reviewer_id,
+-                actor_id=user.id,
+-                reason="进展更新：" + body.reason,
+-            )
+-        )
+-        audit(session, user, f"{sub.kind}.update_opened", sub.id)
+-        return finish(
+-            session, idem, {"status": sub.status, "lock_version": sub.lock_version}
+-        )
+-
+-    @app.post("/api/v1/exports", status_code=202)
+-    def export(
+-        body: ExportInput, request: Request, user=Depends(auth), session=Depends(db)
+-    ):
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        manifest = []
+-        for ident in dict.fromkeys(body.submission_ids):
+-            sub = get_sub(session, user, ident)
+-            if not sub.effective_archive_id:
+-                error(422, "仅允许导出有效归档记录")
+-            manifest.append(
+-                {"submission_id": sub.id, "archive_id": sub.effective_archive_id}
+-            )
+-        row = ExportJob(
+-            id=uid(),
+-            requested_by=user.id,
+-            manifest=manifest,
+-            expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+-        )
+-        session.add(row)
+-        audit(session, user, "export.requested", row.id)
+-        return finish(session, idem, {"id": row.id, "status": "queued"})
+-
+-    def export_owned(ident, user, session):
+-        row = session.get(ExportJob, ident)
+-        if not row or row.requested_by != user.id:
+-            error(404, "导出任务不存在")
+-        if row.expires_at <= now():
+-            error(410, "导出已过期，请重新生成")
+-        # Check frozen manifest, not the current newest version.
+-        for item in row.manifest:
+-            get_sub(session, user, item["submission_id"])
+-        return row
+-
+-    @app.get("/api/v1/exports/{ident}")
+-    def export_status(ident: str, user=Depends(auth), session=Depends(db)):
+-        row = export_owned(ident, user, session)
+-        return {
+-            "id": row.id,
+-            "status": row.status,
+-            "error": row.error,
+-            "expires_at": row.expires_at,
+-        }
+-
+-    @app.get("/api/v1/exports/{ident}/download")
+-    def export_download(ident: str, user=Depends(auth), session=Depends(db)):
+-        row = export_owned(ident, user, session)
+-        if row.status != "succeeded":
+-            error(409, "导出尚未就绪或已被取消")
+-        audit(session, user, "export.downloaded", row.id)
+-        session.commit()
+-        return JSONResponse(
+-            row.result,
+-            headers={
+-                "Content-Disposition": f'attachment; filename="archive-{row.id}.json"',
+-                "Cache-Control": "no-store",
+-            },
+-        )
+-
+-    @app.get("/api/v1/ai/capabilities")
+-    def ai_capabilities(user=Depends(auth)):
+-        from .document_ocr import ocr_available
+-        try:
+-            config = job_config()
+-        except ValueError:
+-            return {
+-                "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+-                "mode": "configuration_error",
+-                "model_configured": False,
+-                "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+-                "ocr_configured": ocr_available(),
+-            }
+-        return {
+-            "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+-            "mode": config["mode"],
+-            "model_configured": config["mode"] in ("agent", "chat")
+-            and bool(config.get("base_url")),
+-            "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+-            "ocr_configured": ocr_available(),
+-        }
+-
+-    @app.post("/api/v1/submissions/{ident}/ai-jobs", status_code=202)
+-    def ai_run(
+-        ident: str,
+-        body: RunInput,
+-        request: Request,
+-        user=Depends(auth),
+-        session=Depends(db),
+-    ):
+-        sub = get_sub(session, user, ident)
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        version = session.get(Version, body.version_id)
+-        if not version or version.submission_id != sub.id:
+-            error(404, "提交版本不存在")
+-        # Internal storage keys never leave the processing adapter.
+-        from .db import File
+-
+-        files = []
+-        for fid in version.snapshot["file_ids"]:
+-            f = session.get(File, fid)
+-            files.append(
+-                {
+-                    "id": f.id,
+-                    "name": f.name,
+-                    "storage_key": f.storage_key,
+-                    "sha256": f.sha256,
+-                    "media_type": f.media_type,
+-                }
+-            )
+-        pack = {"version_id": version.id, "snapshot": version.snapshot, "files": files}
+-        digest = hashlib.sha256(
+-            json.dumps(pack, sort_keys=True, ensure_ascii=False).encode()
+-        ).hexdigest()
+-        try:
+-            config = job_config()
+-        except ValueError:
+-            error(422, "AI 服务配置不完整，请联系管理员")
+-        existing = session.scalar(select(AIJob).where(
+-            AIJob.version_id == version.id,
+-            AIJob.status.in_(["queued", "running"]),
+-        ).order_by(AIJob.created_at.desc()).limit(1))
+-        if existing:
+-            return finish(session, idem, {"id": existing.id, "status": existing.status})
+-        cas(session, sub, sub.lock_version)
+-        row = AIJob(
+-            id=uid(),
+-            submission_id=sub.id,
+-            version_id=version.id,
+-            requested_by=user.id,
+-            input_pack=pack,
+-            input_hash=digest,
+-            config=config,
+-        )
+-        session.add(row)
+-        audit(session, user, "ai.requested", row.id)
+-        return finish(session, idem, {"id": row.id, "status": "queued"})
+-
+-    @app.get("/api/v1/ai-jobs/{ident}")
+-    def ai_status(ident: str, user=Depends(auth), session=Depends(db)):
+-        row = session.get(AIJob, ident)
+-        if not row:
+-            error(404, "初审任务不存在")
+-        sub = get_sub(session, user, row.submission_id)
+-        from .db import Decision
+-
+-        used_for_archive = (
+-            session.scalar(select(Decision.id).where(Decision.ai_job_id == row.id))
+-            is not None
+-        )
+-        current = sub.current_version_id == row.version_id and (
+-            sub.status == "pending_review" or used_for_archive
+-        )
+-        from .submissions.queries import material_outcome
+-        from .auto_review import assess
+-        from .assessment_api import assessment_job_status
+-
+-        return {
+-            "institution_required": assess(row)[0] == "exception",
+-            "material_review": material_outcome(row),
+-            "id": row.id,
+-            "version_id": row.version_id,
+-            "status": assessment_job_status(row),
+-            "attempts": row.attempts,
+-            "mode": row.config["mode"],
+-            "result": row.result,
+-            "error": row.error,
+-            "historical_only": not current,
+-            "input_hash": row.input_hash,
+-        }
+-
+-    @app.post("/api/v1/ai-jobs/{ident}/cancel")
+-    def cancel_ai(
+-        ident: str, request: Request, user=Depends(auth), session=Depends(db)
+-    ):
+-        row = session.get(AIJob, ident)
+-        if not row:
+-            error(404, "初审任务不存在")
+-        sub = get_sub(session, user, row.submission_id)
+-        if (
+-            user.id not in (row.requested_by, sub.reviewer_id)
+-            and user.role != "manager"
+-        ):
+-            error(403, "无取消权限")
+-        old, idem = replay(session, request, user, {})
+-        if old is not None:
+-            return old
+-        changed = session.execute(
+-            update(AIJob)
+-            .where(AIJob.id == ident, AIJob.status.in_(["queued", "running"]))
+-            .values(status="cancelled", result=None, execution_token=None, finished_at=now())
+-        )
+-        if not changed.rowcount:
+-            error(409, "任务已经结束")
+-        audit(session, user, "ai.cancelled", ident)
+-        return finish(session, idem, {"status": "cancelled"})
+diff --git a/backend/app/jobs.py b/backend/app/jobs.py
+deleted file mode 100644
+index 1001dcd0053f82c53514ce388990d9729993d01d..0000000000000000000000000000000000000000
+--- a/backend/app/jobs.py
++++ /dev/null
+@@ -1,251 +0,0 @@
+-from datetime import datetime, timedelta, timezone
+-from pathlib import Path
+-import hashlib
+-import json
+-import os
+-import secrets
+-import time
+-import httpx
+-from pydantic import ValidationError
+-from sqlalchemy import select, update, or_, and_
+-from .db import (
+-    AIJob,
+-    File,
+-    ExportJob,
+-    User,
+-    Submission,
+-    Archive,
+-    Version,
+-    Audit,
+-    now,
+-    uid,
+-)
+-from .policy import can_read
+-from .agent import job_config, analyze
+-
+-
+-def enqueue_ai(session, sub, version, actor_id, automatic=False):
+-    files = []
+-    for fid in version.snapshot["file_ids"]:
+-        f = session.get(File, fid)
+-        files.append(
+-            {
+-                "id": f.id,
+-                "name": f.name,
+-                "storage_key": f.storage_key,
+-                "sha256": f.sha256,
+-                "media_type": f.media_type,
+-            }
+-        )
+-    pack = {"version_id": version.id, "snapshot": version.snapshot, "files": files}
+-    error = None
+-    try:
+-        config = job_config()
+-    except ValueError:
+-        if not automatic:
+-            raise
+-        config = {
+-            "mode": "disabled",
+-            "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+-        }
+-        error = "Agent 服务待配置或配置无效；材料已保存，配置完成后可重新启动审核"
+-    job = AIJob(
+-        id=uid(),
+-        submission_id=sub.id,
+-        version_id=version.id,
+-        requested_by=actor_id,
+-        input_pack=pack,
+-        input_hash=hashlib.sha256(
+-            json.dumps(pack, sort_keys=True, ensure_ascii=False).encode()
+-        ).hexdigest(),
+-        config=config,
+-        status="failed" if error else "queued",
+-        error=error,
+-    )
+-    session.add(job)
+-    return job
+-
+-
+-def process_exports(factory, limit=20):
+-    count = 0
+-    for _ in range(limit):
+-        with factory.begin() as session:
+-            row = session.scalar(
+-                select(ExportJob)
+-                .where(ExportJob.status == "queued")
+-                .order_by(ExportJob.created_at)
+-                .limit(1)
+-            )
+-            if not row:
+-                break
+-            claimed = session.execute(
+-                update(ExportJob)
+-                .where(ExportJob.id == row.id, ExportJob.status == "queued")
+-                .values(status="running")
+-            )
+-            if claimed.rowcount != 1:
+-                continue
+-            user = session.get(User, row.requested_by)
+-            records = []
+-            valid = row.expires_at > now()
+-            for item in row.manifest:
+-                sub = session.get(Submission, item["submission_id"])
+-                if not can_read(session, user, sub):
+-                    valid = False
+-                    break
+-                archive = session.get(Archive, item["archive_id"])
+-                version = session.get(Version, archive.version_id) if archive else None
+-                if not version or version.submission_id != sub.id:
+-                    valid = False
+-                    break
+-                files = []
+-                for fid in version.snapshot["file_ids"]:
+-                    file = session.get(File, fid)
+-                    files.append(
+-                        {
+-                            "file_id": file.id,
+-                            "name": file.name,
+-                            "sha256": file.sha256,
+-                            "size": file.size,
+-                        }
+-                    )
+-                records.append(
+-                    {
+-                        "submission_id": sub.id,
+-                        "archive_id": archive.id,
+-                        "version_id": version.id,
+-                        "version_number": version.number,
+-                        "snapshot": version.snapshot,
+-                        "files": files,
+-                    }
+-                )
+-            row.status = "succeeded" if valid else "cancelled"
+-            row.result = (
+-                {"schema_version": "1.0", "generated_at": now(), "records": records}
+-                if valid
+-                else None
+-            )
+-            row.error = None if valid else "权限已变化或任务过期，请重新申请"
+-            count += 1
+-    return count
+-
+-
+-def run_ai(factory, root=None, processor=None):
+-    """One attempt outside DB transaction. Expired leases recover, fenced writes reject late workers."""
+-    root = root or os.getenv("FILE_ROOT", "runtime/files")
+-    default_processor = processor is None
+-    processor = processor or analyze
+-    with factory.begin() as session:
+-        candidate = or_(
+-            AIJob.status == "queued",
+-            and_(AIJob.status == "running", AIJob.lease_until < now()),
+-        )
+-        job = session.scalar(
+-            select(AIJob)
+-            .where(candidate, AIJob.attempts < 3)
+-            .order_by(AIJob.created_at)
+-            .limit(1)
+-        )
+-        if not job:
+-            session.execute(
+-                update(AIJob)
+-                .where(
+-                    AIJob.status == "running",
+-                    AIJob.lease_until < now(),
+-                    AIJob.attempts >= 3,
+-                )
+-                .values(
+-                    status="failed",
+-                    error="执行中断超过恢复上限，需人工处理",
+-                    execution_token=None,
+-                    finished_at=now(),
+-                )
+-            )
+-            return False
+-        token = secrets.token_hex(24)
+-        result = session.execute(
+-            update(AIJob)
+-            .where(AIJob.id == job.id, candidate, AIJob.attempts < 3)
+-            .values(
+-                status="running",
+-                execution_token=token,
+-                attempts=AIJob.attempts + 1,
+-                lease_until=(
+-                    datetime.now(timezone.utc) + timedelta(minutes=15 if job.input_pack.get("snapshot", {}).get("requirements", {}).get("kind") in ("midterm", "scholarship") else 10)
+-                ).isoformat(),
+-            )
+-        )
+-        if result.rowcount != 1:
+-            return False
+-        ident, pack, config = job.id, job.input_pack, job.config
+-    started = time.monotonic()
+-    is_assessment = pack.get("snapshot", {}).get("requirements", {}).get("kind") in ("midterm", "scholarship")
+-    phases = []
+-    partial = {}
+-
+-    def progress(stage, **details):
+-        if not is_assessment:
+-            return
+-        phases.append({"stage": stage, "elapsed_seconds": round(time.monotonic() - started, 2), **details})
+-        partial.update({k: v for k, v in details.items() if k in ("ocr_pages", "limitations")})
+-        partial["progress"] = {"stage": stage, "updated_at": now(), "events": phases[-40:]}
+-        with factory.begin() as session:
+-            session.execute(update(AIJob).where(
+-                AIJob.id == ident, AIJob.status == "running", AIJob.execution_token == token
+-            ).values(result=dict(partial)))
+-
+-    try:
+-        progress("parsing")
+-        result = processor(pack, config, root, progress=progress) if default_processor else processor(pack, config, root)
+-        # Validate processor result even if adapter implementations are replaced later.
+-        from .agent import Check
+-
+-        if result.get("automatic_approval") is not False:
+-            raise ValueError("Invalid approval field")
+-        for check in result["checks"]:
+-            Check.model_validate(check)
+-        assessment_error = result.get("assessment_error")
+-        stage = "scoring_failed" if assessment_error else "completed"
+-        progress(stage)
+-        if is_assessment:
+-            result["progress"] = partial["progress"]
+-        values = {"status": "failed" if assessment_error else "succeeded", "result": result, "error": assessment_error}
+-    except Exception as exc:
+-        # Only expose fixed categories and HTTP status, never response or document content.
+-        if isinstance(exc, httpx.HTTPStatusError):
+-            reason = f"模型服务拒绝请求（HTTP {exc.response.status_code}）"
+-        elif isinstance(exc, httpx.TimeoutException):
+-            reason = "等待模型服务响应超时"
+-        elif isinstance(exc, httpx.TransportError):
+-            reason = "无法连接模型服务或连接中断"
+-        elif isinstance(exc, json.JSONDecodeError):
+-            reason = "模型返回内容无法解析为 JSON"
+-        elif isinstance(exc, (ValidationError, KeyError, IndexError)):
+-            reason = "审核响应缺少必需字段或格式不符"
+-        elif isinstance(exc, ValueError):
+-            reason = "审核数据或原文证据未通过校验"
+-        else:
+-            reason = "后台审核执行异常"
+-        values = {
+-            "status": "failed",
+-            "result": {**partial, "progress": {"stage": "scoring_failed", "events": phases[-40:]}} if is_assessment else None,
+-            "error": reason + "，请联系教师复核",
+-        }
+-    with factory.begin() as session:
+-        completed = session.execute(
+-            update(AIJob)
+-            .where(
+-                AIJob.id == ident,
+-                AIJob.status == "running",
+-                AIJob.execution_token == token,
+-            )
+-            .values(**values, finished_at=now(), execution_token=None, lease_until=None)
+-        )
+-        if completed.rowcount == 1:
+-            from .auto_review import apply_auto_decision
+-
+-            completed_job = session.get(AIJob, ident)
+-            session.refresh(completed_job)
+-            apply_auto_decision(session, completed_job)
+-    # Job completion, automatic decision, and outbox are committed together.
+-    return True
+diff --git a/backend/app/main.py b/backend/app/main.py
+index b40adcc5debdcf821c68be31c7b6b63ca916d207..b783140c44d0a8fc53fc7a6232cd5c7935a88941 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -226,8 +226,6 @@ def create_app(database_url=None, storage=None):
+         session.commit()
+         return result
+ 
+-    from .submissions.queries import serialize, submissions_page
+-
+     @app.exception_handler(IntegrityError)
+     async def integrity_error(request, exc):
+         return JSONResponse(
+@@ -441,394 +439,14 @@ def create_app(database_url=None, storage=None):
+                 )
+         return result
+ 
+-    @app.post("/api/v1/submissions", status_code=201)
+-    def create(
+-        body: CreateSubmission,
+-        request: Request,
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        if user.role != "student":
+-            error(403, "仅学生可创建本人材料")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if body.kind in ("annual", "scholarship", "midterm"):
+-            task = session.get(Task, body.task_id) if body.task_id else None
+-            if not task or not session.scalar(
+-                select(Assignment).where(
+-                    Assignment.task_id == task.id, Assignment.student_id == user.id
+-                )
+-            ):
+-                error(404, "没有该任务的提交资格")
+-            if body.kind != task.requirements.get("kind", "annual"):
+-                error(422, "材料类别与任务规则不一致")
+-            reviewer = task.reviewer_id
+-        else:
+-            if body.task_id:
+-                error(
+-                    422,
+-                    "论文申报不绑定年度任务"
+-                    if body.kind == "paper"
+-                    else "成果申报不绑定年度任务",
+-                )
+-            reviewer = body.reviewer_id
+-            teacher = session.get(User, reviewer) if reviewer else None
+-            if (
+-                not teacher
+-                or teacher.role != "teacher"
+-                or not relation(session, reviewer, user.id)
+-            ):
+-                error(422, "请选择有效指导范围内的复核教师")
+-        sub = Submission(
+-            id=uid(),
+-            student_id=user.id,
+-            kind=body.kind,
+-            task_id=body.task_id,
+-            reviewer_id=reviewer,
+-            draft={"form": {}, "file_ids": [], "file_roles": {}, "reference_ids": []},
+-        )
+-        session.add(sub)
+-        session.flush()
+-        audit(session, user, "submission.created", sub.id)
+-        return finish(session, idem, {"id": sub.id, "lock_version": 0})
+-
+-    @app.get("/api/v1/submissions")
+-    def listing(
+-        offset: int = 0,
+-        limit: int = 100,
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        if offset < 0 or limit < 1 or limit > 100:
+-            error(422, "分页参数无效")
+-        return submissions_page(session, user, offset, limit)
+-
+-    @app.get("/api/v1/submissions/{ident}")
+-    def detail(ident: str, user=Depends(authenticated), session=Depends(db)):
+-        return serialize(session, user, get_sub(session, user, ident))
+-
+-    @app.patch("/api/v1/submissions/{ident}/draft")
+-    def draft(
+-        ident: str, body: Draft, user=Depends(authenticated), session=Depends(db)
+-    ):
+-        sub = get_sub(session, user, ident, owner=True)
+-        if sub.status not in ("draft", "returned"):
+-            error(409, "当前状态不可修改工作稿")
+-        if len(json.dumps(body.form, ensure_ascii=False)) > 100000:
+-            error(422, "表单内容过大")
+-        try:
+-            file_roles = normalize_file_roles(
+-                body.file_ids, body.file_roles, kind=sub.kind
+-            )
+-        except ValueError as exc:
+-            error(422, str(exc))
+-        draft_payload = body.model_dump(exclude={"expected_lock_version"})
+-        draft_payload["file_roles"] = file_roles
+-        cas(
+-            session,
+-            sub,
+-            body.expected_lock_version,
+-            draft=draft_payload,
+-        )
+-        audit(session, user, "draft.saved", sub.id)
+-        session.commit()
+-        return {"lock_version": sub.lock_version}
+-
+-    @app.post("/api/v1/submissions/{ident}/files", status_code=201)
+-    async def upload(
+-        ident: str,
+-        file: UploadFile = Upload(...),
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        sub = get_sub(session, user, ident, owner=True)
+-        if sub.status not in ("draft", "returned"):
+-            error(409, "当前版本不可增加附件")
+-        data = await file.read(50 * 1024 * 1024 + 1)
+-        if not data or len(data) > 50 * 1024 * 1024:
+-            error(422, "文件为空或超过 50 MB")
+-        name = Path((file.filename or "file").replace("\\", "/")).name[:255]
+-        suffix = Path(name).suffix.lower()
+-        media = None
+-        if suffix == ".pdf" and data.startswith(b"%PDF-"):
+-            media = "application/pdf"
+-        elif suffix == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
+-            media = "image/png"
+-        elif suffix in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff"):
+-            media = "image/jpeg"
+-        elif suffix == ".docx":
+-            try:
+-                with zipfile.ZipFile(io.BytesIO(data)) as doc:
+-                    entries = doc.infolist()
+-                    if (
+-                        len(entries) <= 2000
+-                        and sum(i.file_size for i in entries) <= 200 * 1024 * 1024
+-                        and "word/document.xml" in doc.namelist()
+-                        and "[Content_Types].xml" in doc.namelist()
+-                    ):
+-                        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+-            except (zipfile.BadZipFile, OSError):
+-                pass
+-        if not media:
+-            error(422, "文件内容与允许格式不符")
+-        key = uid()
+-        path = root / key
+-        path.write_bytes(data)
+-        row = File(
+-            id=uid(),
+-            owner_id=user.id,
+-            submission_id=sub.id,
+-            name=name,
+-            media_type=media,
+-            storage_key=key,
+-            sha256=hashlib.sha256(data).hexdigest(),
+-            size=len(data),
+-        )
+-        session.add(row)
+-        audit(session, user, "file.uploaded", row.id)
+-        try:
+-            session.commit()
+-        except Exception:
+-            path.unlink(missing_ok=True)
+-            raise
+-        return {"id": row.id, "name": row.name, "status": row.status, "size": row.size}
+-
+-    @app.get("/api/v1/files/{ident}/download")
+-    def download(ident: str, user=Depends(authenticated), session=Depends(db)):
+-        row = session.get(File, ident)
+-        if not row:
+-            error(404, "文件不存在")
+-        sub = get_sub(session, user, row.submission_id)
+-        if user.id != sub.student_id:
+-            versions = session.scalars(
+-                select(Version).where(Version.submission_id == sub.id)
+-            ).all()
+-            if not any(ident in v.snapshot["file_ids"] for v in versions):
+-                error(404, "文件未进入可见提交版本")
+-        path = root / row.storage_key
+-        if not path.exists():
+-            error(404, "文件暂不可用，请联系维护人员")
+-        audit(session, user, "file.downloaded", row.id)
+-        session.commit()
+-        return FileResponse(
+-            path,
+-            filename=row.name,
+-            media_type=row.media_type,
+-            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+-        )
+-
+-    @app.post("/api/v1/submissions/{ident}/submit", status_code=202)
+-    def submit(
+-        ident: str,
+-        body: Submit,
+-        request: Request,
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        sub = get_sub(session, user, ident, owner=True)
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if sub.status not in ("draft", "returned"):
+-            error(409, "当前状态不能提交")
+-        draft = sub.draft
+-        form = draft.get("form", {})
+-        task = session.get(Task, sub.task_id) if sub.task_id else None
+-        ids = list(dict.fromkeys(draft.get("file_ids", [])))
+-        try:
+-            form = validate_submission_form(
+-                sub.kind, form, ids, task.requirements if task else None
+-            )
+-        except (ValueError, TypeError) as exc:
+-            error(422, str(exc))
+-        for fid in ids:
+-            row = session.get(File, fid)
+-            if (
+-                not row
+-                or row.submission_id != sub.id
+-                or row.owner_id != user.id
+-                or row.status != "ready"
+-                or not (root / row.storage_key).exists()
+-            ):
+-                error(422, "附件不可用或无权引用")
+-        refs = []
+-        for ref_id in dict.fromkeys(draft.get("reference_ids", [])):
+-            ref = get_sub(session, user, ref_id, owner=True)
+-            if ref.kind not in ACHIEVEMENT_KINDS or not ref.current_version_id:
+-                error(422, "只能引用本人已提交的成果")
+-            version_id = ref.current_version_id
+-            if ref.effective_archive_id:
+-                version_id = session.get(Archive, ref.effective_archive_id).version_id
+-            version = session.get(Version, version_id)
+-            refs.append(
+-                {
+-                    "submission_id": ref.id,
+-                    "kind": ref.kind,
+-                    "version_id": version.id,
+-                    "recognition": "archived"
+-                    if ref.effective_archive_id
+-                    else "unverified",
+-                    "form": version.snapshot["form"],
+-                }
+-            )
+-        requirements = (
+-            task.requirements if task else default_requirements_for_kind(sub.kind)
+-        )
+-        from .db import Correction
+-
+-        correction = session.scalar(
+-            select(Correction).where(
+-                Correction.submission_id == sub.id, Correction.status == "opened"
+-            )
+-        )
+-        number = (
+-            session.scalar(
+-                select(func.max(Version.number)).where(Version.submission_id == sub.id)
+-            )
+-            or 0
+-        ) + 1
+-        version = Version(
+-            id=uid(),
+-            submission_id=sub.id,
+-            number=number,
+-            snapshot={
+-                "review_workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+-                "correction_id": correction.id if correction else None,
+-                "form": form,
+-                "file_ids": ids,
+-                "file_roles": normalize_file_roles(
+-                    ids, draft.get("file_roles"), kind=sub.kind
+-                ),
+-                "references": refs,
+-                "requirements": requirements,
+-                "period": task.period if task else form.get("period") or None,
+-                "late": bool(task and now() > task.deadline),
+-            },
+-        )
+-        session.add(version)
+-        cas(
+-            session,
+-            sub,
+-            body.expected_lock_version,
+-            current_version_id=version.id,
+-            status="pending_review",
+-        )
+-        from .jobs import enqueue_ai
+-
+-        ai_job = enqueue_ai(session, sub, version, user.id, automatic=True)
+-        event = Outbox(
+-            id=uid(),
+-            kind="submission.version_created",
+-            aggregate_id=sub.id,
+-            payload={"version_id": version.id, "ai_job_id": ai_job.id},
+-        )
+-        session.add(event)
+-        audit(session, user, "version.submitted", version.id)
+-        return finish(
+-            session,
+-            idem,
+-            {
+-                "version_id": version.id,
+-                "number": number,
+-                "status": sub.status,
+-                "lock_version": sub.lock_version,
+-                "event_id": event.id,
+-                "ai_job_id": ai_job.id,
+-            },
+-        )
+-
+-    @app.post("/api/v1/submissions/{ident}/decision")
+-    def decide(
+-        ident: str,
+-        body: Review,
+-        request: Request,
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        sub = get_sub(session, user, ident)
+-        if sub.kind in ("scholarship", "midterm"):
+-            error(409, "请在奖学金/中期考核页面完成分项评分并提交评审结论")
+-        if not relation(session, user.id, sub.student_id) or not (
+-            user.role == "teacher"
+-            and sub.reviewer_id == user.id
+-            or user.role == "manager"
+-            and os.getenv("REVIEW_WORKFLOW") == "agent"
+-        ):
+-            error(403, "没有本次复核权限")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if sub.status != "pending_review" or sub.current_version_id != body.version_id:
+-            error(409, "该版本不再等待复核")
+-        if os.getenv("REVIEW_WORKFLOW", "manual") == "agent":
+-            from .db import AIJob
+-
+-            latest = session.scalar(
+-                select(AIJob)
+-                .where(
+-                    AIJob.submission_id == sub.id,
+-                    AIJob.version_id == sub.current_version_id,
+-                )
+-                .order_by(AIJob.created_at.desc(), AIJob.id.desc())
+-                .limit(1)
+-            )
+-            from .auto_review import assess
+-
+-            if not latest or assess(latest)[0] != "exception":
+-                error(409, "只有 Agent 发现异常、无法判断或执行失败的任务需要机构处理")
+-        decision = Decision(
+-            id=uid(),
+-            version_id=body.version_id,
+-            reviewer_id=user.id,
+-            outcome=body.outcome,
+-            opinion=body.opinion,
+-        )
+-        session.add(decision)
+-        cas(session, sub, body.expected_lock_version, status=body.outcome)
+-        if body.outcome == "approved":
+-            session.add(
+-                Outbox(
+-                    kind="review.approved",
+-                    aggregate_id=sub.id,
+-                    payload={"version_id": body.version_id, "decision_id": decision.id},
+-                )
+-            )
+-        audit(session, user, "review." + body.outcome, body.version_id)
+-        return finish(
+-            session,
+-            idem,
+-            {"id": decision.id, "status": sub.status, "lock_version": sub.lock_version},
+-        )
++    from .submissions import api as submissions_api, commands
+ 
+-    @app.get("/api/v1/events/{ident}")
+-    def event_status(ident: str, user=Depends(authenticated), session=Depends(db)):
+-        event = session.get(Outbox, ident)
+-        if not event:
+-            error(404, "事件不存在")
+-        get_sub(session, user, event.aggregate_id)
+-        return {"id": event.id, "kind": event.kind, "status": event.status}
++    @app.exception_handler(commands.CommandError)
++    async def command_error(request, exc):
++        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+ 
+-    from .extensions import register
+-
+-    register(
+-        app,
+-        {
+-            key: value
+-            for key, value in locals().copy().items()
+-            if key
+-            in (
+-                "db",
+-                "authenticated",
+-                "get_sub",
+-                "error",
+-                "audit",
+-                "cas",
+-                "replay",
+-                "finish",
+-            )
+-        },
+-    )
++    app.state.file_root = root
++    app.include_router(submissions_api.router)
+ 
+     from .workspace import register as register_workspace
+ 
+@@ -852,10 +470,6 @@ def create_app(database_url=None, storage=None):
+         },
+     )
+ 
+-    from .submissions.api import review_router
+-
+-    app.include_router(review_router(db, authenticated))
+-
+     from .workbench import workbench_router
+ 
+     app.include_router(workbench_router(db, authenticated, get_sub))
+@@ -875,10 +489,8 @@ def create_app(database_url=None, storage=None):
+ 
+     register_teacher_agent(app, {"db": db, "authenticated": authenticated})
+ 
+-    from .assessment_api import register as register_assessments
+-    register_assessments(app, {"db": db, "authenticated": authenticated,
+-        "get_sub": get_sub, "error": error, "audit": audit, "cas": cas,
+-        "replay": replay, "finish": finish})
++    from .assessment_api import router as assessment_router
++    app.include_router(assessment_router)
+ 
+     static = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+     if static.exists():
+diff --git a/backend/app/portraits.py b/backend/app/portraits.py
+index 421ea6b951d928b0e96e87b406a440422173cb7b..5d13cdad45bb80671baeef3150e4808e0b6680e8 100644
+--- a/backend/app/portraits.py
++++ b/backend/app/portraits.py
+@@ -171,10 +171,20 @@ def ensure_snapshot(session, archive, sub):
+                     else "human_approved_submission",
+                 }
+             )
+-    files = []
+-    for fid in version.snapshot["file_ids"]:
+-        item = session.get(File, fid)
+-        files.append({"file_id": fid, "name": item.name, "sha256": item.sha256})
++    ids = version.snapshot["file_ids"]
++    files_by_id = (
++        {row.id: row for row in session.scalars(select(File).where(File.id.in_(ids)))}
++        if ids
++        else {}
++    )
++    files = [
++        {
++            "file_id": fid,
++            "name": files_by_id[fid].name,
++            "sha256": files_by_id[fid].sha256,
++        }
++        for fid in ids
++    ]
+     row = PortraitSnapshot(
+         archive_id=archive.id,
+         rule_version=RULE_VERSION,
+diff --git a/backend/app/submissions/api.py b/backend/app/submissions/api.py
+index f8172c27caccf52a09d6336478c8a3b0710e42a2..acae07e94d25295524b67e5dc8ceee622ebe868e 100644
+--- a/backend/app/submissions/api.py
++++ b/backend/app/submissions/api.py
+@@ -1,13 +1,613 @@
+-from fastapi import APIRouter, Depends
++import hashlib
++import io
++import json
++import os
++import zipfile
++from datetime import datetime, timedelta, timezone
++from pathlib import Path
++from typing import Literal
+ 
+-from .queries import review_queue
++from fastapi import APIRouter, Depends, Request, UploadFile
++from fastapi import File as Upload
++from fastapi.responses import FileResponse, JSONResponse
++from pydantic import Field
++from sqlalchemy import select, update
+ 
++from ..access import (
++    Input,
++    audit,
++    authenticated,
++    error,
++    finish,
++    get_session,
++    get_sub,
++    relation,
++    replay,
++)
++from ..agent import job_config
++from ..assessment_rules import ASSESSMENT_KINDS
++from ..document_ocr import ocr_available
++from ..db import (
++    AIJob,
++    Assignment,
++    ExportJob,
++    File,
++    Outbox,
++    Submission,
++    Task,
++    User,
++    Version,
++    now,
++    uid,
++)
++from . import commands
++from .commands import cas
++from ..achievement_forms import SubmissionKind
++from ..paper_materials import AttachmentRole, normalize_file_roles
++from .queries import assessment_job_status, review_queue, serialize, submissions_page
+ 
+-def review_router(db, auth):
+-    router = APIRouter()
++router = APIRouter()
+ 
+-    @router.get("/api/v1/review-queue")
+-    def queue(user=Depends(auth), session=Depends(db)):
+-        return review_queue(session, user)
+ 
+-    return router
++@router.get("/api/v1/review-queue")
++def queue(user=Depends(authenticated), session=Depends(get_session)):
++    return review_queue(session, user)
++
++
++@router.get("/api/v1/submissions")
++def listing(
++    offset: int = 0,
++    limit: int = 100,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if offset < 0 or limit < 1 or limit > 100:
++        error(422, "分页参数无效")
++    return submissions_page(session, user, offset, limit)
++
++
++@router.get("/api/v1/submissions/{ident}")
++def detail(ident: str, user=Depends(authenticated), session=Depends(get_session)):
++    return serialize(session, user, get_sub(session, user, ident))
++
++
++class CreateSubmission(Input):
++    kind: SubmissionKind
++    task_id: str | None = None
++    reviewer_id: str | None = None
++
++
++class Draft(Input):
++    expected_lock_version: int = Field(ge=0)
++    form: dict
++    file_ids: list[str] = Field(default_factory=list, max_length=30)
++    file_roles: dict[str, AttachmentRole] = Field(default_factory=dict)
++    reference_ids: list[str] = Field(default_factory=list, max_length=100)
++
++
++class Submit(Input):
++    expected_lock_version: int = Field(ge=0)
++
++
++class Review(Submit):
++    version_id: str
++    outcome: Literal["approved", "returned"]
++    opinion: str = Field(min_length=1, max_length=5000)
++
++
++@router.post("/api/v1/submissions", status_code=201)
++def create(
++    body: CreateSubmission,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if user.role != "student":
++        error(403, "仅学生可创建本人材料")
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    if body.kind == "annual" or body.kind in ASSESSMENT_KINDS:
++        task = session.get(Task, body.task_id) if body.task_id else None
++        if not task or not session.scalar(
++            select(Assignment).where(
++                Assignment.task_id == task.id, Assignment.student_id == user.id
++            )
++        ):
++            error(404, "没有该任务的提交资格")
++        if body.kind != task.requirements.get("kind", "annual"):
++            error(422, "材料类别与任务规则不一致")
++        reviewer = task.reviewer_id
++    else:
++        if body.task_id:
++            error(
++                422,
++                "论文申报不绑定年度任务"
++                if body.kind == "paper"
++                else "成果申报不绑定年度任务",
++            )
++        reviewer = body.reviewer_id
++        teacher = session.get(User, reviewer) if reviewer else None
++        if (
++            not teacher
++            or teacher.role != "teacher"
++            or not relation(session, reviewer, user.id)
++        ):
++            error(422, "请选择有效指导范围内的复核教师")
++    sub = Submission(
++        id=uid(),
++        student_id=user.id,
++        kind=body.kind,
++        task_id=body.task_id,
++        reviewer_id=reviewer,
++        draft={"form": {}, "file_ids": [], "file_roles": {}, "reference_ids": []},
++    )
++    session.add(sub)
++    session.flush()
++    audit(session, user, "submission.created", sub.id)
++    return finish(session, idem, {"id": sub.id, "lock_version": 0})
++
++
++@router.patch("/api/v1/submissions/{ident}/draft")
++def draft(
++    ident: str, body: Draft, user=Depends(authenticated), session=Depends(get_session)
++):
++    sub = get_sub(session, user, ident, owner=True)
++    if sub.status not in ("draft", "returned"):
++        error(409, "当前状态不可修改工作稿")
++    if len(json.dumps(body.form, ensure_ascii=False)) > 100000:
++        error(422, "表单内容过大")
++    try:
++        file_roles = normalize_file_roles(body.file_ids, body.file_roles, kind=sub.kind)
++    except ValueError as exc:
++        error(422, str(exc))
++    draft_payload = body.model_dump(exclude={"expected_lock_version"})
++    draft_payload["file_roles"] = file_roles
++    cas(
++        session,
++        sub,
++        body.expected_lock_version,
++        draft=draft_payload,
++    )
++    audit(session, user, "draft.saved", sub.id)
++    session.commit()
++    return {"lock_version": sub.lock_version}
++
++
++@router.post("/api/v1/submissions/{ident}/files", status_code=201)
++async def upload(
++    ident: str,
++    request: Request,
++    file: UploadFile = Upload(...),
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    sub = get_sub(session, user, ident, owner=True)
++    if sub.status not in ("draft", "returned"):
++        error(409, "当前版本不可增加附件")
++    data = await file.read(50 * 1024 * 1024 + 1)
++    if not data or len(data) > 50 * 1024 * 1024:
++        error(422, "文件为空或超过 50 MB")
++    name = Path((file.filename or "file").replace("\\", "/")).name[:255]
++    suffix = Path(name).suffix.lower()
++    media = None
++    if suffix == ".pdf" and data.startswith(b"%PDF-"):
++        media = "application/pdf"
++    elif suffix == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
++        media = "image/png"
++    elif suffix in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff"):
++        media = "image/jpeg"
++    elif suffix == ".docx":
++        try:
++            with zipfile.ZipFile(io.BytesIO(data)) as doc:
++                entries = doc.infolist()
++                if (
++                    len(entries) <= 2000
++                    and sum(i.file_size for i in entries) <= 200 * 1024 * 1024
++                    and "word/document.xml" in doc.namelist()
++                    and "[Content_Types].xml" in doc.namelist()
++                ):
++                    media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
++        except (zipfile.BadZipFile, OSError):
++            pass
++    if not media:
++        error(422, "文件内容与允许格式不符")
++    key = uid()
++    path = request.app.state.file_root / key
++    path.write_bytes(data)
++    row = File(
++        id=uid(),
++        owner_id=user.id,
++        submission_id=sub.id,
++        name=name,
++        media_type=media,
++        storage_key=key,
++        sha256=hashlib.sha256(data).hexdigest(),
++        size=len(data),
++    )
++    session.add(row)
++    audit(session, user, "file.uploaded", row.id)
++    try:
++        session.commit()
++    except Exception:
++        path.unlink(missing_ok=True)
++        raise
++    return {"id": row.id, "name": row.name, "status": row.status, "size": row.size}
++
++
++@router.get("/api/v1/files/{ident}/download")
++def download(
++    ident: str,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    row = session.get(File, ident)
++    if not row:
++        error(404, "文件不存在")
++    sub = get_sub(session, user, row.submission_id)
++    if user.id != sub.student_id:
++        versions = session.scalars(
++            select(Version).where(Version.submission_id == sub.id)
++        ).all()
++        if not any(ident in v.snapshot["file_ids"] for v in versions):
++            error(404, "文件未进入可见提交版本")
++    path = request.app.state.file_root / row.storage_key
++    if not path.exists():
++        error(404, "文件暂不可用，请联系维护人员")
++    audit(session, user, "file.downloaded", row.id)
++    session.commit()
++    return FileResponse(
++        path,
++        filename=row.name,
++        media_type=row.media_type,
++        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
++    )
++
++
++@router.post("/api/v1/submissions/{ident}/submit", status_code=202)
++def submit(
++    ident: str,
++    body: Submit,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    get_sub(session, user, ident, owner=True)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    result = commands.submit(
++        session, user, ident, body.expected_lock_version, request.app.state.file_root
++    )
++    return finish(session, idem, result)
++
++
++@router.post("/api/v1/submissions/{ident}/decision")
++def decide(
++    ident: str,
++    body: Review,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    commands.reviewer_submission(session, user, ident)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    result = commands.decide(
++        session,
++        user,
++        ident,
++        body.expected_lock_version,
++        body.version_id,
++        body.outcome,
++        body.opinion,
++    )
++    return finish(session, idem, result)
++
++
++@router.get("/api/v1/events/{ident}")
++def event_status(ident: str, user=Depends(authenticated), session=Depends(get_session)):
++    event = session.get(Outbox, ident)
++    if not event:
++        error(404, "事件不存在")
++    get_sub(session, user, event.aggregate_id)
++    return {"id": event.id, "kind": event.kind, "status": event.status}
++
++
++class Reassign(Submit):
++    reviewer_id: str
++    reason: str = Field(min_length=1, max_length=2000)
++
++
++class CorrectionInput(Submit):
++    reason: str = Field(min_length=1, max_length=2000)
++
++
++class CorrectionHandle(Submit):
++    outcome: Literal["approve", "reject"]
++    opinion: str = Field(min_length=1, max_length=2000)
++
++
++class ExportInput(Input):
++    submission_ids: list[str] = Field(min_length=1, max_length=100)
++
++
++class RunInput(Input):
++    version_id: str
++
++
++@router.post("/api/v1/submissions/{ident}/reviewer")
++def reassign(
++    ident: str,
++    body: Reassign,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    sub = get_sub(session, user, ident)
++    if user.role != "manager" or not relation(session, user.id, sub.student_id):
++        error(403, "仅范围内管理教师可调整审核责任")
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    if sub.status not in ("pending_review", "returned"):
++        error(409, "仅待复核或待补正材料可调整复核人")
++    teacher = session.get(User, body.reviewer_id)
++    if (
++        not teacher
++        or not teacher.enabled
++        or teacher.role != "teacher"
++        or not relation(session, teacher.id, sub.student_id)
++    ):
++        error(422, "复核人不在有效授权范围内")
++    cas(session, sub, body.expected_lock_version, reviewer_id=teacher.id)
++    # Immutable audit detail, independent of mutable reviewer pointer.
++    from ..db import ReviewChange
++
++    session.add(
++        ReviewChange(
++            submission_id=sub.id,
++            reviewer_id=teacher.id,
++            actor_id=user.id,
++            reason=body.reason,
++        )
++    )
++    audit(session, user, "reviewer.reassigned", sub.id)
++    return finish(
++        session,
++        idem,
++        {"reviewer_id": sub.reviewer_id, "lock_version": sub.lock_version},
++    )
++
++
++@router.post("/api/v1/submissions/{ident}/corrections", status_code=201)
++def request_correction(
++    ident: str,
++    body: CorrectionInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    commands.correction_request_submission(session, user, ident)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    result = commands.request_correction(
++        session, user, ident, body.expected_lock_version, body.reason
++    )
++    return finish(session, idem, result)
++
++
++@router.post("/api/v1/corrections/{ident}/handle")
++def handle_correction(
++    ident: str,
++    body: CorrectionHandle,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    commands.managed_correction(session, user, ident)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    result = commands.handle_correction(
++        session,
++        user,
++        ident,
++        body.expected_lock_version,
++        body.outcome,
++        body.opinion,
++    )
++    return finish(session, idem, result)
++
++
++@router.post("/api/v1/submissions/{ident}/updates")
++def paper_update(
++    ident: str,
++    body: CorrectionInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    get_sub(session, user, ident, owner=True)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    result = commands.open_progress_update(
++        session, user, ident, body.expected_lock_version, body.reason
++    )
++    return finish(session, idem, result)
++
++
++@router.post("/api/v1/exports", status_code=202)
++def export(
++    body: ExportInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    submissions = [
++        get_sub(session, user, ident) for ident in dict.fromkeys(body.submission_ids)
++    ]
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    manifest = []
++    for sub in submissions:
++        if not sub.effective_archive_id:
++            error(422, "仅允许导出有效归档记录")
++        manifest.append(
++            {"submission_id": sub.id, "archive_id": sub.effective_archive_id}
++        )
++    row = ExportJob(
++        id=uid(),
++        requested_by=user.id,
++        manifest=manifest,
++        expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
++    )
++    session.add(row)
++    audit(session, user, "export.requested", row.id)
++    return finish(session, idem, {"id": row.id, "status": "queued"})
++
++
++def export_owned(ident, user, session):
++    row = session.get(ExportJob, ident)
++    if not row or row.requested_by != user.id:
++        error(404, "导出任务不存在")
++    if row.expires_at <= now():
++        error(410, "导出已过期，请重新生成")
++    # Check frozen manifest, not the current newest version.
++    for item in row.manifest:
++        get_sub(session, user, item["submission_id"])
++    return row
++
++
++@router.get("/api/v1/exports/{ident}")
++def export_status(
++    ident: str, user=Depends(authenticated), session=Depends(get_session)
++):
++    row = export_owned(ident, user, session)
++    return {
++        "id": row.id,
++        "status": row.status,
++        "error": row.error,
++        "expires_at": row.expires_at,
++    }
++
++
++@router.get("/api/v1/exports/{ident}/download")
++def export_download(
++    ident: str, user=Depends(authenticated), session=Depends(get_session)
++):
++    row = export_owned(ident, user, session)
++    if row.status != "succeeded":
++        error(409, "导出尚未就绪或已被取消")
++    audit(session, user, "export.downloaded", row.id)
++    session.commit()
++    return JSONResponse(
++        row.result,
++        headers={
++            "Content-Disposition": f'attachment; filename="archive-{row.id}.json"',
++            "Cache-Control": "no-store",
++        },
++    )
++
++
++@router.get("/api/v1/ai/capabilities")
++def ai_capabilities(user=Depends(authenticated)):
++    try:
++        config = job_config()
++    except ValueError:
++        return {
++            "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
++            "mode": "configuration_error",
++            "model_configured": False,
++            "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
++            "ocr_configured": ocr_available(),
++        }
++    return {
++        "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
++        "mode": config["mode"],
++        "model_configured": config["mode"] in ("agent", "chat")
++        and bool(config.get("base_url")),
++        "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
++        "ocr_configured": ocr_available(),
++    }
++
++
++@router.post("/api/v1/submissions/{ident}/ai-jobs", status_code=202)
++def ai_run(
++    ident: str,
++    body: RunInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    get_sub(session, user, ident)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    result = commands.rerun_review(session, user, ident, body.version_id)
++    return finish(session, idem, result)
++
++
++@router.get("/api/v1/ai-jobs/{ident}")
++def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_session)):
++    row = session.get(AIJob, ident)
++    if not row:
++        error(404, "初审任务不存在")
++    sub = get_sub(session, user, row.submission_id)
++    from ..db import Decision
++
++    used_for_archive = (
++        session.scalar(select(Decision.id).where(Decision.ai_job_id == row.id))
++        is not None
++    )
++    current = sub.current_version_id == row.version_id and (
++        sub.status == "pending_review" or used_for_archive
++    )
++    from ..auto_review import assess
++    from .queries import material_outcome
++
++    return {
++        "institution_required": assess(row)[0] == "exception",
++        "material_review": material_outcome(row),
++        "id": row.id,
++        "version_id": row.version_id,
++        "status": assessment_job_status(row),
++        "attempts": row.attempts,
++        "mode": row.config["mode"],
++        "result": row.result,
++        "error": row.error,
++        "historical_only": not current,
++        "input_hash": row.input_hash,
++    }
++
++
++@router.post("/api/v1/ai-jobs/{ident}/cancel")
++def cancel_ai(
++    ident: str,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    row = session.get(AIJob, ident)
++    if not row:
++        error(404, "初审任务不存在")
++    sub = get_sub(session, user, row.submission_id)
++    if user.id not in (row.requested_by, sub.reviewer_id) and user.role != "manager":
++        error(403, "无取消权限")
++    old, idem = replay(session, request, user, {})
++    if old is not None:
++        return old
++    changed = session.execute(
++        update(AIJob)
++        .where(AIJob.id == ident, AIJob.status.in_(["queued", "running"]))
++        .values(status="cancelled", result=None, execution_token=None, finished_at=now())
++    )
++    if not changed.rowcount:
++        error(409, "任务已经结束")
++    audit(session, user, "ai.cancelled", ident)
++    return finish(session, idem, {"status": "cancelled"})
+diff --git a/backend/app/submissions/commands.py b/backend/app/submissions/commands.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ccc7a8953fda660f64fa14b4e66e1a19cffe1e03
+--- /dev/null
++++ b/backend/app/submissions/commands.py
+@@ -0,0 +1,635 @@
++"""Transactional submission writes shared by HTTP and the worker."""
++
++import hashlib
++import json
++import os
++
++from sqlalchemy import func, select, update
++from sqlalchemy.exc import IntegrityError
++
++from ..access import can_read, relation
++from ..agent import job_config
++from ..assessment_rules import ASSESSMENT_KINDS, final_result
++from ..db import (
++    AIJob,
++    Archive,
++    AssessmentReview,
++    Audit,
++    Correction,
++    Decision,
++    File,
++    Outbox,
++    ReviewChange,
++    Submission,
++    Task,
++    User,
++    Version,
++    now,
++    uid,
++)
++from ..paper_materials import normalize_file_roles
++from ..achievement_forms import (
++    ACHIEVEMENT_KINDS,
++    default_requirements_for_kind,
++    validate_submission_form,
++)
++from .queries import latest_review_job, latest_suggestion
++
++
++class CommandError(Exception):
++    def __init__(self, status_code, detail):
++        super().__init__(detail)
++        self.status_code = status_code
++        self.detail = detail
++
++
++def _update_submission(session, sub, expected, *conditions, **values):
++    if sub.lock_version != expected:
++        return False
++    result = session.execute(
++        update(Submission)
++        .where(
++            Submission.id == sub.id, Submission.lock_version == expected, *conditions
++        )
++        .values(lock_version=expected + 1, **values)
++        .execution_options(synchronize_session="fetch")
++    )
++    return result.rowcount == 1
++
++
++def cas(session, sub, expected, **values):
++    if not _update_submission(session, sub, expected, **values):
++        raise CommandError(409, "版本已变化，请刷新后重试")
++
++
++def _files_by_id(session, ids):
++    if not ids:
++        return {}
++    return {
++        row.id: row for row in session.scalars(select(File).where(File.id.in_(ids)))
++    }
++
++
++def _review_job(sub, version, actor_id, files, *, on_submit=False):
++    pack = {
++        "version_id": version.id,
++        "snapshot": version.snapshot,
++        "files": [
++            {
++                "id": row.id,
++                "name": row.name,
++                "storage_key": row.storage_key,
++                "sha256": row.sha256,
++                "media_type": row.media_type,
++            }
++            for row in files
++        ],
++    }
++    error = None
++    try:
++        config = job_config()
++    except ValueError as exc:
++        if not on_submit:
++            raise CommandError(422, "AI 服务配置不完整，请联系管理员") from exc
++        config = {"mode": "disabled", "workflow": version.snapshot["review_workflow"]}
++        error = "Agent 服务待配置或配置无效；材料已保存，配置完成后可重新启动审核"
++    return AIJob(
++        id=uid(),
++        submission_id=sub.id,
++        version_id=version.id,
++        requested_by=actor_id,
++        input_pack=pack,
++        input_hash=hashlib.sha256(
++            json.dumps(pack, sort_keys=True, ensure_ascii=False).encode()
++        ).hexdigest(),
++        config=config,
++        status="failed" if error else "queued",
++        error=error,
++    )
++
++
++def _visible_submission(session, actor, submission_id, *, owner=False):
++    current_actor = session.get(User, actor.id, populate_existing=True)
++    sub = session.get(Submission, submission_id, populate_existing=True)
++    if not can_read(session, current_actor, sub) or (
++        owner and sub.student_id != actor.id
++    ):
++        raise CommandError(404, "记录不存在或无权访问")
++    return sub, current_actor
++
++
++def submit(session, actor, submission_id, expected_lock, root):
++    sub, actor = _visible_submission(session, actor, submission_id, owner=True)
++    actor_id = actor.id
++    if sub.status not in ("draft", "returned"):
++        raise CommandError(409, "当前状态不能提交")
++    draft = sub.draft
++    task = session.get(Task, sub.task_id) if sub.task_id else None
++    ids = list(dict.fromkeys(draft.get("file_ids", [])))
++    try:
++        form = validate_submission_form(
++            sub.kind,
++            draft.get("form", {}),
++            ids,
++            task.requirements if task else None,
++        )
++    except (ValueError, TypeError) as exc:
++        raise CommandError(422, str(exc)) from exc
++    files = _files_by_id(session, ids)
++    for fid in ids:
++        row = files.get(fid)
++        if (
++            not row
++            or row.submission_id != sub.id
++            or row.owner_id != actor_id
++            or row.status != "ready"
++            or not (root / row.storage_key).exists()
++        ):
++            raise CommandError(422, "附件不可用或无权引用")
++
++    refs = []
++    for ref_id in dict.fromkeys(draft.get("reference_ids", [])):
++        ref = session.get(Submission, ref_id)
++        if not ref or ref.student_id != actor_id:
++            raise CommandError(404, "记录不存在或无权访问")
++        if ref.kind not in ACHIEVEMENT_KINDS or not ref.current_version_id:
++            raise CommandError(422, "只能引用本人已提交的成果")
++        version_id = ref.current_version_id
++        if ref.effective_archive_id:
++            version_id = session.get(Archive, ref.effective_archive_id).version_id
++        version = session.get(Version, version_id)
++        refs.append(
++            {
++                "submission_id": ref.id,
++                "kind": ref.kind,
++                "version_id": version.id,
++                "recognition": "archived" if ref.effective_archive_id else "unverified",
++                "form": version.snapshot["form"],
++            }
++        )
++
++    correction_id = session.scalar(
++        select(Correction.id).where(
++            Correction.submission_id == sub.id,
++            Correction.status == "opened",
++        )
++    )
++    number = (
++        session.scalar(
++            select(func.max(Version.number)).where(Version.submission_id == sub.id)
++        )
++        or 0
++    ) + 1
++    version = Version(
++        id=uid(),
++        submission_id=sub.id,
++        number=number,
++        snapshot={
++            "review_workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
++            "correction_id": correction_id,
++            "form": form,
++            "file_ids": ids,
++            "file_roles": normalize_file_roles(
++                ids, draft.get("file_roles"), kind=sub.kind
++            ),
++            "references": refs,
++            "requirements": task.requirements
++            if task
++            else default_requirements_for_kind(sub.kind),
++            "period": task.period if task else form.get("period") or None,
++            "late": bool(task and now() > task.deadline),
++        },
++    )
++    cas(
++        session,
++        sub,
++        expected_lock,
++        current_version_id=version.id,
++        status="pending_review",
++    )
++    session.add(version)
++    session.flush()
++    job = _review_job(
++        sub, version, actor_id, [files[fid] for fid in ids], on_submit=True
++    )
++    event = Outbox(
++        id=uid(),
++        kind="submission.version_created",
++        aggregate_id=sub.id,
++        payload={"version_id": version.id, "ai_job_id": job.id},
++    )
++    session.add_all(
++        [
++            job,
++            event,
++            Audit(actor_id=actor_id, action="version.submitted", object_id=version.id),
++        ]
++    )
++    return {
++        "version_id": version.id,
++        "number": number,
++        "status": sub.status,
++        "lock_version": sub.lock_version,
++        "event_id": event.id,
++        "ai_job_id": job.id,
++    }
++
++
++def rerun_review(session, actor, submission_id, version_id):
++    sub, actor = _visible_submission(session, actor, submission_id)
++    actor_id = actor.id
++    version = session.get(Version, version_id)
++    if not version or version.submission_id != sub.id:
++        raise CommandError(404, "提交版本不存在")
++    if sub.kind in ASSESSMENT_KINDS:
++        active = session.scalar(
++            latest_review_job(sub.id, version.id).where(
++                AIJob.status.in_(("queued", "running"))
++            )
++        )
++        if active:
++            return {"id": active.id, "status": active.status}
++    ids = version.snapshot["file_ids"]
++    files = _files_by_id(session, ids)
++    job = _review_job(sub, version, actor_id, [files[fid] for fid in ids])
++    cas(session, sub, sub.lock_version)
++    session.add_all(
++        [job, Audit(actor_id=actor_id, action="ai.requested", object_id=job.id)]
++    )
++    return {"id": job.id, "status": "queued"}
++
++
++def reviewer_submission(session, actor, submission_id):
++    sub, actor = _visible_submission(session, actor, submission_id)
++    if sub.kind in ASSESSMENT_KINDS:
++        raise CommandError(409, "请在奖学金/中期考核页面完成分项评分并提交评审结论")
++    if not (
++        actor.role == "teacher"
++        and sub.reviewer_id == actor.id
++        or actor.role == "manager"
++        and os.getenv("REVIEW_WORKFLOW") == "agent"
++    ):
++        raise CommandError(403, "没有本次复核权限")
++    return sub
++
++
++def assessment_reviewer(session, actor, submission_id):
++    sub, actor = _visible_submission(session, actor, submission_id)
++    if sub.kind not in ASSESSMENT_KINDS:
++        raise CommandError(422, "材料类别不支持此评审")
++    if actor.role != "teacher" or sub.reviewer_id != actor.id:
++        raise CommandError(403, "只有任务指定且仍有指导权限的复核教师可核定评分")
++    return sub
++
++
++def confirm_assessment(session, actor, submission_id, body):
++    sub = assessment_reviewer(session, actor, submission_id)
++    if sub.current_version_id != body.version_id or sub.status != "pending_review":
++        raise CommandError(409, "版本已变化或已处理，请刷新")
++    version = session.get(Version, body.version_id)
++    result = {}
++    conclusion = "returned"
++    if body.outcome == "approved":
++        try:
++            result = final_result(sub.kind, body, version.snapshot["requirements"])
++        except ValueError as exc:
++            raise CommandError(422, str(exc)) from exc
++        if sub.kind == "scholarship":
++            conclusion = "scored"
++        else:
++            conclusion = "passed" if result["total"] >= 60 else "failed"
++    result["original_suggestion"], _ = latest_suggestion(session, sub, version)
++    decision = _record_decision(
++        session,
++        sub,
++        body.expected_lock_version,
++        version.id,
++        body.outcome,
++        f"[{conclusion}] {body.note}",
++        actor_id=actor.id,
++        audit_action="assessment." + conclusion,
++    )
++    if decision is None:
++        raise CommandError(409, "版本已变化，请刷新后重试")
++    review = AssessmentReview(
++        id=uid(),
++        version_id=version.id,
++        reviewer_id=actor.id,
++        conclusion=conclusion,
++        result=result,
++        note=body.note,
++    )
++    session.add(review)
++    return {
++        "id": review.id,
++        "conclusion": conclusion,
++        "result": result,
++        "lock_version": sub.lock_version,
++    }
++
++
++def decide(session, actor, submission_id, expected_lock, version_id, outcome, opinion):
++    sub = reviewer_submission(session, actor, submission_id)
++    if outcome not in ("approved", "returned"):
++        raise CommandError(422, "复核结论无效")
++    if sub.status != "pending_review" or sub.current_version_id != version_id:
++        raise CommandError(409, "该版本不再等待复核")
++    if os.getenv("REVIEW_WORKFLOW", "manual") == "agent":
++        from ..auto_review import assess
++
++        latest = session.scalar(latest_review_job(sub.id, version_id))
++        if not latest or assess(latest)[0] != "exception":
++            raise CommandError(
++                409, "只有 Agent 发现异常、无法判断或执行失败的任务需要机构处理"
++            )
++    decision = _record_decision(
++        session,
++        sub,
++        expected_lock,
++        version_id,
++        outcome,
++        opinion,
++        actor_id=actor.id,
++    )
++    if decision is None:
++        raise CommandError(409, "版本已变化，请刷新后重试")
++    return {"id": decision.id, "status": sub.status, "lock_version": sub.lock_version}
++
++
++def _agent_identity(session):
++    agent = session.scalar(select(User).where(User.username == "__innograd_agent__"))
++    if agent is None:
++        try:
++            with session.begin_nested():
++                agent = User(
++                    id=uid(),
++                    username="__innograd_agent__",
++                    name="InnoGrad 审核 Agent",
++                    role="service",
++                    enabled=0,
++                    password_hash="disabled$disabled",
++                )
++                session.add(agent)
++        except IntegrityError:
++            agent = session.scalar(
++                select(User).where(User.username == "__innograd_agent__")
++            )
++            if agent is None:
++                raise
++    if agent.role != "service" or agent.enabled:
++        raise ValueError("Invalid Agent service identity")
++    return agent.id
++
++
++def _record_decision(
++    session,
++    sub,
++    expected_lock,
++    version_id,
++    outcome,
++    opinion,
++    *,
++    actor_id=None,
++    job_id=None,
++    audit_action=None,
++):
++    if not _update_submission(
++        session,
++        sub,
++        expected_lock,
++        Submission.current_version_id == version_id,
++        Submission.status == "pending_review",
++        status=outcome,
++    ):
++        return None
++    if job_id is not None:
++        actor_id = _agent_identity(session)
++    decision = Decision(
++        id=uid(),
++        version_id=version_id,
++        reviewer_id=actor_id,
++        outcome=outcome,
++        opinion=opinion,
++        actor_type="agent" if job_id is not None else "human",
++        ai_job_id=job_id,
++    )
++    session.add(decision)
++    if outcome == "approved":
++        payload = {"version_id": version_id, "decision_id": decision.id}
++        if job_id is not None:
++            payload["ai_job_id"] = job_id
++        session.add(
++            Outbox(kind="review.approved", aggregate_id=sub.id, payload=payload)
++        )
++    action = "agent.review_approved" if job_id is not None else f"review.{outcome}"
++    session.add(
++        Audit(actor_id=actor_id, action=audit_action or action, object_id=version_id)
++    )
++    return decision
++
++
++def apply_auto_decision(session, job):
++    from ..auto_review import assess
++
++    if job.config.get("workflow") != "agent":
++        return
++    sub = session.get(Submission, job.submission_id)
++    if (
++        not sub
++        or sub.kind in ASSESSMENT_KINDS
++        or sub.current_version_id != job.version_id
++        or sub.status != "pending_review"
++    ):
++        return
++    latest = session.scalar(
++        latest_review_job(sub.id, job.version_id).with_only_columns(AIJob.id)
++    )
++    if latest != job.id:
++        return
++    outcome, reason = assess(job)
++    job.result = {**(job.result or {}), "routing": {"state": outcome, "reason": reason}}
++    if outcome != "passed":
++        return
++    student = session.get(User, sub.student_id)
++    reviewer = session.get(User, sub.reviewer_id)
++    if (
++        not student
++        or not student.enabled
++        or not reviewer
++        or not reviewer.enabled
++        or not relation(session, sub.reviewer_id, sub.student_id)
++    ):
++        job.result = {
++            **job.result,
++            "routing": {
++                "state": "exception",
++                "reason": "账号或指导授权已变化，需机构核验",
++            },
++        }
++        return
++    _record_decision(
++        session,
++        sub,
++        sub.lock_version,
++        job.version_id,
++        "approved",
++        "Agent 审核通过：材料检查完整，证据可追溯。报告 " + job.id,
++        job_id=job.id,
++    )
++
++
++def _active_correction(session, submission_id):
++    return session.scalar(
++        select(Correction.id).where(
++            Correction.submission_id == submission_id,
++            Correction.status.in_(("pending", "opened")),
++        )
++    )
++
++
++def correction_request_submission(session, actor, submission_id):
++    sub, actor = _visible_submission(session, actor, submission_id)
++    if actor.role not in ("student", "teacher", "manager"):
++        raise CommandError(403, "没有更正申请权限")
++    return sub
++
++
++def request_correction(session, actor, submission_id, expected_lock, reason):
++    sub = correction_request_submission(session, actor, submission_id)
++    actor_id = actor.id
++    if sub.status != "archived" or not sub.effective_archive_id:
++        raise CommandError(409, "仅已归档记录可申请更正")
++    if _active_correction(session, sub.id):
++        raise CommandError(409, "已有待处理或进行中的更正")
++    cas(session, sub, expected_lock)
++    row = Correction(
++        id=uid(),
++        submission_id=sub.id,
++        archive_id=sub.effective_archive_id,
++        requested_by=actor_id,
++        reason=reason,
++    )
++    session.add_all(
++        [
++            row,
++            Audit(actor_id=actor_id, action="correction.requested", object_id=row.id),
++        ]
++    )
++    return {"id": row.id, "status": "pending", "lock_version": sub.lock_version}
++
++
++def _archive_draft(session, archive_id, *, keep_references):
++    archive = session.get(Archive, archive_id)
++    snapshot = session.get(Version, archive.version_id).snapshot
++    return {
++        "form": snapshot["form"],
++        "file_ids": snapshot["file_ids"],
++        "file_roles": snapshot.get("file_roles", {}),
++        "reference_ids": [
++            item["submission_id"] for item in snapshot.get("references", [])
++        ]
++        if keep_references
++        else [],
++    }
++
++
++def managed_correction(session, actor, correction_id):
++    row = session.get(Correction, correction_id, populate_existing=True)
++    if row is None:
++        raise CommandError(404, "更正申请不存在")
++    sub, actor = _visible_submission(session, actor, row.submission_id)
++    if actor.role != "manager":
++        raise CommandError(403, "只有范围内管理教师可处理更正")
++    return sub, row
++
++
++def handle_correction(session, actor, correction_id, expected_lock, outcome, opinion):
++    sub, row = managed_correction(session, actor, correction_id)
++    if outcome not in ("approve", "reject"):
++        raise CommandError(422, "更正处理结论无效")
++    actor_id = actor.id
++    if (
++        row.status != "pending"
++        or sub.status != "archived"
++        or sub.effective_archive_id != row.archive_id
++    ):
++        raise CommandError(409, "更正或档案状态已变化")
++    if outcome == "approve":
++        draft = _archive_draft(session, row.archive_id, keep_references=True)
++        cas(session, sub, expected_lock, status="returned", draft=draft)
++        row.status = "opened"
++    else:
++        cas(session, sub, expected_lock)
++        row.status = "rejected"
++    row.handled_by, row.opinion = actor_id, opinion
++    session.add(
++        Audit(actor_id=actor_id, action=f"correction.{row.status}", object_id=row.id)
++    )
++    return {"status": row.status, "lock_version": sub.lock_version}
++
++
++def open_progress_update(session, actor, submission_id, expected_lock, reason):
++    sub, actor = _visible_submission(session, actor, submission_id, owner=True)
++    actor_id = actor.id
++    if sub.kind not in ACHIEVEMENT_KINDS or sub.status != "archived":
++        raise CommandError(409, "仅已归档成果可发起正常进展更新")
++    if _active_correction(session, sub.id):
++        raise CommandError(409, "请先处理进行中的更正")
++    draft = _archive_draft(session, sub.effective_archive_id, keep_references=False)
++    cas(session, sub, expected_lock, status="returned", draft=draft)
++    session.add_all(
++        [
++            ReviewChange(
++                submission_id=sub.id,
++                reviewer_id=sub.reviewer_id,
++                actor_id=actor_id,
++                reason="进展更新：" + reason,
++            ),
++            Audit(
++                actor_id=actor_id, action=f"{sub.kind}.update_opened", object_id=sub.id
++            ),
++        ]
++    )
++    return {"status": sub.status, "lock_version": sub.lock_version}
++
++
++def archive_approved(session, event):
++    from ..portraits import ensure_snapshot
++
++    decision = session.get(Decision, event.payload["decision_id"])
++    version = session.get(Version, event.payload["version_id"])
++    if (
++        not decision
++        or decision.outcome != "approved"
++        or not version
++        or decision.version_id != version.id
++        or version.submission_id != event.aggregate_id
++    ):
++        raise ValueError("Invalid archive event")
++    sub = session.get(Submission, event.aggregate_id)
++    archive = session.scalar(select(Archive).where(Archive.version_id == version.id))
++    if not archive:
++        archive = Archive(id=uid(), version_id=version.id, decision_id=decision.id)
++        session.add(archive)
++        session.flush()
++    changed = session.execute(
++        update(Submission)
++        .where(
++            Submission.id == sub.id,
++            Submission.current_version_id == version.id,
++            Submission.status == "approved",
++        )
++        .values(
++            status="archived",
++            effective_archive_id=archive.id,
++            lock_version=Submission.lock_version + 1,
++        )
++    )
++    correction_id = version.snapshot.get("correction_id")
++    if correction_id and changed.rowcount == 1:
++        session.execute(
++            update(Correction)
++            .where(Correction.id == correction_id, Correction.status == "opened")
++            .values(status="completed")
++        )
++    ensure_snapshot(session, archive, sub)
+diff --git a/backend/app/submissions/queries.py b/backend/app/submissions/queries.py
+index 48c99f2336faedb95b051ce5efb3d954f08331b7..9832208bd2e5d6eee06bf2f1c2f70b8fc4a8e06f 100644
+--- a/backend/app/submissions/queries.py
++++ b/backend/app/submissions/queries.py
+@@ -4,8 +4,8 @@ from collections import defaultdict
+ 
+ from sqlalchemy import and_, func, select
+ 
+-from ..policy import supervised_students
+-from ..auto_review import assess
++from ..access import supervised_students
++from ..assessment_rules import preview
+ from ..db import (
+     AIJob,
+     Archive,
+@@ -16,6 +16,35 @@ from ..db import (
+     Submission,
+     Version,
+ )
++from ..auto_review import assess
++
++
++def latest_review_job(submission_id, version_id):
++    return (
++        select(AIJob)
++        .where(AIJob.submission_id == submission_id, AIJob.version_id == version_id)
++        .order_by(AIJob.created_at.desc(), AIJob.id.desc())
++        .limit(1)
++    )
++
++
++def latest_suggestion(session, sub, version):
++    job = session.scalar(latest_review_job(sub.id, version.id))
++    if (
++        job
++        and assessment_job_status(job) == "succeeded"
++        and (job.result or {}).get("assessment")
++    ):
++        return job.result["assessment"], job
++    snapshot = version.snapshot
++    return preview(sub.kind, snapshot["form"], snapshot["requirements"]), job
++
++
++def assessment_job_status(job):
++    # Older jobs stored processing success even when scoring failed.
++    if job.status == "succeeded" and (job.result or {}).get("assessment_error"):
++        return "failed"
++    return job.status
+ 
+ 
+ def material_outcome(job):
+@@ -103,7 +132,7 @@ def queue_entry(sid, vid, status, job):
+         "submission_id": sid,
+         "version_id": vid,
+         "job_id": job.id if job else None,
+-        "job_status": job.status if job else None,
++        "job_status": assessment_job_status(job) if job else None,
+         "simulation": bool(job and job.config.get("simulation")),
+         "mode": job.config.get("mode") if job else None,
+         "outcome": material_outcome(job),
+@@ -257,7 +286,7 @@ def _record(
+         ai_jobs=[
+             dict(
+                 id=j.id,
+-                status=j.status,
++                status=assessment_job_status(j),
+                 version_id=j.version_id,
+                 mode=j.config["mode"],
+             )
+diff --git a/backend/app/worker.py b/backend/app/worker.py
+index 4445b7b042cec330679adf05e22e779f2924e890..d1d92dda67217442762ae51737e4a00143aaa751 100644
+--- a/backend/app/worker.py
++++ b/backend/app/worker.py
+@@ -1,9 +1,262 @@
+ """Outbox/exports use short DB transactions; AI execution runs outside transactions."""
+ 
+ import argparse
++import json
++import os
++import secrets
+ import time
+-from sqlalchemy import select, update
+-from .db import Outbox, Submission, Decision, Archive, Correction, Version, uid, connect
++from datetime import datetime, timedelta, timezone
++
++import httpx
++from pydantic import ValidationError
++from sqlalchemy import and_, or_, select, update
++
++from .access import can_read
++from .assessment_rules import ASSESSMENT_KINDS
++from .db import (
++    AIJob,
++    Archive,
++    AssessmentReview,
++    ExportJob,
++    File,
++    Outbox,
++    Submission,
++    User,
++    Version,
++    connect,
++    now,
++)
++from .agent import Check, analyze
++from .submissions import commands
++
++
++def process_exports(factory, limit=20):
++    count = 0
++    for _ in range(limit):
++        with factory.begin() as session:
++            row = session.scalar(
++                select(ExportJob)
++                .where(ExportJob.status == "queued")
++                .order_by(ExportJob.created_at)
++                .limit(1)
++            )
++            if not row:
++                break
++            claimed = session.execute(
++                update(ExportJob)
++                .where(ExportJob.id == row.id, ExportJob.status == "queued")
++                .values(status="running")
++            )
++            if claimed.rowcount != 1:
++                continue
++            user = session.get(User, row.requested_by)
++            records = []
++            valid = row.expires_at > now()
++            for item in row.manifest:
++                sub = session.get(Submission, item["submission_id"])
++                if not can_read(session, user, sub):
++                    valid = False
++                    break
++                archive = session.get(Archive, item["archive_id"])
++                version = session.get(Version, archive.version_id) if archive else None
++                if not version or version.submission_id != sub.id:
++                    valid = False
++                    break
++                files = []
++                for fid in version.snapshot["file_ids"]:
++                    file = session.get(File, fid)
++                    files.append(
++                        {
++                            "file_id": file.id,
++                            "name": file.name,
++                            "sha256": file.sha256,
++                            "size": file.size,
++                        }
++                    )
++                record = {
++                    "submission_id": sub.id,
++                    "archive_id": archive.id,
++                    "version_id": version.id,
++                    "version_number": version.number,
++                    "snapshot": version.snapshot,
++                    "files": files,
++                }
++                if sub.kind in ASSESSMENT_KINDS:
++                    review = session.scalar(
++                        select(AssessmentReview).where(
++                            AssessmentReview.version_id == version.id
++                        )
++                    )
++                    if review and review.conclusion != "returned":
++                        record["assessment"] = {
++                            "conclusion": review.conclusion,
++                            "note": review.note,
++                            "result": {
++                                key: value
++                                for key, value in review.result.items()
++                                if key != "original_suggestion"
++                            },
++                        }
++                records.append(record)
++            row.status = "succeeded" if valid else "cancelled"
++            row.result = (
++                {"schema_version": "1.0", "generated_at": now(), "records": records}
++                if valid
++                else None
++            )
++            row.error = None if valid else "权限已变化或任务过期，请重新申请"
++            count += 1
++    return count
++
++
++def run_ai(factory, root=None, processor=None):
++    """One attempt outside DB transaction. Expired leases recover, fenced writes reject late workers."""
++    root = root or os.getenv("FILE_ROOT", "runtime/files")
++    with factory.begin() as session:
++        candidate = or_(
++            AIJob.status == "queued",
++            and_(AIJob.status == "running", AIJob.lease_until < now()),
++        )
++        job = session.scalar(
++            select(AIJob)
++            .where(candidate, AIJob.attempts < 3)
++            .order_by(AIJob.created_at)
++            .limit(1)
++        )
++        if not job:
++            session.execute(
++                update(AIJob)
++                .where(
++                    AIJob.status == "running",
++                    AIJob.lease_until < now(),
++                    AIJob.attempts >= 3,
++                )
++                .values(
++                    status="failed",
++                    error="执行中断超过恢复上限，需人工处理",
++                    execution_token=None,
++                    finished_at=now(),
++                )
++            )
++            return False
++        is_assessment = (
++            job.input_pack.get("snapshot", {}).get("requirements", {}).get("kind")
++            in ASSESSMENT_KINDS
++        )
++        token = secrets.token_hex(24)
++        result = session.execute(
++            update(AIJob)
++            .where(AIJob.id == job.id, candidate, AIJob.attempts < 3)
++            .values(
++                status="running",
++                execution_token=token,
++                attempts=AIJob.attempts + 1,
++                lease_until=(
++                    datetime.now(timezone.utc)
++                    + timedelta(minutes=15 if is_assessment else 10)
++                ).isoformat(),
++            )
++        )
++        if result.rowcount != 1:
++            return False
++        ident, pack, config = job.id, job.input_pack, job.config
++    started = time.monotonic()
++    phases = []
++    partial = {}
++
++    def progress(stage, **details):
++        if not is_assessment:
++            return
++        phases.append(
++            {
++                "stage": stage,
++                "elapsed_seconds": round(time.monotonic() - started, 2),
++                **details,
++            }
++        )
++        partial.update(
++            {k: v for k, v in details.items() if k in ("ocr_pages", "limitations")}
++        )
++        partial["progress"] = {
++            "stage": stage,
++            "updated_at": now(),
++            "events": phases[-40:],
++        }
++        with factory.begin() as session:
++            session.execute(
++                update(AIJob)
++                .where(
++                    AIJob.id == ident,
++                    AIJob.status == "running",
++                    AIJob.execution_token == token,
++                )
++                .values(result=dict(partial))
++            )
++
++    try:
++        progress("parsing")
++        if processor is None:
++            result = analyze(
++                pack, config, root, progress=progress if is_assessment else None
++            )
++        else:
++            result = processor(pack, config, root)
++        # Validate processor result even if adapter implementations are replaced later.
++        if result.get("automatic_approval") is not False:
++            raise ValueError("Invalid approval field")
++        for check in result["checks"]:
++            Check.model_validate(check)
++        assessment_error = result.get("assessment_error")
++        stage = "scoring_failed" if assessment_error else "completed"
++        progress(stage)
++        if is_assessment:
++            result["progress"] = partial["progress"]
++        values = {
++            "status": "failed" if assessment_error else "succeeded",
++            "result": result,
++            "error": assessment_error,
++        }
++    except Exception as exc:
++        # Only expose fixed categories and HTTP status, never response or document content.
++        if isinstance(exc, httpx.HTTPStatusError):
++            reason = f"模型服务拒绝请求（HTTP {exc.response.status_code}）"
++        elif isinstance(exc, httpx.TimeoutException):
++            reason = "等待模型服务响应超时"
++        elif isinstance(exc, httpx.TransportError):
++            reason = "无法连接模型服务或连接中断"
++        elif isinstance(exc, json.JSONDecodeError):
++            reason = "模型返回内容无法解析为 JSON"
++        elif isinstance(exc, (ValidationError, KeyError, IndexError)):
++            reason = "审核响应缺少必需字段或格式不符"
++        elif isinstance(exc, ValueError):
++            reason = "审核数据或原文证据未通过校验"
++        else:
++            reason = "后台审核执行异常"
++        values = {
++            "status": "failed",
++            "result": {
++                **partial,
++                "progress": {"stage": "scoring_failed", "events": phases[-40:]},
++            }
++            if is_assessment
++            else None,
++            "error": reason + "，请联系教师复核",
++        }
++    with factory.begin() as session:
++        completed = session.execute(
++            update(AIJob)
++            .where(
++                AIJob.id == ident,
++                AIJob.status == "running",
++                AIJob.execution_token == token,
++            )
++            .values(**values, finished_at=now(), execution_token=None, lease_until=None)
++        )
++        if completed.rowcount == 1:
++            completed_job = session.get(AIJob, ident)
++            commands.apply_auto_decision(session, completed_job)
++    # Job completion, automatic decision, and outbox are committed together.
++    return True
+ 
+ 
+ def drain(factory, limit=100):
+@@ -26,49 +279,7 @@ def drain(factory, limit=100):
+             if claimed.rowcount != 1:
+                 continue
+             if event.kind == "review.approved":
+-                sub = session.get(Submission, event.aggregate_id)
+-                decision = session.get(Decision, event.payload["decision_id"])
+-                if (
+-                    not decision
+-                    or decision.outcome != "approved"
+-                    or decision.version_id != event.payload["version_id"]
+-                ):
+-                    raise ValueError("Invalid archive event")
+-                archive = session.scalar(
+-                    select(Archive).where(Archive.version_id == decision.version_id)
+-                )
+-                if not archive:
+-                    archive = Archive(
+-                        id=uid(),
+-                        version_id=decision.version_id,
+-                        decision_id=decision.id,
+-                    )
+-                    session.add(archive)
+-                    session.flush()
+-                changed = session.execute(
+-                    update(Submission)
+-                    .where(
+-                        Submission.id == sub.id,
+-                        Submission.current_version_id == decision.version_id,
+-                        Submission.status == "approved",
+-                    )
+-                    .values(
+-                        status="archived",
+-                        effective_archive_id=archive.id,
+-                        lock_version=Submission.lock_version + 1,
+-                    )
+-                )
+-                version = session.get(Version, decision.version_id)
+-                cid = version.snapshot.get("correction_id")
+-                if cid and changed.rowcount == 1:
+-                    session.execute(
+-                        update(Correction)
+-                        .where(Correction.id == cid, Correction.status == "opened")
+-                        .values(status="completed")
+-                    )
+-                from .portraits import ensure_snapshot
+-
+-                ensure_snapshot(session, archive, sub)
++                commands.archive_approved(session, event)
+             elif event.kind != "submission.version_created":
+                 raise ValueError("Unknown event kind")
+             # Submitted events acknowledge manual routing; no fictitious AI success.
+@@ -85,7 +296,6 @@ def main():
+     parser.add_argument("--once", action="store_true")
+     args = parser.parse_args()
+     _, factory = connect()
+-    from .jobs import process_exports, run_ai
+     import logging
+ 
+     while True:
+diff --git a/backend/benchmarks/approvals.py b/backend/benchmarks/approvals.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..340a17a13aa11d12c251a630f2ad2faa4c99d8c8
+--- /dev/null
++++ b/backend/benchmarks/approvals.py
+@@ -0,0 +1,352 @@
++"""Measure submit, rerun, decision and one outbox archive with fresh SQLite records."""
++
++import argparse
++import json
++import os
++import statistics
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++from time import perf_counter_ns
++from uuid import uuid4
++
++
++def run(backend, repetitions, batch_size):
++    sys.path.insert(0, str(Path(backend).resolve()))
++    from app import worker
++    from app.db import AIJob, Archive, Base, Decision, Outbox, PortraitSnapshot
++    from app.main import create_app
++    from app.seed import seed
++    from app.worker import drain
++
++    if hasattr(worker, "run_ai"):
++        run_ai = worker.run_ai
++    else:
++        from app.jobs import run_ai
++    from fastapi.testclient import TestClient
++    from sqlalchemy import event, select
++
++    os.environ.update(
++        AI_MODE="rules", REVIEW_WORKFLOW="manual", TEACHER_AGENT_MODE="rules"
++    )
++    with tempfile.TemporaryDirectory() as folder:
++        os.chdir(folder)
++        app = create_app(f"sqlite:///{folder}/bench.db", Path(folder, "files"))
++        Base.metadata.create_all(app.state.engine)
++        accounts = seed(app.state.sessions)
++        with TestClient(app) as student, TestClient(app) as teacher:
++            for client, user in ((student, "student1"), (teacher, "teacher")):
++                response = (
++                    client.post(
++                        "/api/v1/auth/login",
++                        json={"username": user, "password": accounts[user]},
++                    )
++                    .raise_for_status()
++                    .json()
++                )
++                client.headers["X-CSRF-Token"] = response["csrf_token"]
++            reviewer = response["user"]["id"]
++
++            def post(client, path, status, **body):
++                response = client.post(
++                    path, json=body, headers={"Idempotency-Key": str(uuid4())}
++                )
++                assert response.status_code == status, response.text
++                return response.json()
++
++            def capture(operation):
++                statements = []
++
++                def count(conn, cursor, statement, parameters, context, executemany):
++                    statements.append(statement.split()[0].upper())
++
++                if trace in (True, "active"):
++                    event.listen(app.state.engine, "before_cursor_execute", count)
++                start = perf_counter_ns()
++                try:
++                    result = operation()
++                    elapsed = (perf_counter_ns() - start) / 1e6
++                finally:
++                    if trace in (True, "active"):
++                        event.remove(app.state.engine, "before_cursor_execute", count)
++                metrics.append(
++                    [
++                        elapsed,
++                        len(statements),
++                        sum(
++                            word in {"UPDATE", "INSERT", "DELETE"}
++                            for word in statements
++                        ),
++                    ]
++                )
++                return result
++
++            def complete_next(job_id):
++                # The worker claims and commits the job. Model and OCR time are outside this benchmark.
++                assert run_ai(
++                    app.state.sessions,
++                    processor=lambda *_: {"automatic_approval": False, "checks": []},
++                )
++                with app.state.sessions() as session:
++                    assert session.get(AIJob, job_id).status == "succeeded"
++
++            def workflow(attachments, *, archive_now=True, probe_active=False):
++                ident = post(
++                    student,
++                    "/api/v1/submissions",
++                    201,
++                    kind="paper",
++                    reviewer_id=reviewer,
++                )["id"]
++                url = f"/api/v1/submissions/{ident}"
++                files = [
++                    student.post(
++                        url + "/files",
++                        files={
++                            "file": (
++                                f"proof-{i}.pdf",
++                                f"%PDF-1.7 fixture {i}".encode(),
++                                "application/pdf",
++                            ),
++                        },
++                    )
++                    .raise_for_status()
++                    .json()["id"]
++                    for i in range(attachments)
++                ]
++                files.reverse()
++                student.patch(
++                    url + "/draft",
++                    json={
++                        "expected_lock_version": 0,
++                        "form": {
++                            "title": "测试论文",
++                            "contribution": "实验设计",
++                            "publication_status": "accepted",
++                            "acceptance_date": "2026-10-20",
++                        },
++                        "file_ids": files,
++                    },
++                ).raise_for_status()
++                metrics.clear()
++                submitted = capture(
++                    lambda: post(student, url + "/submit", 202, expected_lock_version=1)
++                )
++                vid = submitted["version_id"]
++                original_id = submitted["ai_job_id"]
++                if not probe_active:
++                    complete_next(original_id)
++                rerun = capture(
++                    lambda: post(teacher, url + "/ai-jobs", 202, version_id=vid)
++                )
++                lock = student.get(url).raise_for_status().json()["lock_version"]
++                reused = rerun["id"] == original_id
++                if probe_active:
++                    complete_next(original_id)
++                    if not reused:
++                        complete_next(rerun["id"])
++                    assert drain(app.state.sessions, limit=1) == 1
++                    return {
++                        "operation": "active_rerun",
++                        "reused": reused,
++                        "lock_before": submitted["lock_version"],
++                        "lock_after": lock,
++                        "sql": metrics[-1][1],
++                        "write_sql": metrics[-1][2],
++                    }
++                assert not reused
++                if not archive_now:
++                    with app.state.sessions.begin() as session:
++                        session.get(Outbox, submitted["event_id"]).status = "done"
++                approval = capture(
++                    lambda: post(
++                        teacher,
++                        url + "/decision",
++                        200,
++                        version_id=vid,
++                        expected_lock_version=lock,
++                        outcome="approved",
++                        opinion="材料完整",
++                    )
++                )
++                assert approval["status"] == "approved"
++                complete_next(rerun["id"])
++                if not archive_now:
++                    return url, submitted, rerun, approval, files
++                assert drain(app.state.sessions, limit=1) == 1
++                with app.state.sessions() as session:
++                    assert session.get(Outbox, submitted["event_id"]).status == "done"
++                assert capture(lambda: drain(app.state.sessions, limit=1)) == 1
++                verify(url, submitted, rerun, approval, files)
++                return list(metrics)
++
++            def verify(url, submitted, rerun, approval, files):
++                vid = submitted["version_id"]
++                detail = student.get(url).raise_for_status().json()
++                assert detail["status"] == "archived"
++                assert detail["effective_archive"]["version_id"] == vid
++                with app.state.sessions() as session:
++                    archive = session.get(Archive, detail["effective_archive_id"])
++                    assert archive.decision_id == approval["id"]
++                    assert session.get(Decision, approval["id"]).version_id == vid
++                    assert session.get(Outbox, submitted["event_id"]).status == "done"
++                    snapshot = session.scalars(
++                        select(PortraitSnapshot).where(
++                            PortraitSnapshot.archive_id == archive.id,
++                        )
++                    ).one()
++                    assert [
++                        entry["file_id"] for entry in snapshot.payload["files"]
++                    ] == files
++                    original = session.get(AIJob, submitted["ai_job_id"])
++                    retry = session.get(AIJob, rerun["id"])
++                    assert original.input_hash == retry.input_hash
++                    assert original.input_pack == retry.input_pack
++
++            def batch(attachments):
++                prepared = [
++                    workflow(attachments, archive_now=False) for _ in range(batch_size)
++                ]
++                start = perf_counter_ns()
++                drained = drain(app.state.sessions, limit=batch_size)
++                elapsed = (perf_counter_ns() - start) / 1e9
++                assert drained == batch_size
++                for record in prepared:
++                    verify(*record)
++                return drained / elapsed
++
++            metrics = []
++            print("ready", flush=True)
++            for line in sys.stdin:
++                attachments, trace = json.loads(line)
++                if trace == "batch":
++                    print(json.dumps(batch(attachments)), flush=True)
++                    continue
++                if trace in (True, "active"):
++                    print(
++                        json.dumps(
++                            workflow(attachments, probe_active=trace == "active")
++                        ),
++                        flush=True,
++                    )
++                    continue
++                results = [workflow(attachments) for _ in range(repetitions)]
++                print(json.dumps(results), flush=True)
++        app.state.engine.dispose()
++
++
++def compare(backends, rounds, repetitions, batch_size):
++    with tempfile.TemporaryDirectory() as sandbox:
++        processes = [
++            subprocess.Popen(
++                [
++                    sys.executable,
++                    "-I",
++                    __file__,
++                    "--child",
++                    str(Path(backend).resolve()),
++                    "--repetitions",
++                    str(repetitions),
++                    "--batch-size",
++                    str(batch_size),
++                ],
++                cwd=sandbox,
++                stdin=subprocess.PIPE,
++                stdout=subprocess.PIPE,
++                text=True,
++            )
++            for backend in backends
++        ]
++        try:
++            assert all(proc.stdout.readline().strip() == "ready" for proc in processes)
++
++            def request(proc, attachments, trace):
++                proc.stdin.write(json.dumps([attachments, trace]) + "\n")
++                proc.stdin.flush()
++                return json.loads(proc.stdout.readline())
++
++            for attachments in (1, 20):
++                samples = [[] for _ in processes]
++                for proc in processes:
++                    request(proc, attachments, False)
++                for round_number in range(rounds):
++                    order = range(len(processes))
++                    if round_number % 2:
++                        order = reversed(order)
++                    for side in order:
++                        samples[side].extend(
++                            request(processes[side], attachments, False)
++                        )
++                for backend, proc, side in zip(backends, processes, samples):
++                    active = request(proc, attachments, "active")
++                    print(
++                        json.dumps({"backend": backend, "files": attachments, **active})
++                    )
++                    sql_counts = request(proc, attachments, True)
++                    for operation, observations, (_, sql, writes) in zip(
++                        ("submit", "rerun", "decision", "archive"),
++                        zip(*side),
++                        sql_counts,
++                    ):
++                        times = [entry[0] for entry in observations]
++                        print(
++                            json.dumps(
++                                {
++                                    "backend": backend,
++                                    "files": attachments,
++                                    "operation": operation,
++                                    "requests": len(times),
++                                    "sql": sql,
++                                    "write_sql": writes,
++                                    "median_ms": round(statistics.median(times), 3),
++                                    "min_ms": round(min(times), 3),
++                                    "max_ms": round(max(times), 3),
++                                }
++                            )
++                        )
++            if batch_size:
++                samples = [[] for _ in processes]
++                for round_number in range(rounds):
++                    order = range(len(processes))
++                    if round_number % 2:
++                        order = reversed(order)
++                    for side in order:
++                        samples[side].append(request(processes[side], 20, "batch"))
++                for backend, side in zip(backends, samples):
++                    print(
++                        json.dumps(
++                            {
++                                "backend": backend,
++                                "files": 20,
++                                "operation": "drain_batch",
++                                "events_per_round": batch_size,
++                                "rounds": len(side),
++                                "median_events_per_sec": round(
++                                    statistics.median(side), 1
++                                ),
++                                "min_events_per_sec": round(min(side), 1),
++                                "max_events_per_sec": round(max(side), 1),
++                            }
++                        )
++                    )
++        finally:
++            for proc in processes:
++                proc.stdin.close()
++                proc.wait(timeout=30)
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("backends", nargs="*")
++    parser.add_argument("--child")
++    parser.add_argument("--batch-size", type=int, default=12)
++    parser.add_argument("--rounds", type=int, default=7)
++    parser.add_argument("--repetitions", type=int, default=5)
++    args = parser.parse_args()
++    if args.child:
++        run(args.child, args.repetitions, args.batch_size)
++    else:
++        if not args.backends:
++            parser.error("provide at least one checkout's backend path")
++        compare(args.backends, args.rounds, args.repetitions, args.batch_size)
+diff --git a/backend/tests/test_approval_archiving.py b/backend/tests/test_approval_archiving.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bbe87906bb878e71b5e0307d6e39dc2cec26d0a
+--- /dev/null
++++ b/backend/tests/test_approval_archiving.py
+@@ -0,0 +1,435 @@
++from concurrent.futures import ThreadPoolExecutor
++
++import pytest
++from app import portraits as growth
++from app.db import (
++    AIJob,
++    Archive,
++    Audit,
++    Correction,
++    Decision,
++    Outbox,
++    PortraitSnapshot,
++    Submission,
++    Supervision,
++    User,
++)
++from app.submissions import commands
++from app.worker import drain, process_exports
++from sqlalchemy import func, select, update
++from test_workflow import paper, post
++
++
++def test_correction_keeps_v1_export_and_revocation_blocks_redownload(app_env):
++    app, clients, ids = app_env
++    student, teacher, manager = (
++        clients[role] for role in ("student1", "teacher", "manager")
++    )
++    ident, original_file, _ = paper(app_env)
++    url = f"/api/v1/submissions/{ident}"
++    submit = post(student, url + "/submit", {"expected_lock_version": 1})
++    assert submit.status_code == 202, submit.text
++    first = submit.json()
++    decision_body = {
++        "expected_lock_version": first["lock_version"],
++        "version_id": first["version_id"],
++        "outcome": "approved",
++        "opinion": "确认原始材料",
++    }
++    approved = post(teacher, url + "/decision", decision_body, "approve-v1")
++    assert approved.status_code == 200 and approved.json()["status"] == "approved"
++    assert student.get(url).json()["effective_archive_id"] is None
++    event_url = f"/api/v1/events/{first['event_id']}"
++    assert student.get(event_url).json()["status"] == "pending"
++    assert drain(app.state.sessions) == 2
++    assert student.get(event_url).json()["status"] == "done"
++    assert (
++        post(teacher, url + "/decision", decision_body, "approve-v1").json()
++        == approved.json()
++    )
++    archived = student.get(url).json()
++    original_archive = archived["effective_archive_id"]
++    assert original_archive and archived["status"] == "archived"
++
++    correction = post(
++        student,
++        url + "/corrections",
++        {
++            "expected_lock_version": archived["lock_version"],
++            "reason": "更正题目",
++        },
++    )
++    assert correction.status_code == 201, correction.text
++    opened = post(
++        manager,
++        f"/api/v1/corrections/{correction.json()['id']}/handle",
++        {
++            "expected_lock_version": correction.json()["lock_version"],
++            "outcome": "approve",
++            "opinion": "同意更正",
++        },
++    )
++    assert opened.status_code == 200, opened.text
++    draft = student.get(url).json()["draft"]
++    draft["form"]["title"] = "V2 题目"
++    uploaded = student.post(
++        url + "/files",
++        files={
++            "file": ("v2.pdf", b"%PDF-1.7 correction proof", "application/pdf"),
++        },
++    )
++    assert uploaded.status_code == 201, uploaded.text
++    new_file = uploaded.json()["id"]
++    draft["file_ids"] = [new_file, original_file]
++    patched = student.patch(
++        url + "/draft",
++        json={
++            **draft,
++            "expected_lock_version": opened.json()["lock_version"],
++        },
++    )
++    assert patched.status_code == 200, patched.text
++    second = post(
++        student,
++        url + "/submit",
++        {
++            "expected_lock_version": patched.json()["lock_version"],
++        },
++    )
++    assert second.status_code == 202, second.text
++    v2 = second.json()["version_id"]
++
++    queue_url = "/api/v1/review-queue"
++    queue = teacher.get(queue_url).json()
++    assert [(item["version_id"], item["business_status"]) for item in queue] == [
++        (v2, "pending_review")
++    ]
++    assert teacher.get(url).json()["effective_archive_id"] == original_archive
++    portrait_url = f"/api/v1/students/{ids['student1']}/portrait"
++    assert (
++        teacher.get(portrait_url).json()["records"][0]["version_id"]
++        == first["version_id"]
++    )
++    export_urls = {}
++    for actor in ("teacher", "student1", "manager"):
++        queued = post(
++            clients[actor], "/api/v1/exports", {"submission_ids": [ident]}, "export-v1"
++        )
++        assert queued.status_code == 202, queued.text
++        export_urls[actor] = f"/api/v1/exports/{queued.json()['id']}/download"
++        assert clients[actor].get(export_urls[actor]).status_code == 409
++    assert process_exports(app.state.sessions) == 3
++    original = teacher.get(export_urls["teacher"])
++    assert original.status_code == 200, original.text
++    (record,) = original.json()["records"]
++    assert record["archive_id"] == original_archive
++    assert (
++        record["version_number"] == 1
++        and record["snapshot"]["form"]["title"] == "测试论文"
++    )
++    assert [file["file_id"] for file in record["files"]] == [original_file]
++
++    files = [f"/api/v1/files/{fid}/download" for fid in (original_file, new_file)]
++    assert all(teacher.get(path).status_code == 200 for path in files)
++    with app.state.sessions.begin() as session:
++        session.execute(
++            update(Supervision)
++            .where(
++                Supervision.teacher_id == ids["teacher"],
++                Supervision.student_id == ids["student1"],
++            )
++            .values(valid_to="2000-01-01T00:00:00+00:00")
++        )
++    assert teacher.get(queue_url).json() == []
++    for path in (url, portrait_url, export_urls["teacher"], *files):
++        assert teacher.get(path).status_code == 404, path
++    assert (
++        post(teacher, url + "/decision", decision_body, "approve-v1").status_code == 404
++    )
++    for actor in ("student1", "manager"):
++        assert clients[actor].get(url).json()["current_version_id"] == v2
++        assert (
++            clients[actor].get(portrait_url).json()["records"][0]["archive_id"]
++            == original_archive
++        )
++        export = clients[actor].get(export_urls[actor])
++        assert (
++            export.status_code == 200
++            and export.json()["records"] == original.json()["records"]
++        )
++        assert all(clients[actor].get(path).status_code == 200 for path in files)
++    assert (
++        post(
++            teacher, "/api/v1/exports", {"submission_ids": [ident]}, "export-v1"
++        ).status_code
++        == 404
++    )
++
++
++def test_unconfigured_submission_saves_failed_job_but_rerun_writes_nothing(
++    app_env, monkeypatch
++):
++    app, clients, _ = app_env
++    student, teacher = clients["student1"], clients["teacher"]
++    ident, _, _ = paper(app_env)
++    url = f"/api/v1/submissions/{ident}"
++    monkeypatch.setenv("AI_MODE", "agent")
++    monkeypatch.setenv("REVIEW_WORKFLOW", "agent")
++    submitted = post(student, url + "/submit", {"expected_lock_version": 1})
++    assert submitted.status_code == 202, submitted.text
++    version = submitted.json()
++    assert version["status"] == "pending_review"
++    status_url = f"/api/v1/ai-jobs/{version['ai_job_id']}"
++    status = student.get(status_url).json()
++    assert status["status"] == "failed" and status["mode"] == "disabled"
++    assert "待配置" in status["error"]
++
++    body = {"version_id": version["version_id"]}
++    rejected = post(teacher, url + "/ai-jobs", body, "rerun-after-config")
++    assert rejected.status_code == 422
++    unchanged = student.get(url).json()
++    assert unchanged["lock_version"] == version["lock_version"]
++    assert [job["id"] for job in unchanged["ai_jobs"]] == [version["ai_job_id"]]
++    with app.state.sessions() as session:
++        assert (
++            session.scalar(select(func.count()).where(Audit.action == "ai.requested"))
++            == 0
++        )
++
++    monkeypatch.setenv("AI_MODE", "rules")
++    rerun = post(teacher, url + "/ai-jobs", body, "rerun-after-config")
++    assert rerun.status_code == 202, rerun.text
++    ready = student.get(url).json()
++    assert ready["lock_version"] == version["lock_version"] + 1
++    with app.state.sessions() as session:
++        failed = session.get(AIJob, version["ai_job_id"])
++        pending = session.get(AIJob, rerun.json()["id"])
++        assert failed.input_pack == pending.input_pack
++        assert failed.input_hash == pending.input_hash
++
++
++def test_archive_interruption_and_concurrent_retry_preserve_frozen_files(
++    app_env, monkeypatch
++):
++    app, clients, _ = app_env
++    student, teacher = clients["student1"], clients["teacher"]
++    ident, fid, draft = paper(app_env)
++    url = f"/api/v1/submissions/{ident}"
++    uploaded = student.post(
++        url + "/files",
++        files={
++            "file": ("second.pdf", b"%PDF-1.7 second proof", "application/pdf"),
++        },
++    )
++    assert uploaded.status_code == 201, uploaded.text
++    second_id = uploaded.json()["id"]
++    file_ids = [second_id, fid]
++    assert (
++        student.patch(
++            url + "/draft",
++            json={
++                **draft,
++                "file_ids": file_ids,
++                "expected_lock_version": 1,
++            },
++        ).status_code
++        == 200
++    )
++    submitted = post(student, url + "/submit", {"expected_lock_version": 2}).json()
++    rerun = post(teacher, url + "/ai-jobs", {"version_id": submitted["version_id"]})
++    assert rerun.status_code == 202, rerun.text
++    with app.state.sessions() as session:
++        original_job = session.get(AIJob, submitted["ai_job_id"])
++        retry_job = session.get(AIJob, rerun.json()["id"])
++        assert retry_job.input_pack == original_job.input_pack
++        assert retry_job.input_hash == original_job.input_hash
++        assert [file["id"] for file in retry_job.input_pack["files"]] == file_ids
++    lock = student.get(url).json()["lock_version"]
++    assert (
++        post(
++            teacher,
++            url + "/decision",
++            {
++                "expected_lock_version": lock,
++                "version_id": submitted["version_id"],
++                "outcome": "approved",
++                "opinion": "材料完整",
++            },
++        ).status_code
++        == 200
++    )
++    assert drain(app.state.sessions, limit=1) == 1
++
++    def interrupted(*args):
++        original(*args)
++        raise RuntimeError("interrupted before archive commit")
++
++    original = growth.ensure_snapshot
++    with monkeypatch.context() as patch:
++        patch.setattr(growth, "ensure_snapshot", interrupted)
++        with pytest.raises(RuntimeError, match="interrupted before archive commit"):
++            drain(app.state.sessions)
++    assert student.get(url).json()["status"] == "approved"
++    with app.state.sessions() as session:
++        assert session.scalar(select(func.count()).select_from(Archive)) == 0
++        assert session.scalar(select(func.count()).select_from(PortraitSnapshot)) == 0
++        assert (
++            session.scalar(
++                select(Outbox.status).where(Outbox.kind == "review.approved")
++            )
++            == "pending"
++        )
++
++    def retry(_):
++        return drain(app.state.sessions)
++
++    with ThreadPoolExecutor(max_workers=2) as pool:
++        assert sum(pool.map(retry, range(2))) == 1
++    assert drain(app.state.sessions) == 0
++    record = student.get(url).json()
++    assert record["status"] == "archived" and record["effective_archive_id"]
++    with app.state.sessions() as session:
++        snapshot = session.scalars(select(PortraitSnapshot)).one()
++        assert snapshot.archive_id == record["effective_archive_id"]
++        assert snapshot.payload["version_id"] == submitted["version_id"]
++        assert [
++            (item["file_id"], item["name"]) for item in snapshot.payload["files"]
++        ] == [
++            (second_id, "second.pdf"),
++            (fid, "proof.pdf"),
++        ]
++        assert [item["sha256"] for item in snapshot.payload["files"]] == [
++            next(file["sha256"] for file in record["files"] if file["id"] == fid)
++            for fid in file_ids
++        ]
++        for model in (Decision, Archive):
++            assert session.scalar(select(func.count()).select_from(model)) == 1
++        assert (
++            session.scalar(
++                select(func.count()).where(
++                    Audit.action == "portrait.snapshot_created",
++                    Audit.object_id == snapshot.id,
++                )
++            )
++            == 1
++        )
++
++
++def test_direct_commands_reject_revoked_scope(app_env):
++    app, clients, ids = app_env
++    student, teacher = clients["student1"], clients["teacher"]
++
++    def submit_paper():
++        sid, _, _ = paper(app_env)
++        path = f"/api/v1/submissions/{sid}"
++        response = post(student, path + "/submit", {"expected_lock_version": 1})
++        assert response.status_code == 202, response.text
++        return sid, path, response.json()
++
++    archived_id, archived_path, first = submit_paper()
++    approved = post(
++        teacher,
++        archived_path + "/decision",
++        {
++            "version_id": first["version_id"],
++            "expected_lock_version": first["lock_version"],
++            "outcome": "approved",
++            "opinion": "材料完整",
++        },
++    )
++    assert approved.status_code == 200, approved.text
++    assert drain(app.state.sessions) == 2
++    archived = student.get(archived_path).json()
++    requested = post(
++        student,
++        archived_path + "/corrections",
++        {
++            "expected_lock_version": archived["lock_version"],
++            "reason": "修订题目",
++        },
++    )
++    assert requested.status_code == 201, requested.text
++    correction = requested.json()
++    pending_id, _, pending = submit_paper()
++
++    def record_counts(session):
++        return [
++            session.scalar(select(func.count()).select_from(model))
++            for model in (AIJob, Decision, Correction, Audit, Outbox)
++        ]
++
++    with app.state.sessions.begin() as session:
++        teacher_actor = session.get(User, ids["teacher"])
++        manager_actor = session.get(User, ids["manager"])
++        before = record_counts(session)
++        pending_row = session.get(Submission, pending_id)
++        correction_row = session.get(Correction, correction["id"])
++        with pytest.raises(commands.CommandError) as invalid_decision:
++            commands.decide(
++                session,
++                teacher_actor,
++                pending_id,
++                pending["lock_version"],
++                pending["version_id"],
++                "invalid",
++                "通过",
++            )
++        assert invalid_decision.value.status_code == 422
++        with pytest.raises(commands.CommandError) as invalid_correction:
++            commands.handle_correction(
++                session,
++                manager_actor,
++                correction["id"],
++                correction["lock_version"],
++                "invalid",
++                "请更正",
++            )
++        assert invalid_correction.value.status_code == 422
++        assert record_counts(session) == before
++        with app.state.sessions.begin() as revoke:
++            revoke.execute(
++                update(Supervision)
++                .where(
++                    Supervision.student_id == ids["student1"],
++                    Supervision.teacher_id.in_((teacher_actor.id, manager_actor.id)),
++                )
++                .values(valid_to="2000-01-01T00:00:00+00:00")
++            )
++
++        calls = (
++            (
++                commands.decide,
++                (
++                    teacher_actor,
++                    pending_id,
++                    pending["lock_version"],
++                    pending["version_id"],
++                    "approved",
++                    "通过",
++                ),
++            ),
++            (commands.rerun_review, (teacher_actor, pending_id, pending["version_id"])),
++            (
++                commands.handle_correction,
++                (
++                    manager_actor,
++                    correction["id"],
++                    correction["lock_version"],
++                    "approve",
++                    "请更正",
++                ),
++            ),
++        )
++        for action, args in calls:
++            with pytest.raises(commands.CommandError) as denied:
++                action(session, *args)
++            assert denied.value.status_code == 404
++        assert record_counts(session) == before
++        assert not session.new and not session.dirty
++        assert pending_row.status == "pending_review"
++        assert pending_row.lock_version == pending["lock_version"]
++        assert correction_row.status == "pending"
++        assert (
++            session.get(Submission, archived_id).lock_version
++            == correction["lock_version"]
++        )
+diff --git a/backend/tests/test_assessment_versions.py b/backend/tests/test_assessment_versions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a608a067720c71d5dab930466de031a53e2de092
+--- /dev/null
++++ b/backend/tests/test_assessment_versions.py
+@@ -0,0 +1,200 @@
++"""Version selection and authority across review, scoring and export."""
++
++import csv
++import io
++from concurrent.futures import ThreadPoolExecutor
++
++from app.db import AssessmentReview, Decision, Supervision, Task
++from app.worker import drain, process_exports, run_ai
++from sqlalchemy import select
++from test_assessments import confirm_body, make_task, paper, scholarship, submit
++from test_workflow import post, submitted
++
++
++def test_effective_scholarship_score_during_correction_and_revocation(app_env):
++    app, clients, ids = app_env
++    student, teacher, manager = (clients[r] for r in ("student1", "teacher", "manager"))
++    task_id = make_task(app_env, "scholarship", students=("student1",))
++    sid, v1, _ = submit(
++        app_env, task_id, "scholarship", form=scholarship(papers=[paper()])
++    )
++    url = f"/api/v1/submissions/{sid}"
++    assessment = url + "/assessment"
++    rule = teacher.get(assessment).json()["rules"]["version"]
++    body = confirm_body(v1)
++    body["scores"]["papers"] = 12
++    assert post(teacher, assessment, body, "score-v1").status_code == 200
++    drain(app.state.sessions)
++
++    correction = post(
++        student,
++        url + "/corrections",
++        {
++            "reason": "更正论文信息",
++            "expected_lock_version": student.get(url).json()["lock_version"],
++        },
++    ).json()
++    opened = post(
++        manager,
++        f"/api/v1/corrections/{correction['id']}/handle",
++        {
++            "outcome": "approve",
++            "opinion": "同意",
++            "expected_lock_version": correction["lock_version"],
++        },
++    ).json()
++    with app.state.sessions.begin() as session:
++        task = session.get(Task, task_id)
++        task.requirements = {**task.requirements, "version": "revised-rule"}
++    draft = student.get(url).json()["draft"]
++    draft["form"]["papers"] = []
++    saved = student.patch(
++        url + "/draft", json={**draft, "expected_lock_version": opened["lock_version"]}
++    )
++    v2 = post(
++        student,
++        url + "/submit",
++        {"expected_lock_version": saved.json()["lock_version"]},
++    ).json()
++    queue = teacher.get("/api/v1/review-queue").json()
++    assert [(row["version_id"], row["business_status"]) for row in queue] == [
++        (v2["version_id"], "pending_review")
++    ]
++    assert teacher.get(assessment).json()["suggestion"]["total"] == 0
++
++    results_url = f"/api/v1/assessment-tasks/{task_id}/results"
++    csv_url = f"/api/v1/assessment-tasks/{task_id}/export"
++
++    def assert_effective(
++        client, points=12, version_id=v1["version_id"], rule_version=rule
++    ):
++        (row,) = client.get(results_url).json()["rows"]
++        assert (row["total"], row["version_id"], row["rule_version"]) == (
++            points,
++            version_id,
++            rule_version,
++        )
++        exported = client.get(csv_url)
++        (row,) = csv.DictReader(io.StringIO(exported.content.decode("utf-8-sig")))
++        assert (
++            float(row["总分100"]),
++            float(row["论文"]),
++            row["提交版本"],
++            row["规则版本"],
++        ) == (points, points, version_id, rule_version)
++
++    assert_effective(teacher)
++    assert teacher.get(results_url).json()["rows"][0]["rank"] == 1
++    export_id = post(teacher, "/api/v1/exports", {"submission_ids": [sid]}).json()["id"]
++    download = f"/api/v1/exports/{export_id}/download"
++    assert process_exports(app.state.sessions) == 1
++    (record,) = teacher.get(download).json()["records"]
++    assert record["version_id"] == v1["version_id"]
++    assert (
++        record["assessment"]["result"]["total"]
++        == record["assessment"]["result"]["scores"]["papers"]
++        == 12
++    )
++
++    with app.state.sessions.begin() as session:
++        relation = session.scalar(
++            select(Supervision).where(
++                Supervision.teacher_id == ids["teacher"],
++                Supervision.student_id == ids["student1"],
++            )
++        )
++        relation_id, original_end = relation.id, relation.valid_to
++        relation.valid_to = "2000-01-01T00:00:00+00:00"
++    assert teacher.get("/api/v1/review-queue").json() == []
++    for path in (assessment, results_url, csv_url, download):
++        assert teacher.get(path).status_code == 404
++    assert post(teacher, assessment, body, "score-v1").status_code == 404
++    for client in (student, manager):
++        assert_effective(client)
++
++    with app.state.sessions.begin() as session:
++        session.get(Supervision, relation_id).valid_to = original_end
++    corrected = confirm_body(v2)
++    corrected["scores"]["papers"] = 8
++    assert post(teacher, assessment, corrected).status_code == 200
++    assert_effective(teacher)
++    drain(app.state.sessions)
++    assert_effective(teacher, 8, v2["version_id"], "revised-rule")
++
++
++def test_running_assessment_reused_and_late_result_cannot_replace_teacher_score(
++    app_env, monkeypatch
++):
++    app, clients, _ = app_env
++    monkeypatch.setenv("REVIEW_WORKFLOW", "agent")
++    sid, first, _ = submit(app_env, make_task(app_env, "scholarship"), "scholarship")
++    url = f"/api/v1/submissions/{sid}"
++    teacher = clients["teacher"]
++    body = confirm_body(first)
++    body["scores"]["papers"] = 12
++    job_body = {"version_id": first["version_id"]}
++
++    def processor(pack, config, root):
++        reused = post(teacher, url + "/ai-jobs", job_body)
++        assert reused.json() == {"id": first["ai_job_id"], "status": "running"}
++        assert post(teacher, url + "/assessment", body).status_code == 200
++        return {"automatic_approval": False, "checks": [], "assessment": {"total": 99}}
++
++    assert run_ai(app.state.sessions, processor=processor)
++    assert (
++        teacher.get(f"/api/v1/ai-jobs/{first['ai_job_id']}").json()["status"]
++        == "succeeded"
++    )
++    data = teacher.get(url + "/assessment").json()
++    assert data["history"][0]["result"]["total"] == 12
++    assert data["history"][0]["result"]["original_suggestion"]["total"] == 0
++    assert data["suggestion"]["total"] == 99
++    retry = post(teacher, url + "/ai-jobs", job_body)
++    assert retry.status_code == 202 and retry.json()["id"] != first["ai_job_id"]
++    assert teacher.get(url).json()["status"] == "approved"
++
++
++def test_concurrent_teacher_confirmations_commit_one_score(app_env):
++    app, clients, _ = app_env
++    sid, version, _ = submit(app_env, make_task(app_env, "scholarship"), "scholarship")
++    url = f"/api/v1/submissions/{sid}/assessment"
++
++    def confirm(score):
++        body = confirm_body(version)
++        body["scores"]["papers"] = score
++        return post(clients["teacher"], url, body)
++
++    with ThreadPoolExecutor(2) as pool:
++        responses = list(pool.map(confirm, (10, 12)))
++    assert sorted(r.status_code for r in responses) == [200, 409]
++    winner = next(r.json() for r in responses if r.status_code == 200)
++    with app.state.sessions() as session:
++        (review,) = session.scalars(select(AssessmentReview))
++        (decision,) = session.scalars(select(Decision))
++        assert review.version_id == decision.version_id == version["version_id"]
++        assert review.result["total"] == winner["result"]["total"]
++
++
++def test_scholarship_submission_freezes_archived_achievement_reference(app_env):
++    app, clients, _ = app_env
++    sid, _, _, achievement = submitted(app_env)
++    decision = post(
++        clients["teacher"],
++        f"/api/v1/submissions/{sid}/decision",
++        {
++            "version_id": achievement["version_id"],
++            "expected_lock_version": achievement["lock_version"],
++            "outcome": "approved",
++            "opinion": "已核对论文",
++        },
++    )
++    assert decision.status_code == 200
++    drain(app.state.sessions)
++    task = make_task(app_env, "scholarship")
++    application, version, _ = submit(app_env, task, "scholarship", reference_ids=[sid])
++    detail = clients["teacher"].get(f"/api/v1/submissions/{application}").json()
++    assert version["version_id"] == detail["current_version_id"]
++    (reference,) = detail["versions"][0]["snapshot"]["references"]
++    assert reference["version_id"] == achievement["version_id"]
++    assert reference["recognition"] == "archived"
++    assert reference["form"]["title"] == "测试论文"
+diff --git a/backend/tests/test_assessments.py b/backend/tests/test_assessments.py
+index c1de21869f1663b72ceb65e853b20e5a8e5cafc5..1048c65a4fb3e1ba671c6eeac9a52d63bf0e16f7 100644
+--- a/backend/tests/test_assessments.py
++++ b/backend/tests/test_assessments.py
+@@ -8,11 +8,10 @@ from test_workflow import post
+ from app.assessment_rules import score_scholarship, SCORE_FIELDS
+ from app.annual_assessment import DIMENSIONS, PROFILES, annual_requirements, score_annual
+ from app.auto_review import assess
+-from app.db import AssessmentReview, Supervision, Version
+-from app.worker import drain
++from app.db import Supervision, Version
++from app.worker import drain, run_ai
+ from app.db import AIJob
+ from app.db import Task
+-from app.jobs import run_ai
+ 
+ 
+ def scholarship(**overrides):
+@@ -37,7 +36,7 @@ def make_task(env, kind, students=("student1", "student2"), **extra):
+     return response.json()["id"]
+ 
+ 
+-def submit(env, task_id, kind, name="student1", form=None):
++def submit(env, task_id, kind, name="student1", form=None, reference_ids=()):
+     client = env[1][name]
+     created = post(client, "/api/v1/submissions", {"kind": kind, "task_id": task_id})
+     assert created.status_code == 201, created.text
+@@ -45,7 +44,7 @@ def submit(env, task_id, kind, name="student1", form=None):
+     f = client.post(f"/api/v1/submissions/{sid}/files", files={"file": ("synthetic.pdf", b"%PDF-1.7 test fixture", "application/pdf")})
+     assert f.status_code == 201
+     draft = {"form": form or (scholarship() if kind == "scholarship" else midterm()),
+-             "file_ids": [f.json()["id"]], "expected_lock_version": 0}
++             "file_ids": [f.json()["id"]], "reference_ids": list(reference_ids), "expected_lock_version": 0}
+     assert client.patch(f"/api/v1/submissions/{sid}/draft", json=draft).status_code == 200
+     result = post(client, f"/api/v1/submissions/{sid}/submit", {"expected_lock_version": 1})
+     assert result.status_code == 202, result.text
+@@ -233,8 +232,10 @@ def test_return_new_version_and_stale_results(app_env):
+     assert post(c["teacher"],url+"/assessment",confirm_body(v)).status_code == 409
+     data = c["teacher"].get(url+"/assessment").json()
+     assert data["version_id"] != data["history"][0]["version_id"]
+-    direct = post(c["teacher"],url+"/decision",{**{k:second.json()[k] for k in ("version_id",)},"expected_lock_version":second.json()["lock_version"],"outcome":"approved","opinion":"绕过评分"})
+-    assert direct.status_code == 409
++    decision = {"version_id": second.json()["version_id"], "expected_lock_version": second.json()["lock_version"],
++                "outcome": "approved", "opinion": "绕过评分"}
++    for role in ("teacher", "manager", "student1"):
++        assert post(c[role], url + "/decision", decision).status_code == 409
+ 
+ 
+ def test_rule_snapshot_is_frozen_and_revocation_blocks_export(app_env):
+diff --git a/backend/tests/test_auto_review.py b/backend/tests/test_auto_review.py
+index 61798d347944b9383f300db9bf982b763402892f..1ee24c31863b8cc7531d043df35df8297f2a9689 100644
+--- a/backend/tests/test_auto_review.py
++++ b/backend/tests/test_auto_review.py
+@@ -1,7 +1,7 @@
+ from sqlalchemy import select, func
+ import pytest
+ from app.db import AIJob, Submission, Decision, Archive, PortraitSnapshot, Supervision
+-from app.jobs import run_ai
++from app.worker import run_ai
+ from app.worker import drain
+ from test_workflow import env, post, submitted
+ 
+@@ -218,17 +218,17 @@ def test_obsolete_version_cannot_approve_current_submission(env, monkeypatch):
+ 
+ 
+ def test_decision_failure_rolls_back_job_completion(env, monkeypatch):
+-    from app import auto_review
++    from app.submissions import commands
+ 
+     app, c, ids = env
+     ident, _, _, result = prepare(env, monkeypatch)
+-    original = auto_review.apply_auto_decision
++    original = commands.apply_auto_decision
+ 
+     def broken(session, job):
+         original(session, job)
+         raise RuntimeError("simulated commit path failure")
+ 
+-    monkeypatch.setattr(auto_review, "apply_auto_decision", broken)
++    monkeypatch.setattr(commands, "apply_auto_decision", broken)
+     with pytest.raises(RuntimeError):
+         run_ai(app.state.sessions, processor=report)
+     with app.state.sessions.begin() as s:
+@@ -237,7 +237,7 @@ def test_decision_failure_rolls_back_job_completion(env, monkeypatch):
+         assert s.get(Submission, ident).status == "pending_review"
+         assert s.scalar(select(func.count()).select_from(Decision)) == 0
+         job.lease_until = "2000-01-01T00:00:00+00:00"
+-    monkeypatch.setattr(auto_review, "apply_auto_decision", original)
++    monkeypatch.setattr(commands, "apply_auto_decision", original)
+     run_ai(app.state.sessions, processor=report)
+     drain(app.state.sessions)
+     assert (
+diff --git a/backend/tests/test_competition_and_exchange.py b/backend/tests/test_competition_and_exchange.py
+index d9769c517c3871c54f4b40e933d715db55ecc370..9f19ff5007e5b985bc47e58bc0b2e91e58c87b19 100644
+--- a/backend/tests/test_competition_and_exchange.py
++++ b/backend/tests/test_competition_and_exchange.py
+@@ -10,7 +10,7 @@ from app.achievement_forms import (
+ from app.agent import analyze, invoke_model
+ from app.auto_review import assess
+ from app.db import Supervision
+-from app.jobs import run_ai
++from app.worker import run_ai
+ from app.worker import drain
+ from test_workflow import env, post
+ 
+diff --git a/backend/tests/test_extensions.py b/backend/tests/test_extensions.py
+index 8b3afd9085a177cb884e67360f03f84a8f94fb36..3fb918eb83f3c48b7ff7233ac0fbb33fd534b748 100644
+--- a/backend/tests/test_extensions.py
++++ b/backend/tests/test_extensions.py
+@@ -16,7 +16,7 @@ from app.db import (
+ )
+ from app.main import password_hash
+ from app.worker import drain
+-from app.jobs import process_exports, run_ai
++from app.worker import process_exports, run_ai
+ from app.agent import Check, Evidence, validate_evidence, analyze
+ import pytest
+ 
+diff --git a/backend/tests/test_portraits.py b/backend/tests/test_portraits.py
+index 23c50eef247d673a30c68fcbd727ba272c18c303..4c7ca1257156775e93186b05640f094af37c650e 100644
+--- a/backend/tests/test_portraits.py
++++ b/backend/tests/test_portraits.py
+@@ -6,7 +6,7 @@ from sqlalchemy import select, func
+ from test_workflow import env, post, paper
+ from test_extensions import archive
+ from app.db import PortraitSnapshot, Outbox, Supervision, Archive
+-from app.jobs import run_ai
++from app.worker import run_ai
+ from app.worker import drain
+ 
+ 
+diff --git a/backend/tests/test_research_project.py b/backend/tests/test_research_project.py
+index 84bbb300378824c23aa6c0ab4015e7a3d1a311ab..475317dab79f1d37ed9deaa663ca36862091ea23 100644
+--- a/backend/tests/test_research_project.py
++++ b/backend/tests/test_research_project.py
+@@ -6,7 +6,7 @@ import pytest
+ from test_workflow import post
+ 
+ from app.achievement_forms import submission_display_title, validate_submission_form
+-from app.jobs import run_ai
++from app.worker import run_ai
+ from app.paper_materials import normalize_file_roles
+ from app.research_project_form import (
+     canonicalize_research_project_form,
+diff --git a/backend/tests/test_software_copyright.py b/backend/tests/test_software_copyright.py
+index 8d0c766d8764e231c6d1d68f38c37c966184303c..68d21c91e31fd5604403496396c9f27a323b2e5e 100644
+--- a/backend/tests/test_software_copyright.py
++++ b/backend/tests/test_software_copyright.py
+@@ -5,7 +5,7 @@ from __future__ import annotations
+ import pytest
+ from test_workflow import post
+ 
+-from app.jobs import run_ai
++from app.worker import run_ai
+ from app.software_copyright_form import (
+     canonicalize_software_copyright_form,
+     missing_software_copyright_fields,

@@ -5,7 +5,7 @@ import pytest
 
 from app.seed_scenarios import seed_scenarios
 from app.teacher_agent.contract import METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
-from app.teacher_agent.visual import MAX_VISUAL_HTML_BYTES, extract_visual_artifact
+from app.teacher_agent.privacy import MAX_VISUAL_HTML_BYTES, extract_visual_artifact
 from test_teacher_agent_conversations import CONVERSATIONS
 from test_teacher_agent_tools import agent, clock, env, tool_result  # noqa: F401
 from test_workflow import post

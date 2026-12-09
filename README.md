@@ -212,18 +212,19 @@ python -m app.seed_scenarios --as-of 2026-11-02
 │       └── 启动原型.command         macOS 双击启动入口
 ├── backend/
 │   ├── app/
-│   │   ├── main.py                FastAPI 应用、认证及材料主流程
-│   │   ├── db.py                  数据模型、数据库连接
-│   │   ├── policy.py              对象访问与有效指导关系校验
-│   │   ├── workspace.py           学生、导入、任务辅助、规则、提醒及审计
-│   │   ├── extensions.py          更正、重分配、导出及 AI 作业接口
-│   │   ├── agent.py               文件解析、模型协议、结果与引用校验
-│   │   ├── jobs.py                AI 作业执行、租约及导出处理
-│   │   ├── auto_review.py         自动通过条件与审核决定写入
-│   │   ├── review_flow.py         Agent 审核队列及结果展示接口
-│   │   ├── worker.py              归档事件、导出和 AI 后台处理入口
-│   │   ├── portraits.py           已归档事实快照
-│   │   ├── growth.py              成长记录、材料覆盖与自动预警
+│   │   ├── main.py                创建 FastAPI 应用、注册路由、挂载前端
+│   │   ├── access.py              登录、会话与可见范围
+│   │   ├── db.py                  数据模型与数据库连接
+│   │   ├── submissions/           申报表单、版本提交、初审、审批和归档
+│   │   ├── assessments/           奖学金与中期考核的评分、模型建议和教师核定
+│   │   ├── materials/             原件解析、材料整理、证据包和六维评分
+│   │   ├── ocr/                   本地文字识别入口和单次识别子进程
+│   │   ├── growth/                学生成长记录、画像快照、预警与跟进
+│   │   ├── teacher_agent/         导师查询、对话、权限和 MCP 接口
+│   │   ├── model_client/          初审、专项评审和材料整理使用的模型配置与请求
+│   │   ├── cultivation.py          学生名册、数据导入、培养任务与规则发布
+│   │   ├── workbench.py            工作台摘要与申报查重
+│   │   ├── worker.py               处理归档事件、导出和 AI 作业的后台进程
 │   │   ├── seed.py                初始虚构账号初始化
 │   │   ├── seed_scenarios.py       完整模拟学生场景导入
 │   │   ├── backup.py              SQLite 与附件备份、校验及隔离恢复
@@ -238,6 +239,8 @@ python -m app.seed_scenarios --as-of 2026-11-02
 ├── skills/                        项目已有画像技能与相关资源
 └── deploy/                        部署预留目录，非完整生产部署交付
 ```
+
+追踪一次申报初审，可以从后台作业的 [worker.py](backend/app/worker.py) 读到 [submissions/review.py](backend/app/submissions/review.py)，再到读取附件的 [materials/parsing.py](backend/app/materials/parsing.py)。扫描件按需交给 [ocr/](backend/app/ocr/) 识别。查看归档后怎样生成学生画像，直接看 [growth/portraits.py](backend/app/growth/portraits.py)。
 
 前端使用 Vite 构建，FastAPI 从 `frontend/dist` 提供静态资源。工作台入口 `/prototype/` 使用真实后端接口。
 
@@ -469,7 +472,7 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 7. **完整培养业务**：开题、中期、毕业、学位申请，以及专利、竞赛、项目等成果类型尚未形成完整独立流程。
 8. **更多输出与通知**：当前主要是 JSON 数据与清单导出；完整附件 ZIP、正式排版报告、邮件／短信通知等仍待完善。
 
-当前支持 PDF 原生文本与 DOCX 段落提取；扫描件和图片 OCR 尚未接入。文件格式特征检查也不等于完整内容安全扫描。
+材料初审直接提取 PDF 原生文本和 DOCX 段落。扫描 PDF、PNG 和 JPEG 可由本机 RapidOCR 识别。识别结果置信度低时，详情页会提示核对原件。显式材料整理流程另用 Tesseract 识别扫描页，需要安装所用语言包。上传时的文件格式检查不覆盖内容安全扫描。
 
 详细发现、代码位置和建议顺序见 [进度审查与完善建议](docs/进度审查与完善建议-20261102.md)。
 
@@ -477,6 +480,8 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 
 | 文档 | 主要用途 |
 | --- | --- |
+| [逐模块重构说明](docs/重构说明.md) | 按旧文件名定位新模块，追踪申报、审批、归档与教师查询的调用路径，查阅对应测试 |
+| [业务验收与待修项](docs/业务验收与待修项.md) | 查看双入口、八类材料、67 项 HTTP 操作、真实 Agent 的复验结果、首次失败及未验范围 |
 | [软著与科研项目成果提交设计](docs/软著与科研项目成果提交设计.md) | 软著（#25）与科研项目（#26）字段契约、接口流转及等保三级符合性边界 |
 | [软著与科研项目代码评审报告](docs/software/code_review_software_project.md) | 基于 CodeQualitySkill v2.0.0 的静态扫描、覆盖率与 S6 修复评审记录 |
 | [当前进度审查](docs/进度审查与完善建议-20261102.md) | 了解已完成范围、真实缺口和优先级 |
@@ -484,6 +489,7 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 | [开发计划](output/技术架构设计/研究生全周期智能审核与管理系统开发计划.md) | 查看工作包、依赖和验收安排 |
 | [试点业务设计](output/全周期智能审核试点设计/全周期智能审核年度考核与论文成果试点设计.md) | 理解论文与年度考核的业务契约 |
 | [AI 接入说明](docs/AI接入说明.md) | 对接 Agent／模型协议 |
+| [在 DSH 中查询教师指导范围内的成果](docs/在DSH中接入教师论文查询.md) | 配置教师 MCP 连接，按学生查询成果、画像和原件 |
 | [Agent 审核调整](docs/InnoGrad品牌与Agent审核.md) | 了解自动归档与异常分流逻辑 |
 | [画像与预警说明](docs/画像与预警完善.md) | 理解材料口径、成长记录与预警规则 |
 | [模拟数据指南](docs/模拟学生数据与演示指南.md) | 找到模拟账号和可复现演示步骤 |

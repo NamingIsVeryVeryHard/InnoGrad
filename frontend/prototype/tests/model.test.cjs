@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const { webcrypto } = require("node:crypto");
 
 let achievementsUi;
+let assessmentUi;
+let annualReviewUi;
 let renderGrowth;
 let renderWarnings;
 let fieldLabels;
@@ -12,6 +14,8 @@ let formatValue;
 
 before(async () => {
   achievementsUi = await import("../achievements-ui.js");
+  assessmentUi = await import("../assessment-ui.js");
+  annualReviewUi = await import("../../annual-review.js");
   ({ renderGrowth, renderWarnings } = await import("../growth-ui.js"));
   ({ fieldLabels, formatValue } =
     await import("../../teacher-chat/field-labels.js"));
@@ -25,13 +29,18 @@ const model = new vm.Script(
     .split(/^try\s*\{\s*me\s*=\s*await\s+api\(\s*["']\/me["']\s*\)/m)[0],
   { filename },
 );
-function setup(fetch = async () => ({ ok: true, json: async () => [] })) {
+function setup(
+  fetch = async () => ({ ok: true, json: async () => [] }),
+  setInterval = () => {},
+) {
   const context = vm.createContext({
     renderGrowth,
     renderWarnings,
     fieldLabels,
     formatValue,
     ...achievementsUi,
+    ...assessmentUi,
+    ...annualReviewUi,
     AbortController,
     crypto: webcrypto,
     structuredClone,
@@ -44,7 +53,7 @@ function setup(fetch = async () => ({ ok: true, json: async () => [] })) {
     location: { hash: "" },
     window: { addEventListener: () => {} },
     document: {},
-    setInterval: () => {},
+    setInterval,
     setTimeout: () => {},
     clearTimeout: () => {},
     fetch,
@@ -100,6 +109,16 @@ test("server snapshot drives reviewer display; private drafts are not selected",
   );
   assert.equal(r.status, "pending");
 });
+test("summary previews preserve the material label for every supported kind", () => {
+  const run = setup();
+  run("state.students = []; role = 'teacher'; me = {id: 'teacher'}");
+  for (const [kind, label] of Object.entries(achievementsUi.KIND_LABELS)) {
+    const html = run(
+      `recordTable([normalizePreview({kind: '${kind}', id: 'r1', student_id: 's1', form: {}, status: 'returned'})], true)`,
+    );
+    assert.ok(html.includes(label + " · 工作稿"), kind);
+  }
+});
 test("student draft edits use owner draft and preserve effective archive metadata", () => {
   const run = setup();
   run("me={id:'s1'}");
@@ -118,6 +137,28 @@ test("student draft edits use owner draft and preserve effective archive metadat
     Array.from(r.files, (f) => f.id),
     ["new"],
   );
+});
+test("manual refresh marks user activity and the workbench timer does not", async () => {
+  let poll;
+  const requests = [];
+  const run = setup(
+    async (url, options) => {
+      requests.push([url, options.headers["X-Session-Activity"]]);
+      return { ok: true, json: async () => ({ todos: {} }) };
+    },
+    (callback) => {
+      poll = callback;
+    },
+  );
+  run(`me = { id: 't1', role: 'teacher' }; role = 'teacher'; page = 'dashboard';
+       render = () => {}; document.querySelector = selector => selector === '#dialog' ? {open: false} : null;`);
+  await run("action('refresh')");
+  poll();
+  await run("refreshInFlight");
+  assert.deepEqual(requests, [
+    ["/api/v1/workbench/summary", "1"],
+    ["/api/v1/workbench/summary", undefined],
+  ]);
 });
 test("mutations send CSRF and idempotency headers to backend, no browser persistence", async () => {
   let captured;
@@ -621,7 +662,33 @@ test("subFilter, summary strips, detail views, and duplicate detection work for 
   const practiceDetail = run("recordDetailBody(state.records[4])");
   assert.ok(practiceDetail.includes("画像归入：实践落地"));
   assert.ok(practiceDetail.includes("负责数据清洗与模型验证"));
+});
 
-  const dupIds = run("findDuplicateRecords(state.records[0]).map((r) => r.id)");
-  assert.deepEqual(Array.from(dupIds), ["c2"]);
+test("duplicate lookup fetches matching records beyond the loaded workbench rows", async () => {
+  const requests = [];
+  const run = setup(async (path) => {
+    requests.push(path);
+    return {
+      ok: true,
+      json: async () => [
+        {
+          id: "c2",
+          kind: "competition",
+          status: "pending_review",
+          form: { competition_name: "Previous award" },
+        },
+      ],
+    };
+  });
+  assert.deepEqual(
+    Array.from(await run("findDuplicateRecords({id:'no-key'})")),
+    [],
+  );
+  const matches = await run(
+    "findDuplicateRecords({id:'c1', dedupeKey:'award'})",
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(matches)), [
+    { id: "c2", title: "Previous award", status: "pending" },
+  ]);
+  assert.deepEqual(requests, ["/api/v1/workbench/duplicates?submission_id=c1"]);
 });

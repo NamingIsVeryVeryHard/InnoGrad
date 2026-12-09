@@ -10,14 +10,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import Audit, Idempotency, QueryConversation, QueryRun, StudentProfile, Supervision, User
 from app.teacher_agent.api import _ConfiguredPlanner
-from app.teacher_agent.budget import TurnBudget
-from app.teacher_agent.engine import TeacherQueryEngine
-from app.teacher_agent.errors import (
+from app.teacher_agent.contract import (
     ConcurrencyConflictError, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError,
-    ResourceNotFoundError,
+    ResourceNotFoundError, TurnBudget,
 )
-from app.teacher_agent.grants import ActiveTurnGrant, InMemoryTurnGrantStore
+from app.teacher_agent.conversation import ActiveTurnGrant, InMemoryTurnGrantStore, TeacherQueryEngine
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
+from test_teacher_agent_mcp import rpc
 from test_workflow import env, post
 
 
@@ -25,7 +24,7 @@ from test_workflow import env, post
 def clock(monkeypatch):
     clock = SimpleNamespace(now=100.0)
     grants = InMemoryTurnGrantStore(clock=lambda: clock.now)
-    monkeypatch.setattr("app.teacher_agent.engine.InMemoryTurnGrantStore", lambda: grants)
+    monkeypatch.setattr("app.teacher_agent.conversation.InMemoryTurnGrantStore", lambda: grants)
     return clock
 
 
@@ -72,6 +71,25 @@ def assert_persisted(agent, *, turns, runs):
         receipt_count = session.scalar(select(func.count()).select_from(Idempotency).where(
             Idempotency.operation == f"teacher_agent.turn/{agent.conversation}"))
         assert receipt_count == turns
+
+
+def test_pi_grant_and_teacher_session_cannot_replace_each_other(agent):
+    assert agent.query(agent.teacher.cookies["session"], spec={}).status_code == 404
+
+    def analyze(token):
+        headers = {"Authorization": f"Bearer {token}"}
+        teacher = agent.teacher
+        listing = rpc(teacher, "tools/list", headers=headers).json()["result"]["tools"]
+        assert [tool["name"] for tool in listing] == ["query_papers"]
+        denied = rpc(teacher, "tools/call", headers=headers, params={"name": "summarize_papers"})
+        assert denied.status_code == 401
+        assert teacher.get("/api/v1/files/unused/download", headers=headers).status_code == 401
+        view = tool_result(agent.query(token, spec={}))
+        return f"论文共 {view['metric_refs']['paper_record_count']} 篇。"
+
+    response = agent.ask(analyze)
+    assert response.status_code == 200, response.text
+    assert_persisted(agent, turns=1, runs=1)
 
 
 def test_tool_input_correction_uses_last_successful_query(agent):
@@ -592,5 +610,6 @@ def test_expiry_takeover_waits_for_finalization_without_blocking_other_conversat
 
 def test_grant_store_rejects_multiple_workers(monkeypatch):
     monkeypatch.setenv("WEB_CONCURRENCY", "2")
-    with pytest.raises(PlannerConfigError):
-        InMemoryTurnGrantStore()
+    grants = InMemoryTurnGrantStore()
+    with pytest.raises(PlannerConfigError), grants.claim("turn"):
+        pytest.fail("多 worker 模式不应允许使用 Pi grant")

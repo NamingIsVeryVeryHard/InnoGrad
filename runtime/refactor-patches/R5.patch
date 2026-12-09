@@ -1,0 +1,4063 @@
+diff --git a/backend/app/cultivation.py b/backend/app/cultivation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a2c98ed853ff9fdb96bc32ac9fcc880dd8d36526
+--- /dev/null
++++ b/backend/app/cultivation.py
+@@ -0,0 +1,468 @@
++"""Authenticated workspace features. No browser-owned business state."""
++
++from typing import Literal
++from datetime import datetime, timezone
++import secrets
++from fastapi import APIRouter, Depends, Request
++from pydantic import Field
++from sqlalchemy import select, update
++from .db import (
++    User,
++    StudentProfile,
++    Supervision,
++    RuleTemplate,
++    StudentImport,
++    Task,
++    Assignment,
++    uid,
++    now,
++)
++from .annual_assessment import annual_requirements
++from .assessment_rules import BUILTIN_RULES
++from .access import (
++    active_supervision,
++    Input,
++    scope_ids,
++    relation,
++    get_session,
++    authenticated,
++    error,
++    audit,
++    replay,
++    finish,
++    password_hash,
++)
++
++DEFAULT_RULE = {
++    "id": "annual-1",
++    "title": "年度培养报告",
++    "content": "填写研究进展与下一阶段计划，并提交报告附件；由教师逐项复核。",
++    "requirements": {
++        "version": "annual-1",
++        "required_fields": ["summary"],
++        "attachment_required": True,
++        "review_policy": "manual_all",
++    },
++    "date": "",
++}
++
++
++def teacher_ids(session, user):
++    ids = scope_ids(session, user)
++    return list(
++        session.scalars(
++            select(User.id)
++            .join(Supervision, Supervision.teacher_id == User.id)
++            .where(
++                User.role == "teacher",
++                User.enabled == 1,
++                Supervision.student_id.in_(ids),
++                active_supervision(),
++            )
++            .distinct()
++        )
++    )
++
++
++router = APIRouter()
++
++
++class StudentInput(Input):
++    degree: Literal["博士", "硕士", "未标注"] = "未标注"
++    name: str = Field(min_length=1, max_length=100)
++    number: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
++    year: str = Field(min_length=1, max_length=30)
++    major: str = Field(min_length=1, max_length=100)
++    direction: str = Field(min_length=1, max_length=200)
++    teacher_id: str
++
++
++class ProfileInput(Input):
++    degree: Literal["博士", "硕士", "未标注"] | None = None
++    year: str = Field(min_length=1, max_length=30)
++    major: str = Field(min_length=1, max_length=100)
++    direction: str = Field(min_length=1, max_length=200)
++    stage: str = Field(min_length=1, max_length=60)
++
++
++class ImportInput(Input):
++    rows: list[StudentInput] = Field(min_length=1, max_length=100)
++
++
++class RuleInput(Input):
++    title: str = Field(min_length=1, max_length=200)
++    content: str = Field(min_length=1, max_length=10000)
++    required_fields: list[Literal["title", "summary", "plan"]] = Field(
++        min_length=1, max_length=3
++    )
++
++
++def manager(user):
++    if user.role != "manager":
++        error(403, "仅管理教师可执行此操作")
++
++
++def validate_student(session, user, row):
++    if row["number"].startswith("__"):
++        error(422, "此账号前缀保留给系统服务")
++    if row["teacher_id"] not in teacher_ids(session, user):
++        error(403, "导师不在当前管理范围内")
++    if session.scalar(
++        select(User.id).where(User.username == row["number"])
++    ) or session.scalar(
++        select(StudentProfile.user_id).where(StudentProfile.number == row["number"])
++    ):
++        error(409, "学号或账号已存在，请核对后重新导入")
++
++
++def add_student(session, user, row):
++    validate_student(session, user, row)
++    password = secrets.token_urlsafe(16)
++    student = User(
++        id=uid(),
++        name=row["name"],
++        username=row["number"],
++        role="student",
++        password_hash=password_hash(password),
++    )
++    session.add(student)
++    session.flush()
++    session.add(
++        StudentProfile(
++            user_id=student.id,
++            degree=row.get("degree", "未标注"),
++            **{k: row[k] for k in ("number", "year", "major", "direction")},
++        )
++    )
++    for teacher in (user.id, row["teacher_id"]):
++        session.add(
++            Supervision(student_id=student.id, teacher_id=teacher, valid_from=now())
++        )
++    audit(session, user, "student.created", student.id)
++    return {
++        "id": student.id,
++        "username": student.username,
++        "initial_password": password,
++        "name": student.name,
++    }
++
++
++@router.get("/api/v1/students")
++def students(user=Depends(authenticated), session=Depends(get_session)):
++    rows = session.execute(
++        select(User, StudentProfile)
++        .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
++        .where(User.id.in_(scope_ids(session, user)), User.role == "student")
++        .order_by(User.name)
++    ).all()
++    output = []
++    for u, p in rows:
++        teachers = session.scalars(
++            select(User)
++            .join(Supervision, Supervision.teacher_id == User.id)
++            .where(
++                Supervision.student_id == u.id,
++                User.role == "teacher",
++                active_supervision(),
++            )
++        ).all()
++        output.append(
++            dict(
++                id=u.id,
++                name=u.name,
++                number=p.number if p else u.username,
++                year=p.year if p else "待补录",
++                degree=p.degree if p else "未标注",
++                major=p.major if p else "待补录",
++                direction=p.direction if p else "待补录",
++                stage=p.stage if p else "待补录",
++                teachers=[dict(id=t.id, name=t.name) for t in teachers],
++            )
++        )
++    return output
++
++
++@router.patch("/api/v1/students/{ident}/profile")
++def edit_profile(
++    ident: str,
++    body: ProfileInput,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    manager(user)
++    if ident not in scope_ids(session, user):
++        error(404, "学生不存在或无权访问")
++    student = session.get(User, ident)
++    if not student or student.role != "student":
++        error(404, "学生不存在")
++    row = session.get(StudentProfile, ident)
++    if not row:
++        row = StudentProfile(
++            user_id=ident,
++            number=student.username,
++            **body.model_dump(exclude_none=True),
++        )
++        session.add(row)
++    else:
++        for key, value in body.model_dump(exclude_none=True).items():
++            setattr(row, key, value)
++    audit(session, user, "student.profile_updated", ident)
++    session.commit()
++    return {"ok": True}
++
++
++@router.post("/api/v1/students", status_code=201)
++def create_student(
++    body: StudentInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    manager(user)
++    # Do not persist plaintext initial credentials in the idempotency table.
++    row = add_student(session, user, body.model_dump())
++    session.commit()
++    return row
++
++
++@router.post("/api/v1/student-imports", status_code=201)
++def preview_import(
++    body: ImportInput, user=Depends(authenticated), session=Depends(get_session)
++):
++    manager(user)
++    rows = [r.model_dump() for r in body.rows]
++    seen, checks = set(), []
++    for row in rows:
++        problem = ""
++        try:
++            validate_student(session, user, row)
++        except Exception as exc:
++            from fastapi import HTTPException
++
++            if not isinstance(exc, HTTPException):
++                raise
++            problem = exc.detail
++        if row["number"] in seen:
++            problem = "本批学号重复"
++        seen.add(row["number"])
++        checks.append({"row": row, "error": problem})
++    batch = StudentImport(id=uid(), created_by=user.id, rows=rows)
++    session.add(batch)
++    audit(session, user, "student_import.previewed", batch.id)
++    session.commit()
++    return {
++        "id": batch.id,
++        "checks": checks,
++        "valid": not any(c["error"] for c in checks),
++    }
++
++
++@router.post("/api/v1/student-imports/{ident}/commit")
++def commit_import(
++    ident: str, user=Depends(authenticated), session=Depends(get_session)
++):
++    manager(user)
++    batch = session.get(StudentImport, ident)
++    if not batch or batch.created_by != user.id:
++        error(404, "导入批次不存在")
++    changed = session.execute(
++        update(StudentImport)
++        .where(StudentImport.id == ident, StudentImport.status == "preview")
++        .values(status="committed")
++    )
++    if not changed.rowcount:
++        error(409, "该批次已导入，不可重复提交")
++    credentials = []
++    for row in batch.rows:
++        credentials.append(add_student(session, user, row))
++        session.flush()
++    audit(session, user, "student_import.committed", ident)
++    session.commit()
++    return {"created": credentials}
++
++
++@router.get("/api/v1/rules")
++def rules(user=Depends(authenticated), session=Depends(get_session)):
++    rows = (
++        session.scalars(
++            select(RuleTemplate)
++            .where(RuleTemplate.created_by == user.id)
++            .order_by(RuleTemplate.created_at)
++        ).all()
++        if user.role == "manager"
++        else []
++    )
++    return [DEFAULT_RULE, *BUILTIN_RULES] + [
++        dict(
++            id=r.id,
++            title=r.title,
++            content=r.content,
++            requirements=r.requirements,
++            date=r.created_at,
++        )
++        for r in rows
++    ]
++
++
++@router.post("/api/v1/rules", status_code=201)
++def publish_rule(
++    body: RuleInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    manager(user)
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    ident = uid()
++    required = list(dict.fromkeys(["summary"] + body.required_fields))
++    row = RuleTemplate(
++        id=ident,
++        title=body.title,
++        content=body.content,
++        created_by=user.id,
++        requirements={
++            "version": ident,
++            "required_fields": required,
++            "attachment_required": True,
++            "review_policy": "manual_all",
++            "instructions": body.content,
++        },
++    )
++    session.add(row)
++    audit(session, user, "rule.published", ident)
++    return finish(session, idem, {"id": ident})
++
++
++class TaskInput(Input):
++    title: str = Field(min_length=1, max_length=200)
++    period: str = Field(min_length=1, max_length=80)
++    deadline: datetime
++    reviewer_id: str
++    student_ids: list[str] = Field(min_length=1, max_length=500)
++    rule_id: str = "annual-1"
++    assessment_profile: Literal["balanced", "evidence-strict", "early-stage", "graduation-stage"] = "balanced"
++    required_credits: float | None = Field(default=None, ge=0, le=999, allow_inf_nan=False)
++
++
++@router.get("/api/v1/people")
++def people(user=Depends(authenticated), session=Depends(get_session)):
++    relations = session.scalars(
++        select(Supervision).where(
++            (Supervision.student_id == user.id) | (Supervision.teacher_id == user.id),
++            active_supervision(),
++        )
++    ).all()
++    ids = (
++        {user.id}
++        | {r.student_id for r in relations}
++        | {r.teacher_id for r in relations}
++    )
++    if user.role == "manager":
++        students = {r.student_id for r in relations if r.teacher_id == user.id}
++        ids.update(
++            session.scalars(
++                select(Supervision.teacher_id).where(
++                    Supervision.student_id.in_(students),
++                    active_supervision(),
++                )
++            )
++        )
++    return [
++        {"id": u.id, "name": u.name, "role": u.role}
++        for u in session.scalars(select(User).where(User.id.in_(ids)))
++    ]
++
++
++@router.post("/api/v1/cultivation-tasks", status_code=201)
++def create_task(
++    body: TaskInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if user.role != "manager":
++        error(403, "仅授权管理教师可发布任务")
++    old, idem = replay(session, request, user, body.model_dump(mode="json"))
++    if old is not None:
++        return old
++    students = set(body.student_ids)
++    for ident in students:
++        student = session.get(User, ident)
++        if (
++            not student
++            or student.role != "student"
++            or not relation(session, user.id, ident)
++        ):
++            error(403, "包含未授权学生")
++        reviewer = session.get(User, body.reviewer_id)
++        if (
++            not reviewer
++            or reviewer.role != "teacher"
++            or not relation(session, body.reviewer_id, ident)
++        ):
++            error(422, "复核人必须对全部学生具有有效审核范围")
++    if body.deadline.tzinfo is None:
++        error(422, "截止时间必须包含时区")
++    builtins = {rule["id"]: rule["requirements"] for rule in BUILTIN_RULES}
++    requirements = DEFAULT_RULE["requirements"]
++    if body.rule_id == "midterm-1":
++        requirements = annual_requirements(body.assessment_profile, body.required_credits)
++    elif body.rule_id in builtins:
++        requirements = builtins[body.rule_id]
++    elif body.rule_id != "annual-1":
++        rule = session.get(RuleTemplate, body.rule_id)
++        if not rule or rule.created_by != user.id:
++            error(404, "规则版本不存在或无权使用")
++        requirements = rule.requirements
++    task = Task(
++        id=uid(),
++        title=body.title,
++        period=body.period,
++        deadline=body.deadline.astimezone(timezone.utc).isoformat(),
++        reviewer_id=body.reviewer_id,
++        requirements=requirements,
++        created_by=user.id,
++    )
++    session.add(task)
++    session.flush()
++    for student in students:
++        session.add(Assignment(task_id=task.id, student_id=student))
++    audit(session, user, "task.published", task.id)
++    return finish(session, idem, {"id": task.id})
++
++
++@router.get("/api/v1/me/tasks")
++def tasks(user=Depends(authenticated), session=Depends(get_session)):
++    if user.role == "student":
++        rows = session.scalars(
++            select(Task).join(Assignment).where(Assignment.student_id == user.id)
++        ).all()
++    elif user.role == "manager":
++        rows = session.scalars(select(Task).where(Task.created_by == user.id)).all()
++    else:
++        rows = session.scalars(select(Task).where(Task.reviewer_id == user.id)).all()
++
++    allowed = set(scope_ids(session, user))
++    result = []
++    for t in rows:
++        assigned = list(
++            session.scalars(
++                select(Assignment.student_id).where(Assignment.task_id == t.id)
++            )
++        )
++        visible = [sid for sid in assigned if sid in allowed]
++        if visible:
++            result.append(
++                dict(
++                    id=t.id,
++                    title=t.title,
++                    period=t.period,
++                    deadline=t.deadline,
++                    requirements=t.requirements,
++                    reviewer_id=t.reviewer_id,
++                    student_ids=visible,
++                )
++            )
++    return result
+diff --git a/backend/app/growth.py b/backend/app/growth.py
+index aa7f20d8fdf38d39d98de40ebd6d1ededb19655d..9028da74a4eff395752e9dce3be750ba00ddbc23 100644
+--- a/backend/app/growth.py
++++ b/backend/app/growth.py
+@@ -1,21 +1,25 @@
+ """Evidence-linked growth observations and scoped, actionable workflow warnings."""
+ 
+-from datetime import datetime, timezone, timedelta, date
++from collections import defaultdict
++from datetime import datetime, timezone, date
+ from zoneinfo import ZoneInfo
+ import hashlib
+ from typing import Literal
+-from fastapi import Depends, Request
++from fastapi import Depends, Request, HTTPException
++from fastapi.responses import JSONResponse
+ from pydantic import Field
+ from sqlalchemy import select, update
+ from .db import (
++    Decision,
++    Audit,
++    File,
++    PortraitSnapshot,
+     User,
+     Submission,
+     Version,
+     Archive,
+-    PortraitSnapshot,
+     Task,
+     Assignment,
+-    Decision,
+     AIJob,
+     GrowthEntry,
+     WarningAction,
+@@ -23,8 +27,19 @@ from .db import (
+     now,
+ )
+ from .submissions.forms import submission_display_title
+-from .workspace import scope_ids
+-from .policy import relation
++from .submissions.queries import latest_job_ids
++from .access import (
++    relation,
++    scope_ids,
++    Input,
++    get_session,
++    authenticated,
++    error,
++    audit,
++    replay,
++    finish,
++)
++from fastapi import APIRouter
+ from .review import assess
+ 
+ DIMENSIONS = [
+@@ -71,11 +86,21 @@ def _archive_dimension_field(key, source):
+     return _ARCHIVE_DIM_FIELDS.get((key, kind))
+ 
+ 
+-def authorized(session, user, student_id):
++def visible_student(session, user, student_id):
+     student = session.get(User, student_id)
+-    return bool(
+-        student and student.role == "student" and student_id in scope_ids(session, user)
+-    )
++    if (
++        student
++        and student.role == "student"
++        and (
++            student_id == user.id
++            or (
++                user.role in ("manager", "teacher")
++                and relation(session, user.id, student_id)
++            )
++        )
++    ):
++        return student
++    return None
+ 
+ 
+ def warning_candidates(session, student_ids, instant=None):
+@@ -107,19 +132,27 @@ def warning_candidates(session, student_ids, instant=None):
+         .join(Task, Assignment.task_id == Task.id)
+         .where(Assignment.student_id.in_(student_ids))
+     ).all()
+-    subs = session.scalars(
+-        select(Submission).where(Submission.student_id.in_(student_ids))
+-    ).all()
+-    for assignment, task in assignments:
+-        sub = next(
+-            (
+-                s
+-                for s in subs
+-                if s.student_id == assignment.student_id and s.task_id == task.id
+-            ),
+-            None,
++    scope = select(
++        Submission.id,
++        Submission.current_version_id,
++        Submission.student_id,
++        Submission.task_id,
++        Submission.status,
++    ).where(Submission.student_id.in_(student_ids))
++    subs = session.execute(scope).all()
++    submitted = {(s.student_id, s.task_id) for s in subs if s.current_version_id}
++    pending = scope.where(Submission.status == "pending_review").cte("pending")
++    latest = latest_job_ids(pending)
++    jobs = {
++        job.submission_id: job
++        for job in session.scalars(
++            select(AIJob)
++            .join(latest, latest.c.id == AIJob.id)
++            .where(latest.c.rank == 1)
+         )
+-        if sub and sub.current_version_id:
++    }
++    for assignment, task in assignments:
++        if (assignment.student_id, task.id) in submitted:
+             continue
+         deadline = datetime.fromisoformat(task.deadline)
+         days = (deadline - instant).total_seconds() / 86400
+@@ -161,23 +194,18 @@ def warning_candidates(session, student_ids, instant=None):
+                 sub.id,
+             )
+         if sub.status == "pending_review":
+-            job = session.scalar(
+-                select(AIJob)
+-                .where(
+-                    AIJob.submission_id == sub.id,
+-                    AIJob.version_id == sub.current_version_id,
+-                )
+-                .order_by(AIJob.created_at.desc(), AIJob.id.desc())
+-                .limit(1)
+-            )
+-            if job and assess(job)[0] == "exception":
++            job = jobs.get(sub.id)
++            if job is None:
++                continue
++            outcome, reason = assess(job)
++            if outcome == "exception":
+                 emit(
+                     sub.student_id,
+                     "agent_exception",
+                     sub.id,
+                     job.id,
+                     "审核异常待核验",
+-                    assess(job)[1] + "。请查看审核报告与原件，记录下一步处理。",
++                    reason + "。请查看审核报告与原件，记录下一步处理。",
+                     "high",
+                     "submission",
+                     sub.id,
+@@ -292,7 +320,7 @@ def serialize_entry(session, row):
+     )
+ 
+ 
+-def dashboard_data(session, user, student_id, period=None):
++def dashboard_data(session, user, student_id, period=None, *, warnings=None):
+     entries = [
+         serialize_entry(session, e)
+         for e in session.scalars(
+@@ -456,9 +484,7 @@ def dashboard_data(session, user, student_id, period=None):
+             archives=len(sources),
+             papers=sum(s["kind"] == "paper" for s in sources),
+             annual=sum(s["kind"] == "annual" for s in sources),
+-            software_copyrights=sum(
+-                s["kind"] == "software_copyright" for s in sources
+-            ),
++            software_copyrights=sum(s["kind"] == "software_copyright" for s in sources),
+             research_projects=sum(s["kind"] == "research_project" for s in sources),
+             competitions=sum(s["kind"] == "competition" for s in sources),
+             exchanges=sum(s["kind"] == "exchange" for s in sources),
+@@ -468,251 +494,693 @@ def dashboard_data(session, user, student_id, period=None):
+         ),
+         unassigned_period_count=sum(not v.snapshot.get("period") for _, _, v in rows),
+         notice="六类方向用于材料观察，与历史八维初评分及隐性能力量表分开。显示实际来源数量，不计算能力分或排名。",
+-        warnings=[w for w in warnings_for(session, user) if w["student"] == student_id],
++        warnings=warnings
++        if warnings is not None
++        else [w for w in warnings_for(session, user) if w["student"] == student_id],
+     )
+ 
+ 
+-def register(app, ctx):
+-    from .main import Input
++router = APIRouter()
++
+ 
+-    db, auth, error, audit, replay, finish = (
+-        ctx[k] for k in ("db", "authenticated", "error", "audit", "replay", "finish")
++class EntryInput(Input):
++    kind: Literal["goal", "milestone", "reflection", "feedback", "observation"]
++    title: str = Field(min_length=1, max_length=200)
++    body: str = Field(min_length=1, max_length=6000)
++    period: str = Field(min_length=1, max_length=80)
++    dimension: (
++        Literal[
++            "goals", "training", "contribution", "education", "exchange", "practice"
++        ]
++        | None
++    ) = None
++    due_date: date | None = None
++    source_submission_id: str | None = None
++    source_field: str | None = None
++    source_quote: str | None = Field(default=None, max_length=4000)
++
++
++class CompleteInput(Input):
++    expected_lock_version: int = Field(ge=0)
++    status: Literal["planned", "done"]
++
++
++class PlanInput(Input):
++    expected_lock_version: int = Field(ge=0)
++    title: str = Field(min_length=1, max_length=200)
++    body: str = Field(min_length=1, max_length=6000)
++    due_date: date | None = None
++
++
++class WarningInput(Input):
++    expected_revision: str = ""
++    status: Literal["tracking", "resolved", "dismissed"]
++    note: str = Field(min_length=1, max_length=4000)
++
++
++@router.get("/api/v1/students/{student_id}/growth")
++def growth(
++    student_id: str,
++    period: str | None = None,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if not visible_student(session, user, student_id):
++        error(404, "学生不存在或无权访问")
++    return dashboard_data(session, user, student_id, period)
++
++
++@router.post("/api/v1/students/{student_id}/growth", status_code=201)
++def create_entry(
++    student_id: str,
++    body: EntryInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if not visible_student(session, user, student_id):
++        error(404, "学生不存在或无权访问")
++    if body.kind in ("feedback", "observation") and user.role not in (
++        "teacher",
++        "manager",
++    ):
++        error(403, "此类记录由授权教师创建")
++    old, idem = replay(session, request, user, body.model_dump(mode="json"))
++    if old is not None:
++        return old
++    source_version = None
++    if body.source_submission_id:
++        sub = session.get(Submission, body.source_submission_id)
++        if not sub or sub.student_id != student_id or not sub.effective_archive_id:
++            error(422, "只能关联本学生当前有效档案")
++        archive = session.get(Archive, sub.effective_archive_id)
++        source_version = session.get(Version, archive.version_id)
++        value = source_version.snapshot["form"].get(body.source_field)
++        if (
++            not isinstance(value, str)
++            or not body.source_quote
++            or body.source_quote not in value
++        ):
++            error(422, "引用文字必须来自所选档案字段原文")
++    elif body.source_field or body.source_quote:
++        error(422, "请先选择来源材料")
++    if body.kind == "observation" and (not source_version or not body.dimension):
++        error(422, "材料观察需要维度和有效档案依据")
++    row = GrowthEntry(
++        id=uid(),
++        student_id=student_id,
++        created_by=user.id,
++        kind=body.kind,
++        title=body.title,
++        body=body.body,
++        period=body.period,
++        dimension=body.dimension,
++        due_date=body.due_date.isoformat() if body.due_date else None,
++        source_version_id=source_version.id if source_version else None,
++        source_field=body.source_field,
++        source_quote=body.source_quote,
++        status="planned" if body.kind in ("goal", "milestone") else "done",
+     )
++    session.add(row)
++    audit(session, user, "growth." + body.kind, row.id)
++    return finish(session, idem, {"id": row.id})
++
+ 
+-    class EntryInput(Input):
+-        kind: Literal["goal", "milestone", "reflection", "feedback", "observation"]
+-        title: str = Field(min_length=1, max_length=200)
+-        body: str = Field(min_length=1, max_length=6000)
+-        period: str = Field(min_length=1, max_length=80)
+-        dimension: (
+-            Literal[
+-                "goals", "training", "contribution", "education", "exchange", "practice"
+-            ]
+-            | None
+-        ) = None
+-        due_date: date | None = None
+-        source_submission_id: str | None = None
+-        source_field: str | None = None
+-        source_quote: str | None = Field(default=None, max_length=4000)
+-
+-    class CompleteInput(Input):
+-        expected_lock_version: int = Field(ge=0)
+-        status: Literal["planned", "done"]
+-
+-    class PlanInput(Input):
+-        expected_lock_version: int = Field(ge=0)
+-        title: str = Field(min_length=1, max_length=200)
+-        body: str = Field(min_length=1, max_length=6000)
+-        due_date: date | None = None
+-
+-    class WarningInput(Input):
+-        expected_revision: str = ""
+-        status: Literal["tracking", "resolved", "dismissed"]
+-        note: str = Field(min_length=1, max_length=4000)
+-
+-    @app.get("/api/v1/students/{student_id}/growth")
+-    def growth(
+-        student_id: str,
+-        period: str | None = None,
+-        user=Depends(auth),
+-        session=Depends(db),
++@router.patch("/api/v1/growth/{ident}")
++def complete(
++    ident: str,
++    body: CompleteInput,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    row = session.get(GrowthEntry, ident)
++    if not row or not visible_student(session, user, row.student_id):
++        error(404, "记录不存在")
++    if user.id not in (row.created_by, row.student_id) or row.kind not in (
++        "goal",
++        "milestone",
+     ):
+-        if not authorized(session, user, student_id):
+-            error(404, "学生不存在或无权访问")
+-        return dashboard_data(session, user, student_id, period)
+-
+-    @app.post("/api/v1/students/{student_id}/growth", status_code=201)
+-    def create_entry(
+-        student_id: str,
+-        body: EntryInput,
+-        request: Request,
+-        user=Depends(auth),
+-        session=Depends(db),
++        error(403, "只能更新本人计划或自己的研究目标")
++    changed = session.execute(
++        update(GrowthEntry)
++        .where(
++            GrowthEntry.id == ident,
++            GrowthEntry.lock_version == body.expected_lock_version,
++        )
++        .values(
++            status=body.status,
++            lock_version=body.expected_lock_version + 1,
++            updated_at=now(),
++        )
++    )
++    if not changed.rowcount:
++        error(409, "记录已更新，请刷新重试")
++    audit(session, user, "growth.status_updated", row.id)
++    session.commit()
++    return {"ok": True}
++
++
++@router.patch("/api/v1/growth/{ident}/plan")
++def revise_plan(
++    ident: str,
++    body: PlanInput,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    row = session.get(GrowthEntry, ident)
++    if not row or not visible_student(session, user, row.student_id):
++        error(404, "记录不存在")
++    if user.id not in (row.created_by, row.student_id) or row.kind not in (
++        "goal",
++        "milestone",
+     ):
+-        if not authorized(session, user, student_id):
+-            error(404, "学生不存在或无权访问")
+-        if body.kind in ("feedback", "observation") and user.role not in (
+-            "teacher",
+-            "manager",
+-        ):
+-            error(403, "此类记录由授权教师创建")
+-        old, idem = replay(session, request, user, body.model_dump(mode="json"))
+-        if old is not None:
+-            return old
+-        source_version = None
+-        if body.source_submission_id:
+-            sub = session.get(Submission, body.source_submission_id)
+-            if not sub or sub.student_id != student_id or not sub.effective_archive_id:
+-                error(422, "只能关联本学生当前有效档案")
+-            archive = session.get(Archive, sub.effective_archive_id)
+-            source_version = session.get(Version, archive.version_id)
+-            value = source_version.snapshot["form"].get(body.source_field)
+-            if (
+-                not isinstance(value, str)
+-                or not body.source_quote
+-                or body.source_quote not in value
+-            ):
+-                error(422, "引用文字必须来自所选档案字段原文")
+-        elif body.source_field or body.source_quote:
+-            error(422, "请先选择来源材料")
+-        if body.kind == "observation" and (not source_version or not body.dimension):
+-            error(422, "材料观察需要维度和有效档案依据")
+-        row = GrowthEntry(
+-            id=uid(),
+-            student_id=student_id,
+-            created_by=user.id,
+-            kind=body.kind,
++        error(403, "只能调整本人创建或本人的研究计划")
++    changed = session.execute(
++        update(GrowthEntry)
++        .where(
++            GrowthEntry.id == ident,
++            GrowthEntry.lock_version == body.expected_lock_version,
++        )
++        .values(
+             title=body.title,
+             body=body.body,
+-            period=body.period,
+-            dimension=body.dimension,
+             due_date=body.due_date.isoformat() if body.due_date else None,
+-            source_version_id=source_version.id if source_version else None,
+-            source_field=body.source_field,
+-            source_quote=body.source_quote,
+-            status="planned" if body.kind in ("goal", "milestone") else "done",
++            lock_version=body.expected_lock_version + 1,
++            updated_at=now(),
+         )
+-        session.add(row)
+-        audit(session, user, "growth." + body.kind, row.id)
+-        return finish(session, idem, {"id": row.id})
++    )
++    if not changed.rowcount:
++        error(409, "记录已更新，请刷新重试")
++    audit(session, user, "growth.plan_revised", ident)
++    session.commit()
++    return {"ok": True}
+ 
+-    @app.patch("/api/v1/growth/{ident}")
+-    def complete(
+-        ident: str, body: CompleteInput, user=Depends(auth), session=Depends(db)
+-    ):
+-        row = session.get(GrowthEntry, ident)
+-        if not row or not authorized(session, user, row.student_id):
+-            error(404, "记录不存在")
+-        if user.id not in (row.created_by, row.student_id) or row.kind not in (
+-            "goal",
+-            "milestone",
+-        ):
+-            error(403, "只能更新本人计划或自己的研究目标")
+-        changed = session.execute(
+-            update(GrowthEntry)
+-            .where(
+-                GrowthEntry.id == ident,
+-                GrowthEntry.lock_version == body.expected_lock_version,
+-            )
+-            .values(
+-                status=body.status,
+-                lock_version=body.expected_lock_version + 1,
+-                updated_at=now(),
++
++@router.get("/api/v1/growth-overview")
++def overview(
++    period: str | None = None, user=Depends(authenticated), session=Depends(get_session)
++):
++    items = []
++    by_student = defaultdict(list)
++    for warning in warnings_for(session, user):
++        by_student[warning["student"]].append(warning)
++    for sid in scope_ids(session, user):
++        person = session.get(User, sid)
++        if not person or person.role != "student":
++            continue
++        data = dashboard_data(session, user, sid, period, warnings=by_student[sid])
++        items.append(
++            dict(
++                student_id=sid,
++                name=person.name,
++                counts=data["counts"],
++                coverage=data["coverage"],
++                dimensions=[
++                    dict(key=d["key"], label=d["label"], count=d["count"], score=None)
++                    for d in data["dimensions"]
++                ],
++                warnings=sum(
++                    w["status"] in ("open", "tracking") for w in data["warnings"]
++                ),
+             )
+         )
+-        if not changed.rowcount:
+-            error(409, "记录已更新，请刷新重试")
+-        audit(session, user, "growth.status_updated", row.id)
+-        session.commit()
+-        return {"ok": True}
+-
+-    @app.patch("/api/v1/growth/{ident}/plan")
+-    def revise_plan(
+-        ident: str, body: PlanInput, user=Depends(auth), session=Depends(db)
++    return {
++        "items": items,
++        "dimensions": [dict(key=k, label=l) for k, l, _ in DIMENSIONS],
++        "notice": "展示授权范围内的材料依据数量，不计算能力均分、排名或把缺失记录填成零分。",
++    }
++
++
++@router.get("/api/v1/warnings")
++def warnings(user=Depends(authenticated), session=Depends(get_session)):
++    return warnings_for(session, user)
++
++
++@router.post("/api/v1/warnings/{ident}/actions")
++def warning_action(
++    ident: str,
++    body: WarningInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if user.role not in ("teacher", "manager"):
++        error(403, "预警处理由授权教师记录；学生可通过站内提醒反馈")
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    candidate = next((w for w in warnings_for(session, user) if w["id"] == ident), None)
++    if not candidate or not candidate["active"]:
++        error(404, "预警已消除或无权处理")
++    # Serialize competing action writes on the student's row before re-reading revision.
++    session.execute(
++        update(User).where(User.id == candidate["student"]).values(enabled=User.enabled)
++    )
++    candidate = next(w for w in warnings_for(session, user) if w["id"] == ident)
++    if candidate["revision"] != body.expected_revision:
++        error(409, "跟进记录已变化，请刷新重试")
++    row = WarningAction(
++        id=uid(),
++        warning_key=ident,
++        student_id=candidate["student"],
++        actor_id=user.id,
++        status=body.status,
++        note=body.note,
++        payload={
++            k: v
++            for k, v in candidate.items()
++            if k not in ("history", "revision", "note")
++        },
++    )
++    session.add(row)
++    audit(session, user, "warning." + body.status, row.id)
++    return finish(session, idem, {"id": row.id})
++
++
++from .db import FollowUp
++
++
++class ReminderInput(Input):
++    student_id: str
++    task_id: str | None = None
++    title: str = Field(min_length=1, max_length=200)
++    text: str = Field(min_length=1, max_length=4000)
++
++
++class FollowInput(Input):
++    note: str = Field(min_length=1, max_length=4000)
++    status: Literal["open", "done"]
++    expected_lock_version: int = Field(ge=0)
++
++
++@router.get("/api/v1/alerts")
++def alerts(user=Depends(authenticated), session=Depends(get_session)):
++    rows = session.scalars(
++        select(FollowUp)
++        .where(FollowUp.student_id.in_(scope_ids(session, user)))
++        .order_by(FollowUp.updated_at.desc())
++    ).all()
++    return [
++        dict(
++            id=r.id,
++            student=r.student_id,
++            task=r.task_id,
++            title=r.title,
++            text=r.text,
++            note=r.note,
++            status=r.status,
++            lock_version=r.lock_version,
++            updated_at=r.updated_at,
++        )
++        for r in rows
++    ]
++
++
++@router.post("/api/v1/alerts", status_code=201)
++def remind(
++    body: ReminderInput,
++    request: Request,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if user.role not in ("teacher", "manager") or body.student_id not in scope_ids(
++        session, user
+     ):
+-        row = session.get(GrowthEntry, ident)
+-        if not row or not authorized(session, user, row.student_id):
+-            error(404, "记录不存在")
+-        if user.id not in (row.created_by, row.student_id) or row.kind not in (
+-            "goal",
+-            "milestone",
++        error(403, "无权为此学生创建提醒")
++    if body.task_id:
++        t = session.get(Task, body.task_id)
++        if (
++            not t
++            or user.id not in (t.reviewer_id, t.created_by)
++            or not session.scalar(
++                select(Assignment).where(
++                    Assignment.task_id == t.id,
++                    Assignment.student_id == body.student_id,
++                )
++            )
+         ):
+-            error(403, "只能调整本人创建或本人的研究计划")
+-        changed = session.execute(
+-            update(GrowthEntry)
+-            .where(
+-                GrowthEntry.id == ident,
+-                GrowthEntry.lock_version == body.expected_lock_version,
++            error(404, "任务或学生分配不存在")
++    old, idem = replay(session, request, user, body.model_dump())
++    if old is not None:
++        return old
++    if body.task_id and session.scalar(
++        select(FollowUp).where(
++            FollowUp.task_id == body.task_id,
++            FollowUp.student_id == body.student_id,
++            FollowUp.status == "open",
++        )
++    ):
++        error(409, "此任务已有待处理提醒")
++    row = FollowUp(id=uid(), created_by=user.id, **body.model_dump())
++    session.add(row)
++    audit(session, user, "reminder.created", row.id)
++    return finish(session, idem, {"id": row.id})
++
++
++@router.patch("/api/v1/alerts/{ident}")
++def follow(
++    ident: str,
++    body: FollowInput,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    row = session.get(FollowUp, ident)
++    if not row or row.student_id not in scope_ids(session, user):
++        error(404, "提醒不存在")
++    changed = session.execute(
++        update(FollowUp)
++        .where(
++            FollowUp.id == ident,
++            FollowUp.lock_version == body.expected_lock_version,
++        )
++        .values(
++            note=body.note,
++            status=body.status,
++            lock_version=body.expected_lock_version + 1,
++            updated_at=now(),
++        )
++    )
++    if not changed.rowcount:
++        error(409, "跟进记录已变化，请刷新后重试")
++    audit(session, user, "reminder.updated", row.id)
++    session.commit()
++    return {"ok": True}
++
++
++RULE_VERSION = "archive-facts-1"
++FIELDS = {
++    "paper": (
++        "title",
++        "publication_status",
++        "submission_date",
++        "acceptance_date",
++        "publication_date",
++        "contribution",
++    ),
++    "annual": ("summary", "plan"),
++    "midterm": ("summary", "plan", "grade_stage"),
++    "scholarship": ("summary", "research_application", "student_service"),
++    "software_copyright": (
++        "software_name",
++        "version",
++        "copyright_holders",
++        "development_work",
++        "registration_status",
++        "registration_number",
++        "registration_date",
++    ),
++    "research_project": (
++        "project_name",
++        "student_role",
++        "role_description",
++        "stage_deliverables",
++        "completion_date",
++        "linked_artifacts",
++    ),
++    "competition": (
++        "competition_name",
++        "organizer",
++        "award_level",
++        "award_date",
++        "team_members",
++        "team_size",
++        "my_role",
++        "proof_mode",
++        "publicity_url",
++        "description",
++    ),
++    "exchange": (
++        "activity_name",
++        "activity_date",
++        "end_date",
++        "participation_mode",
++        "location_or_organizer",
++        "presentation_title",
++        "practice_task_description",
++        "participation_summary",
++        "reference_url",
++    ),
++}
++
++
++def build_guidance(records):
++    """Build the PR20 history/guidance shape from immutable portrait records.
++
++    This deliberately reports evidence and plans only. It does not infer ability
++    scores or mark a plan complete without a current annual record.
++    """
++    ordered = sorted(
++        records, key=lambda r: (r.get("period") or "", r.get("archived_at") or "")
++    )
++    history, goals, reviews = [], [], []
++    for record in ordered:
++        source = {
++            "archive_id": record["archive_id"],
++            "version_id": record["version_id"],
++        }
++        summary = next(
++            (f["value"] for f in record.get("facts", []) if f["field"] == "summary"),
++            None,
++        )
++        if summary:
++            history.append(
++                {"period": record.get("period"), "summary": summary, "source": source}
+             )
+-            .values(
+-                title=body.title,
+-                body=body.body,
+-                due_date=body.due_date.isoformat() if body.due_date else None,
+-                lock_version=body.expected_lock_version + 1,
+-                updated_at=now(),
++            previous = goals[-1] if goals else None
++            plan = next(
++                (f["value"] for f in record.get("facts", []) if f["field"] == "plan"),
++                None,
+             )
++            if plan:
++                goal = {
++                    "text": plan,
++                    "period": record.get("period"),
++                    "status": "current",
++                    "source": source,
++                }
++                if previous and previous["text"] == plan:
++                    reviews.append(
++                        {
++                            "goal": plan,
++                            "status": "plan_repeated",
++                            "prior_period": previous["period"],
++                            "source": source,
++                        }
++                    )
++                goals.append(goal)
++    current = history[-1] if history else None
++    guidance = []
++    if current:
++        guidance.append(
++            {
++                "action": "继续记录研究计划的执行结果",
++                "why": "当前画像只有材料证据，不能从计划推断完成情况",
++                "completion_evidence": "下一份年度报告中的结果、数据或产出",
++                "source": current["source"],
++            }
+         )
+-        if not changed.rowcount:
+-            error(409, "记录已更新，请刷新重试")
+-        audit(session, user, "growth.plan_revised", ident)
+-        session.commit()
+-        return {"ok": True}
+-
+-    @app.get("/api/v1/growth-overview")
+-    def overview(period: str | None = None, user=Depends(auth), session=Depends(db)):
+-        items = []
+-        for sid in scope_ids(session, user):
+-            person = session.get(User, sid)
+-            if not person or person.role != "student":
+-                continue
+-            data = dashboard_data(session, user, sid, period)
+-            items.append(
+-                dict(
+-                    student_id=sid,
+-                    name=person.name,
+-                    counts=data["counts"],
+-                    coverage=data["coverage"],
+-                    dimensions=[
+-                        dict(
+-                            key=d["key"], label=d["label"], count=d["count"], score=None
+-                        )
+-                        for d in data["dimensions"]
+-                    ],
+-                    warnings=sum(
+-                        w["status"] in ("open", "tracking") for w in data["warnings"]
+-                    ),
+-                )
+-            )
+-        return {
+-            "items": items,
+-            "dimensions": [dict(key=k, label=l) for k, l, _ in DIMENSIONS],
+-            "notice": "展示授权范围内的材料依据数量，不计算能力均分、排名或把缺失记录填成零分。",
+-        }
++    return {
++        "schema_version": "pr20-portrait-guidance-1",
++        "history": history,
++        "current_focus": current,
++        "goals": goals,
++        "plan_reviews": reviews,
++        "guidance": guidance,
++        "ability_assessment": "待评价",
++        "notice": "建议来自已归档证据与计划记录；未生成能力分数或资格结论。",
++    }
+ 
+-    @app.get("/api/v1/warnings")
+-    def warnings(user=Depends(auth), session=Depends(db)):
+-        return warnings_for(session, user)
+-
+-    @app.post("/api/v1/warnings/{ident}/actions")
+-    def warning_action(
+-        ident: str,
+-        body: WarningInput,
+-        request: Request,
+-        user=Depends(auth),
+-        session=Depends(db),
++
++def ensure_snapshot(session, archive, sub):
++    existing = session.scalar(
++        select(PortraitSnapshot).where(PortraitSnapshot.archive_id == archive.id)
++    )
++    if existing:
++        return existing
++    version = session.get(Version, archive.version_id)
++    decision = session.get(Decision, archive.decision_id)
++    if (
++        not version
++        or version.submission_id != sub.id
++        or not decision
++        or decision.outcome != "approved"
+     ):
+-        if user.role not in ("teacher", "manager"):
+-            error(403, "预警处理由授权教师记录；学生可通过站内提醒反馈")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        candidate = next(
+-            (w for w in warnings_for(session, user) if w["id"] == ident), None
+-        )
+-        if not candidate or not candidate["active"]:
+-            error(404, "预警已消除或无权处理")
+-        # Serialize competing action writes on the student's row before re-reading revision.
+-        session.execute(
+-            update(User)
+-            .where(User.id == candidate["student"])
+-            .values(enabled=User.enabled)
++        raise ValueError("Portrait requires an approved archive")
++    facts = []
++    for field in FIELDS[sub.kind]:
++        value = version.snapshot["form"].get(field)
++        if value:
++            facts.append(
++                {
++                    "field": field,
++                    "value": value,
++                    "source": {"version_id": version.id, "pointer": "/form/" + field},
++                    "verification": "simulated_approved_submission"
++                    if version.snapshot.get("simulation")
++                    else "agent_approved_submission"
++                    if decision.actor_type == "agent"
++                    else "human_approved_submission",
++                }
++            )
++    ids = version.snapshot["file_ids"]
++    files_by_id = (
++        {row.id: row for row in session.scalars(select(File).where(File.id.in_(ids)))}
++        if ids
++        else {}
++    )
++    files = [
++        {
++            "file_id": fid,
++            "name": files_by_id[fid].name,
++            "sha256": files_by_id[fid].sha256,
++        }
++        for fid in ids
++    ]
++    row = PortraitSnapshot(
++        archive_id=archive.id,
++        rule_version=RULE_VERSION,
++        payload={
++            "simulation": bool(version.snapshot.get("simulation")),
++            "submission_id": sub.id,
++            "version_id": version.id,
++            "version_number": version.number,
++            "kind": sub.kind,
++            "period": version.snapshot.get("period"),
++            "requirements": version.snapshot["requirements"],
++            "decision_id": decision.id,
++            "review_actor_type": decision.actor_type,
++            "ai_job_id": decision.ai_job_id,
++            "reviewed_at": decision.created_at,
++            "facts": facts,
++            "files": files,
++            "inferences": [],
++            "ability_assessment": "待评价",
++            "limitation": "记录来自审核通过的提交表单，审核主体与报告已留痕；不代表逐字段独立核真，不计算能力分或资格结论。",
++        },
++    )
++    session.add(row)
++    session.flush()
++    session.add(
++        Audit(
++            actor_id=decision.reviewer_id,
++            action="portrait.snapshot_created",
++            object_id=row.id,
+         )
+-        candidate = next(w for w in warnings_for(session, user) if w["id"] == ident)
+-        if candidate["revision"] != body.expected_revision:
+-            error(409, "跟进记录已变化，请刷新重试")
+-        row = WarningAction(
+-            id=uid(),
+-            warning_key=ident,
+-            student_id=candidate["student"],
+-            actor_id=user.id,
+-            status=body.status,
+-            note=body.note,
+-            payload={
+-                k: v
+-                for k, v in candidate.items()
+-                if k not in ("history", "revision", "note")
++    )
++    return row
++
++
++@router.get("/api/v1/students/{student_id}/portrait")
++def portrait(
++    student_id: str, user=Depends(authenticated), session=Depends(get_session)
++):
++    student = visible_student(session, user, student_id)
++    if not student:
++        error(404, "学生不存在或无权访问")
++    rows = session.execute(
++        select(Submission, Archive, PortraitSnapshot)
++        .join(Archive, Submission.effective_archive_id == Archive.id)
++        .outerjoin(PortraitSnapshot, PortraitSnapshot.archive_id == Archive.id)
++        .where(Submission.student_id == student_id)
++        .order_by(Archive.created_at, Archive.id)
++    ).all()
++    records = [
++        {
++            "archive_id": archive.id,
++            "archived_at": archive.created_at,
++            "snapshot_id": snap.id,
++            "rule_version": snap.rule_version,
++            **snap.payload,
++        }
++        for sub, archive, snap in rows
++        if snap
++    ]
++    return JSONResponse(
++        {
++            "student_id": student_id,
++            "student_name": student.name,
++            "basis": "current_effective_archives",
++            "records": records,
++            "pending_snapshot_count": sum(snap is None for _, _, snap in rows),
++            "counts": {
++                "paper_records": sum(r["kind"] == "paper" for r in records),
++                "annual_records": sum(r["kind"] == "annual" for r in records),
++                "software_copyright_records": sum(
++                    r["kind"] == "software_copyright" for r in records
++                ),
++                "research_project_records": sum(
++                    r["kind"] == "research_project" for r in records
++                ),
++                "competition_records": sum(r["kind"] == "competition" for r in records),
++                "exchange_records": sum(r["kind"] == "exchange" for r in records),
+             },
+-        )
+-        session.add(row)
+-        audit(session, user, "warning." + body.status, row.id)
+-        return finish(session, idem, {"id": row.id})
++            "ability_assessment": "待评价",
++            "inferences": [],
++            "notice": "只统计当前有效申报记录，尚未实现成果主档去重；不代表论文总数、能力得分或学校资格认定。",
++        },
++        headers={"Cache-Control": "no-store"},
++    )
++
++
++def student_guidance(session, student_id):
++    rows = session.execute(
++        select(Submission, Archive, PortraitSnapshot)
++        .join(Archive, Submission.effective_archive_id == Archive.id)
++        .join(PortraitSnapshot, PortraitSnapshot.archive_id == Archive.id)
++        .where(Submission.student_id == student_id)
++    ).all()
++    records = [
++        {
++            "archive_id": archive.id,
++            "archived_at": archive.created_at,
++            **snap.payload,
++        }
++        for _, archive, snap in rows
++    ]
++    return build_guidance(records)
++
++
++@router.get("/api/v1/students/{student_id}/portrait/guidance")
++def portrait_guidance(
++    student_id: str, user=Depends(authenticated), session=Depends(get_session)
++):
++    if not visible_student(session, user, student_id):
++        error(404, "学生不存在或无权访问")
++    guidance = student_guidance(session, student_id)
++    guidance["warnings"] = [
++        w for w in warnings_for(session, user) if w["student"] == student_id
++    ]
++    return JSONResponse(
++        {"student_id": student_id, **guidance},
++        headers={"Cache-Control": "no-store"},
++    )
++
++
++@router.get("/api/v1/students/{student_id}/portrait/compare")
++def portrait_compare(
++    student_id: str,
++    from_period: str,
++    to_period: str,
++    user=Depends(authenticated),
++    session=Depends(get_session),
++):
++    if not visible_student(session, user, student_id):
++        error(404, "学生不存在或无权访问")
++    guidance = student_guidance(session, student_id)
++    by_period = {item["period"]: item for item in guidance["history"]}
++    before, after = by_period.get(from_period), by_period.get(to_period)
++    if not before or not after:
++        raise HTTPException(404, "指定学年没有已归档画像")
++    return JSONResponse(
++        {
++            "student_id": student_id,
++            "from": before,
++            "to": after,
++            "warnings": [
++                w for w in warnings_for(session, user) if w["student"] == student_id
++            ],
++            "changed": before.get("summary") != after.get("summary"),
++            "notice": "比较基于两个学年的已归档原文和来源，不代表能力变化或排名。",
++        },
++        headers={"Cache-Control": "no-store"},
++    )
+diff --git a/backend/app/main.py b/backend/app/main.py
+index acffa2b9b768679c2c31934239c85f167469c5d5..a0196e0dbb365d2d22518d205519545c769fbb6a 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1,116 +1,53 @@
+-from datetime import datetime, timedelta, timezone
+-from pathlib import Path
+-from typing import Literal
+-import hashlib
+-import hmac
+-import json
+ import os
+-import secrets
+-import zipfile
+-import io
++from contextlib import asynccontextmanager
++from datetime import datetime, timezone
++from pathlib import Path
+ 
+ from fastapi import (
+-    FastAPI,
+     Depends,
+-    HTTPException,
+-    Request,
+-    Response,
+-    UploadFile,
+-    File as Upload,
++    FastAPI,
+ )
+-from fastapi.responses import FileResponse, JSONResponse
++from fastapi.responses import JSONResponse
+ from fastapi.staticfiles import StaticFiles
++from sqlalchemy import select
++from sqlalchemy.exc import IntegrityError
+ from starlette.datastructures import MutableHeaders
+ from starlette.types import ASGIApp, Message, Receive, Scope, Send
+-from pydantic import BaseModel, ConfigDict, Field
+-from sqlalchemy import select, update, func
+-from sqlalchemy.exc import IntegrityError
++
+ from .model_settings import load_model_settings
+ 
+ load_model_settings()
+ 
++from fastapi import APIRouter
++
++from .access import authenticated, get_session, scope_ids
++from .access import router as access_router
++from .assessment_api import router as assessment_router
++from .cultivation import router as cultivation_router
+ from .db import (
+-    Base,
+-    User,
+-    LoginSession,
+-    Supervision,
+-    Task,
+-    Assignment,
++    AIJob,
++    Audit,
++    Correction,
++    Decision,
++    File,
++    FollowUp,
+     Submission,
++    User,
+     Version,
+-    File,
+-    Decision,
+-    Archive,
+-    Idempotency,
+-    Outbox,
+-    Audit,
++    WorkerHeartbeat,
+     connect,
+-    uid,
+-    now,
+ )
+-from .submissions.forms import (
+-    ACHIEVEMENT_KINDS,
+-    SubmissionKind,
+-    default_requirements_for_kind,
+-    validate_submission_form,
++from .growth import router as growth_router
++from .materials import router as materials_router
++from .submissions import commands
++from .submissions.api import router as submissions_router
++from .teacher_agent.api import (
++    register as register_teacher_agent,
+ )
+-from .submissions.forms import AttachmentRole, normalize_file_roles
+-
+-
+-def password_hash(password, salt=None):
+-    salt = salt or secrets.token_hex(16)
+-    value = hashlib.pbkdf2_hmac(
+-        "sha256", password.encode(), salt.encode(), 310000
+-    ).hex()
+-    return f"{salt}${value}"
+-
+-
+-def verify(password, encoded):
+-    return hmac.compare_digest(password_hash(password, encoded.split("$")[0]), encoded)
+-
+-
+-class Input(BaseModel):
+-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+-
+-
+-class Login(Input):
+-    username: str = Field(max_length=100)
+-    password: str = Field(max_length=200)
+-
+-
+-class CreateSubmission(Input):
+-    kind: SubmissionKind
+-    task_id: str | None = None
+-    reviewer_id: str | None = None
+-
+-
+-class Draft(Input):
+-    expected_lock_version: int = Field(ge=0)
+-    form: dict
+-    file_ids: list[str] = Field(default_factory=list, max_length=30)
+-    file_roles: dict[str, AttachmentRole] = Field(default_factory=dict)
+-    reference_ids: list[str] = Field(default_factory=list, max_length=100)
+-
+-
+-class Submit(Input):
+-    expected_lock_version: int = Field(ge=0)
+-
+-
+-class Review(Submit):
+-    version_id: str
+-    outcome: Literal["approved", "returned"]
+-    opinion: str = Field(min_length=1, max_length=5000)
+-
+-
+-class TaskInput(Input):
+-    title: str = Field(min_length=1, max_length=200)
+-    period: str = Field(min_length=1, max_length=80)
+-    deadline: datetime
+-    reviewer_id: str
+-    student_ids: list[str] = Field(min_length=1, max_length=500)
+-    rule_id: str = "annual-1"
+-    assessment_profile: Literal["balanced", "evidence-strict", "early-stage", "graduation-stage"] = "balanced"
+-    required_credits: float | None = Field(default=None, ge=0, le=999, allow_inf_nan=False)
++from .teacher_agent.api import (
++    router as teacher_agent_router,
++)
++from .workbench import router as workbench_router
+ 
+ 
+ class _SecurityHeaders:
+@@ -135,359 +72,140 @@ class _SecurityHeaders:
+         await self.app(scope, receive, send_with_headers)
+ 
+ 
+-def create_app(database_url=None, storage=None):
+-    app = FastAPI(title="InnoGrad · 上海智能教育研究院", version="0.3.0")
+-    engine, factory = connect(database_url)
+-    app.state.engine, app.state.sessions = engine, factory
+-    root = Path(storage or os.getenv("FILE_ROOT", "runtime/files"))
+-    root.mkdir(parents=True, exist_ok=True)
+-    app.add_middleware(_SecurityHeaders)
+-
+-    def db():
+-        with factory() as session:
+-            yield session
+-
+-    def error(code, message):
+-        raise HTTPException(code, message)
+-
+-    def authenticated(request: Request, session=Depends(db)):
+-        token = request.cookies.get("session", "")
+-        login = (
+-            session.get(LoginSession, hashlib.sha256(token.encode()).hexdigest())
+-            if token
+-            else None
+-        )
+-        if not login or login.expires_at < now():
+-            error(401, "请重新登录")
+-        user = session.get(User, login.user_id)
+-        if not user or not user.enabled:
+-            error(401, "账号不可用")
+-        if request.method not in ("GET", "HEAD", "OPTIONS"):
+-            if not hmac.compare_digest(
+-                request.headers.get("X-CSRF-Token", ""), login.csrf
+-            ):
+-                error(403, "请求校验失败，请重新登录")
+-        return user
+-
+-    def audit(session, user, action, obj):
+-        session.add(Audit(actor_id=user.id, action=action, object_id=obj))
++router = APIRouter()
+ 
+-    from .policy import relation, can_read
+ 
+-    def accessible(session, user, sub):
+-        return can_read(session, user, sub)
+-
+-    def get_sub(session, user, ident, owner=False):
+-        sub = session.get(Submission, ident)
+-        if (
+-            not sub
+-            or not accessible(session, user, sub)
+-            or (owner and sub.student_id != user.id)
+-        ):
+-            error(404, "记录不存在或无权访问")
+-        return sub
+-
+-    def cas(session, sub, expected, **values):
+-        result = session.execute(
+-            update(Submission)
+-            .where(Submission.id == sub.id, Submission.lock_version == expected)
+-            .values(lock_version=expected + 1, **values)
+-        )
+-        if result.rowcount != 1:
+-            error(409, "版本已变化，请刷新后重试")
+-        session.flush()
+-        session.refresh(sub)
+-
+-    def replay(session, request, user, body):
+-        key = request.headers.get("Idempotency-Key", "")
+-        if not key or len(key) > 100:
+-            error(422, "必须提供长度不超过 100 的 Idempotency-Key")
+-        digest = hashlib.sha256(
+-            json.dumps(body, sort_keys=True, ensure_ascii=False).encode()
+-        ).hexdigest()
+-        operation = request.url.path
+-        previous = session.scalar(
+-            select(Idempotency).where(
+-                Idempotency.user_id == user.id,
+-                Idempotency.operation == operation,
+-                Idempotency.key == key,
++@router.get("/api/v1/audit-logs")
++def audit_logs(user=Depends(authenticated), session=Depends(get_session)):
++    # Scope by business object, not by actor: a teacher may act in several scopes.
++    students = scope_ids(session, user)
++    ids = set(students) | {user.id}
++    sub_ids = list(
++        session.scalars(
++            select(Submission.id).where(
++                Submission.student_id.in_(students),
++                Submission.current_version_id.is_not(None),
+             )
+         )
+-        if previous:
+-            if previous.request_hash != digest:
+-                error(409, "幂等键已用于其他内容")
+-            return previous.response, None
+-        return None, dict(
+-            user_id=user.id, operation=operation, key=key, request_hash=digest
+-        )
+-
+-    def finish(session, idem, result):
+-        session.add(Idempotency(**idem, response=result))
+-        session.commit()
+-        return result
+-
+-    @app.exception_handler(IntegrityError)
+-    async def integrity_error(request, exc):
+-        return JSONResponse(
+-            status_code=409,
+-            content={"detail": "记录已被处理或违反唯一约束，请刷新重试"},
+-        )
+-
+-    @app.get("/health")
+-    def health(session=Depends(db)):
+-        session.execute(select(1))
+-        return {
+-            "status": "ok",
+-            "ai_mode": os.getenv("AI_MODE", "rules"),
+-            "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+-            "environment": "development",
+-        }
+-
+-    @app.post("/api/v1/auth/login")
+-    def login(body: Login, request: Request, response: Response, session=Depends(db)):
+-        origin = request.headers.get("origin")
+-        if origin and origin != str(request.base_url).rstrip("/"):
+-            error(403, "登录来源不允许")
+-        user = session.scalar(select(User).where(User.username == body.username))
+-        dummy = "0" * 32 + "$" + "0" * 64
+-        valid = verify(body.password, user.password_hash if user else dummy)
+-        if not user or not user.enabled or not valid:
+-            error(401, "账号或密码错误")
+-        token, csrf = secrets.token_urlsafe(32), secrets.token_hex(24)
+-        session.add(
+-            LoginSession(
+-                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+-                user_id=user.id,
+-                csrf=csrf,
+-                expires_at=(
+-                    datetime.now(timezone.utc) + timedelta(hours=8)
+-                ).isoformat(),
++    )
++    if user.role == "student":
++        sub_ids = list(
++            session.scalars(
++                select(Submission.id).where(Submission.student_id == user.id)
+             )
+         )
+-        audit(session, user, "login", user.id)
+-        session.commit()
+-        response.set_cookie(
+-            "session",
+-            token,
+-            httponly=True,
+-            samesite="strict",
+-            max_age=28800,
+-            secure=os.getenv("COOKIE_SECURE", "0") == "1",
+-        )
+-        return {
+-            "csrf_token": csrf,
+-            "user": {"id": user.id, "name": user.name, "role": user.role},
+-        }
+-
+-    @app.get("/api/v1/me")
+-    def me(request: Request, user=Depends(authenticated), session=Depends(db)):
+-        login = session.get(
+-            LoginSession,
+-            hashlib.sha256(request.cookies["session"].encode()).hexdigest(),
+-        )
+-        return {
+-            "id": user.id,
+-            "name": user.name,
+-            "role": user.role,
+-            "csrf_token": login.csrf,
+-        }
+-
+-    @app.post("/api/v1/auth/logout")
+-    def logout(
+-        request: Request,
+-        response: Response,
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        login = session.get(
+-            LoginSession,
+-            hashlib.sha256(request.cookies["session"].encode()).hexdigest(),
++    ids.update(sub_ids)
++    versions = list(
++        session.scalars(select(Version.id).where(Version.submission_id.in_(sub_ids)))
++    )
++    ids.update(versions)
++    for model in (Correction, AIJob):
++        ids.update(
++            session.scalars(select(model.id).where(model.submission_id.in_(sub_ids)))
+         )
+-        session.delete(login)
+-        session.commit()
+-        response.delete_cookie("session")
+-        return {"ok": True}
++    ids.update(
++        session.scalars(select(Decision.id).where(Decision.version_id.in_(versions)))
++    )
++    ids.update(
++        session.scalars(select(FollowUp.id).where(FollowUp.student_id.in_(students)))
++    )
++    from .db import GrowthEntry, WarningAction
+ 
+-    @app.get("/api/v1/people")
+-    def people(user=Depends(authenticated), session=Depends(db)):
+-        relations = session.scalars(
+-            select(Supervision).where(
+-                (Supervision.student_id == user.id)
+-                | (Supervision.teacher_id == user.id),
+-                Supervision.valid_from <= now(),
+-                (Supervision.valid_to.is_(None)) | (Supervision.valid_to > now()),
+-            )
+-        ).all()
+-        ids = (
+-            {user.id}
+-            | {r.student_id for r in relations}
+-            | {r.teacher_id for r in relations}
++    for model in (GrowthEntry, WarningAction):
++        ids.update(
++            session.scalars(select(model.id).where(model.student_id.in_(students)))
+         )
+-        if user.role == "manager":
+-            students = {r.student_id for r in relations if r.teacher_id == user.id}
+-            ids.update(
+-                session.scalars(
+-                    select(Supervision.teacher_id).where(
+-                        Supervision.student_id.in_(students),
+-                        Supervision.valid_from <= now(),
+-                        (Supervision.valid_to.is_(None))
+-                        | (Supervision.valid_to > now()),
+-                    )
+-                )
+-            )
+-        return [
+-            {"id": u.id, "name": u.name, "role": u.role}
+-            for u in session.scalars(select(User).where(User.id.in_(ids)))
+-        ]
+-
+-    @app.post("/api/v1/cultivation-tasks", status_code=201)
+-    def create_task(
+-        body: TaskInput,
+-        request: Request,
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        if user.role != "manager":
+-            error(403, "仅授权管理教师可发布任务")
+-        old, idem = replay(session, request, user, body.model_dump(mode="json"))
+-        if old is not None:
+-            return old
+-        students = set(body.student_ids)
+-        for ident in students:
+-            student = session.get(User, ident)
+-            if (
+-                not student
+-                or student.role != "student"
+-                or not relation(session, user.id, ident)
+-            ):
+-                error(403, "包含未授权学生")
+-            reviewer = session.get(User, body.reviewer_id)
+-            if (
+-                not reviewer
+-                or reviewer.role != "teacher"
+-                or not relation(session, body.reviewer_id, ident)
+-            ):
+-                error(422, "复核人必须对全部学生具有有效审核范围")
+-        if body.deadline.tzinfo is None:
+-            error(422, "截止时间必须包含时区")
+-        from .workspace import DEFAULT_RULE
+-        from .db import RuleTemplate
++    # Files are only exposed after submission; draft upload auditing is owner-only.
++    files = session.scalars(select(File).where(File.submission_id.in_(sub_ids))).all()
++    visible_files = set()
++    for v in session.scalars(select(Version).where(Version.id.in_(versions))):
++        visible_files.update(v.snapshot.get("file_ids", []))
++    ids.update(f.id for f in files if f.owner_id == user.id or f.id in visible_files)
++    logs = session.execute(
++        select(Audit, User.name)
++        .join(User, User.id == Audit.actor_id)
++        .where((Audit.actor_id == user.id) | Audit.object_id.in_(ids))
++        .order_by(Audit.created_at.desc())
++        .limit(1000)
++    ).all()
++    return [
++        dict(time=r.created_at, actor=name, action=r.action, object_id=r.object_id)
++        for r, name in logs
++    ]
++
++
++@router.get("/api/v1/workspace/status")
++def status(user=Depends(authenticated), session=Depends(get_session)):
++    pulse = session.get(WorkerHeartbeat, "main")
++    active = bool(
++        pulse
++        and (
++            datetime.now(timezone.utc) - datetime.fromisoformat(pulse.last_seen)
++        ).total_seconds()
++        < 30
++    )
++    return {
++        "worker_online": active,
++        "worker_last_seen": pulse.last_seen if pulse else None,
++        "storage": "server",
++        "max_upload_mb": 50,
++        "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
++        "version": "0.3.0",
++    }
++
++
++@router.get("/health")
++def health(session=Depends(get_session)):
++    session.execute(select(1))
++    return {
++        "status": "ok",
++        "ai_mode": os.getenv("AI_MODE", "rules"),
++        "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
++        "environment": "development",
++    }
+ 
+-        from .assessment_rules import BUILTIN_RULES
+-        from .annual_assessment import annual_requirements
+-        builtins = {r["id"]: r["requirements"] for r in BUILTIN_RULES}
+-        requirements = DEFAULT_RULE["requirements"]
+-        if body.rule_id == "midterm-1":
+-            requirements = annual_requirements(body.assessment_profile, body.required_credits)
+-        elif body.rule_id in builtins:
+-            requirements = builtins[body.rule_id]
+-        elif body.rule_id != "annual-1":
+-            rule = session.get(RuleTemplate, body.rule_id)
+-            if not rule or rule.created_by != user.id:
+-                error(404, "规则版本不存在或无权使用")
+-            requirements = rule.requirements
+-        task = Task(
+-            id=uid(),
+-            title=body.title,
+-            period=body.period,
+-            deadline=body.deadline.astimezone(timezone.utc).isoformat(),
+-            reviewer_id=body.reviewer_id,
+-            requirements=requirements,
+-            created_by=user.id,
+-        )
+-        session.add(task)
+-        session.flush()
+-        for student in students:
+-            session.add(Assignment(task_id=task.id, student_id=student))
+-        audit(session, user, "task.published", task.id)
+-        return finish(session, idem, {"id": task.id})
+ 
+-    @app.get("/api/v1/me/tasks")
+-    def tasks(user=Depends(authenticated), session=Depends(db)):
+-        if user.role == "student":
+-            rows = session.scalars(
+-                select(Task).join(Assignment).where(Assignment.student_id == user.id)
+-            ).all()
+-        elif user.role == "manager":
+-            rows = session.scalars(select(Task).where(Task.created_by == user.id)).all()
+-        else:
+-            rows = session.scalars(
+-                select(Task).where(Task.reviewer_id == user.id)
+-            ).all()
+-        from .workspace import scope_ids
++def create_app(database_url=None, storage=None):
++    engine, factory = connect(database_url)
+ 
+-        allowed = set(scope_ids(session, user))
+-        result = []
+-        for t in rows:
+-            assigned = list(
+-                session.scalars(
+-                    select(Assignment.student_id).where(Assignment.task_id == t.id)
+-                )
+-            )
+-            visible = [sid for sid in assigned if sid in allowed]
+-            if visible:
+-                result.append(
+-                    dict(
+-                        id=t.id,
+-                        title=t.title,
+-                        period=t.period,
+-                        deadline=t.deadline,
+-                        requirements=t.requirements,
+-                        reviewer_id=t.reviewer_id,
+-                        student_ids=visible,
+-                    )
+-                )
+-        return result
++    @asynccontextmanager
++    async def lifespan(app):
++        try:
++            yield
++        finally:
++            engine.dispose()
+ 
+-    from .submissions import api as submissions_api, commands
++    app = FastAPI(
++        title="InnoGrad · 上海智能教育研究院", version="0.3.0", lifespan=lifespan
++    )
++    app.state.engine, app.state.sessions = engine, factory
++    root = Path(storage or os.getenv("FILE_ROOT", "runtime/files"))
++    app.state.file_root = root
++    root.mkdir(parents=True, exist_ok=True)
++    app.add_middleware(_SecurityHeaders)
++    app.include_router(router)
+ 
+     @app.exception_handler(commands.CommandError)
+     async def command_error(request, exc):
+         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+ 
+-    app.state.file_root = root
+-    app.include_router(submissions_api.router)
+-
+-    from .workspace import register as register_workspace
+-
+-    register_workspace(
+-        app,
+-        {
+-            key: value
+-            for key, value in locals().copy().items()
+-            if key in ("db", "authenticated", "error", "audit", "replay", "finish")
+-        },
+-    )
+-
+-    from .growth import register as register_growth
+-
+-    register_growth(
+-        app,
+-        {
+-            key: value
+-            for key, value in locals().copy().items()
+-            if key in ("db", "authenticated", "error", "audit", "replay", "finish")
+-        },
+-    )
+-
+-    from .workbench import workbench_router
+-
+-    app.include_router(workbench_router(db, authenticated, get_sub))
+-
+-    from .portraits import register as register_portraits
+-
+-    register_portraits(app, db, authenticated)
+-
+-    from .materials import router as materials_router
+-    from .teacher_agent import register as register_teacher_agent, router as teacher_agent_router
++    @app.exception_handler(IntegrityError)
++    async def integrity_error(request, exc):
++        return JSONResponse(
++            status_code=409,
++            content={"detail": "记录已被处理或违反唯一约束，请刷新重试"},
++        )
+ 
++    app.include_router(access_router)
++    app.include_router(cultivation_router)
++    app.include_router(growth_router)
++    app.include_router(submissions_router)
++    app.include_router(assessment_router)
++    app.include_router(workbench_router)
+     app.include_router(materials_router)
+     register_teacher_agent(app)
+     app.include_router(teacher_agent_router)
+ 
+-    from .assessment_api import router as assessment_router
+-    app.include_router(assessment_router)
+-
+     static = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+     if static.exists():
+         app.mount("/", StaticFiles(directory=static, html=True), name="frontend")
+diff --git a/backend/app/policy.py b/backend/app/policy.py
+deleted file mode 100644
+index a9133dfa2c9dbc691c34a32a754d7dd1a94fe4ae..0000000000000000000000000000000000000000
+--- a/backend/app/policy.py
++++ /dev/null
+@@ -1,36 +0,0 @@
+-"""Current development authorization; all consumers recheck active scope."""
+-
+-from sqlalchemy import select
+-from .db import Supervision, now
+-
+-
+-def relation(session, teacher, student):
+-    return session.scalar(
+-        select(Supervision).where(
+-            Supervision.teacher_id == teacher,
+-            Supervision.student_id == student,
+-            Supervision.valid_from <= now(),
+-            (Supervision.valid_to.is_(None)) | (Supervision.valid_to > now()),
+-        )
+-    )
+-
+-
+-def can_read(session, user, sub):
+-    if not user or not user.enabled or not sub:
+-        return False
+-    if sub.student_id == user.id:
+-        return True
+-    return bool(
+-        sub.current_version_id
+-        and user.role in ("teacher", "manager")
+-        and relation(session, user.id, sub.student_id)
+-    )
+-
+-
+-def supervised_students(user):
+-    instant = now()
+-    return select(Supervision.student_id).where(
+-        Supervision.teacher_id == user.id,
+-        Supervision.valid_from <= instant,
+-        (Supervision.valid_to.is_(None)) | (Supervision.valid_to > instant),
+-    )
+diff --git a/backend/app/portraits.py b/backend/app/portraits.py
+deleted file mode 100644
+index 5d13cdad45bb80671baeef3150e4808e0b6680e8..0000000000000000000000000000000000000000
+--- a/backend/app/portraits.py
++++ /dev/null
+@@ -1,360 +0,0 @@
+-"""Evidence-based records, not inferred ability scores or automatic eligibility decisions."""
+-
+-from fastapi import Depends, HTTPException
+-from fastapi.responses import JSONResponse
+-from sqlalchemy import select
+-from .db import (
+-    Archive,
+-    Audit,
+-    Decision,
+-    File,
+-    PortraitSnapshot,
+-    Submission,
+-    User,
+-    Version,
+-)
+-from .policy import relation
+-
+-RULE_VERSION = "archive-facts-1"
+-FIELDS = {
+-    "paper": (
+-        "title",
+-        "publication_status",
+-        "submission_date",
+-        "acceptance_date",
+-        "publication_date",
+-        "contribution",
+-    ),
+-    "annual": ("summary", "plan"),
+-    "midterm": ("summary", "plan", "grade_stage"),
+-    # Only retain application facts; a scored application is not an award.
+-    "scholarship": ("summary", "research_application", "student_service"),
+-    "software_copyright": (
+-        "software_name",
+-        "version",
+-        "copyright_holders",
+-        "development_work",
+-        "registration_status",
+-        "registration_number",
+-        "registration_date",
+-    ),
+-    "research_project": (
+-        "project_name",
+-        "student_role",
+-        "role_description",
+-        "stage_deliverables",
+-        "completion_date",
+-        "linked_artifacts",
+-    ),
+-    "competition": (
+-        "competition_name",
+-        "organizer",
+-        "award_level",
+-        "award_date",
+-        "team_members",
+-        "team_size",
+-        "my_role",
+-        "proof_mode",
+-        "publicity_url",
+-        "description",
+-    ),
+-    "exchange": (
+-        "activity_name",
+-        "activity_date",
+-        "end_date",
+-        "participation_mode",
+-        "location_or_organizer",
+-        "presentation_title",
+-        "practice_task_description",
+-        "participation_summary",
+-        "reference_url",
+-    ),
+-}
+-
+-
+-def build_guidance(records):
+-    """Build the PR20 history/guidance shape from immutable portrait records.
+-
+-    This deliberately reports evidence and plans only. It does not infer ability
+-    scores or mark a plan complete without a current annual record.
+-    """
+-    ordered = sorted(
+-        records, key=lambda r: (r.get("period") or "", r.get("archived_at") or "")
+-    )
+-    history, goals, reviews = [], [], []
+-    for record in ordered:
+-        source = {
+-            "archive_id": record["archive_id"],
+-            "version_id": record["version_id"],
+-        }
+-        summary = next(
+-            (f["value"] for f in record.get("facts", []) if f["field"] == "summary"),
+-            None,
+-        )
+-        if summary:
+-            history.append(
+-                {"period": record.get("period"), "summary": summary, "source": source}
+-            )
+-            previous = goals[-1] if goals else None
+-            plan = next(
+-                (f["value"] for f in record.get("facts", []) if f["field"] == "plan"),
+-                None,
+-            )
+-            if plan:
+-                goal = {
+-                    "text": plan,
+-                    "period": record.get("period"),
+-                    "status": "current",
+-                    "source": source,
+-                }
+-                if previous and previous["text"] == plan:
+-                    reviews.append(
+-                        {
+-                            "goal": plan,
+-                            "status": "plan_repeated",
+-                            "prior_period": previous["period"],
+-                            "source": source,
+-                        }
+-                    )
+-                goals.append(goal)
+-    current = history[-1] if history else None
+-    guidance = []
+-    if current:
+-        guidance.append(
+-            {
+-                "action": "继续记录研究计划的执行结果",
+-                "why": "当前画像只有材料证据，不能从计划推断完成情况",
+-                "completion_evidence": "下一份年度报告中的结果、数据或产出",
+-                "source": current["source"],
+-            }
+-        )
+-    return {
+-        "schema_version": "pr20-portrait-guidance-1",
+-        "history": history,
+-        "current_focus": current,
+-        "goals": goals,
+-        "plan_reviews": reviews,
+-        "guidance": guidance,
+-        "ability_assessment": "待评价",
+-        "notice": "建议来自已归档证据与计划记录；未生成能力分数或资格结论。",
+-    }
+-
+-
+-def ensure_snapshot(session, archive, sub):
+-    existing = session.scalar(
+-        select(PortraitSnapshot).where(PortraitSnapshot.archive_id == archive.id)
+-    )
+-    if existing:
+-        return existing
+-    version = session.get(Version, archive.version_id)
+-    decision = session.get(Decision, archive.decision_id)
+-    if (
+-        not version
+-        or version.submission_id != sub.id
+-        or not decision
+-        or decision.outcome != "approved"
+-    ):
+-        raise ValueError("Portrait requires an approved archive")
+-    facts = []
+-    for field in FIELDS[sub.kind]:
+-        value = version.snapshot["form"].get(field)
+-        if value:
+-            facts.append(
+-                {
+-                    "field": field,
+-                    "value": value,
+-                    "source": {"version_id": version.id, "pointer": "/form/" + field},
+-                    "verification": "simulated_approved_submission"
+-                    if version.snapshot.get("simulation")
+-                    else "agent_approved_submission"
+-                    if decision.actor_type == "agent"
+-                    else "human_approved_submission",
+-                }
+-            )
+-    ids = version.snapshot["file_ids"]
+-    files_by_id = (
+-        {row.id: row for row in session.scalars(select(File).where(File.id.in_(ids)))}
+-        if ids
+-        else {}
+-    )
+-    files = [
+-        {
+-            "file_id": fid,
+-            "name": files_by_id[fid].name,
+-            "sha256": files_by_id[fid].sha256,
+-        }
+-        for fid in ids
+-    ]
+-    row = PortraitSnapshot(
+-        archive_id=archive.id,
+-        rule_version=RULE_VERSION,
+-        payload={
+-            "simulation": bool(version.snapshot.get("simulation")),
+-            "submission_id": sub.id,
+-            "version_id": version.id,
+-            "version_number": version.number,
+-            "kind": sub.kind,
+-            "period": version.snapshot.get("period"),
+-            "requirements": version.snapshot["requirements"],
+-            "decision_id": decision.id,
+-            "review_actor_type": decision.actor_type,
+-            "ai_job_id": decision.ai_job_id,
+-            "reviewed_at": decision.created_at,
+-            "facts": facts,
+-            "files": files,
+-            "inferences": [],
+-            "ability_assessment": "待评价",
+-            "limitation": "记录来自审核通过的提交表单，审核主体与报告已留痕；不代表逐字段独立核真，不计算能力分或资格结论。",
+-        },
+-    )
+-    session.add(row)
+-    session.flush()
+-    session.add(
+-        Audit(
+-            actor_id=decision.reviewer_id,
+-            action="portrait.snapshot_created",
+-            object_id=row.id,
+-        )
+-    )
+-    return row
+-
+-
+-def register(app, db, authenticated):
+-    from .growth import warnings_for
+-
+-    @app.get("/api/v1/students/{student_id}/portrait")
+-    def portrait(student_id: str, user=Depends(authenticated), session=Depends(db)):
+-        student = session.get(User, student_id)
+-        allowed = user.id == student_id or (
+-            user.role in ("teacher", "manager")
+-            and relation(session, user.id, student_id)
+-        )
+-        if not student or student.role != "student" or not allowed:
+-            raise HTTPException(404, "学生不存在或无权访问")
+-        rows = session.execute(
+-            select(Submission, Archive, PortraitSnapshot)
+-            .join(Archive, Submission.effective_archive_id == Archive.id)
+-            .outerjoin(PortraitSnapshot, PortraitSnapshot.archive_id == Archive.id)
+-            .where(Submission.student_id == student_id)
+-            .order_by(Archive.created_at, Archive.id)
+-        ).all()
+-        records = [
+-            {
+-                "archive_id": archive.id,
+-                "archived_at": archive.created_at,
+-                "snapshot_id": snap.id,
+-                "rule_version": snap.rule_version,
+-                **snap.payload,
+-            }
+-            for sub, archive, snap in rows
+-            if snap
+-        ]
+-        return JSONResponse(
+-            {
+-                "student_id": student_id,
+-                "student_name": student.name,
+-                "basis": "current_effective_archives",
+-                "records": records,
+-                "pending_snapshot_count": sum(snap is None for _, _, snap in rows),
+-                "counts": {
+-                    "paper_records": sum(r["kind"] == "paper" for r in records),
+-                    "annual_records": sum(r["kind"] == "annual" for r in records),
+-                    "software_copyright_records": sum(
+-                        r["kind"] == "software_copyright" for r in records
+-                    ),
+-                    "research_project_records": sum(
+-                        r["kind"] == "research_project" for r in records
+-                    ),
+-                    "competition_records": sum(
+-                        r["kind"] == "competition" for r in records
+-                    ),
+-                    "exchange_records": sum(r["kind"] == "exchange" for r in records),
+-                },
+-                "ability_assessment": "待评价",
+-                "inferences": [],
+-                "notice": "只统计当前有效申报记录，尚未实现成果主档去重；不代表论文总数、能力得分或学校资格认定。",
+-            },
+-            headers={"Cache-Control": "no-store"},
+-        )
+-
+-    @app.get("/api/v1/students/{student_id}/portrait/guidance")
+-    def portrait_guidance(
+-        student_id: str, user=Depends(authenticated), session=Depends(db)
+-    ):
+-        student = session.get(User, student_id)
+-        allowed = user.id == student_id or (
+-            user.role in ("teacher", "manager")
+-            and relation(session, user.id, student_id)
+-        )
+-        if not student or student.role != "student" or not allowed:
+-            raise HTTPException(404, "学生不存在或无权访问")
+-        rows = session.execute(
+-            select(Submission, Archive, PortraitSnapshot)
+-            .join(Archive, Submission.effective_archive_id == Archive.id)
+-            .join(PortraitSnapshot, PortraitSnapshot.archive_id == Archive.id)
+-            .where(Submission.student_id == student_id)
+-        ).all()
+-        records = [
+-            {
+-                "archive_id": archive.id,
+-                "archived_at": archive.created_at,
+-                **snap.payload,
+-            }
+-            for _, archive, snap in rows
+-        ]
+-        guidance = build_guidance(records)
+-        guidance["warnings"] = [
+-            w for w in warnings_for(session, user) if w["student"] == student_id
+-        ]
+-        return JSONResponse(
+-            {"student_id": student_id, **guidance},
+-            headers={"Cache-Control": "no-store"},
+-        )
+-
+-    @app.get("/api/v1/students/{student_id}/portrait/compare")
+-    def portrait_compare(
+-        student_id: str,
+-        from_period: str,
+-        to_period: str,
+-        user=Depends(authenticated),
+-        session=Depends(db),
+-    ):
+-        student = session.get(User, student_id)
+-        allowed = user.id == student_id or (
+-            user.role in ("teacher", "manager")
+-            and relation(session, user.id, student_id)
+-        )
+-        if not student or student.role != "student" or not allowed:
+-            raise HTTPException(404, "学生不存在或无权访问")
+-        rows = session.execute(
+-            select(Submission, Archive, PortraitSnapshot)
+-            .join(Archive, Submission.effective_archive_id == Archive.id)
+-            .join(PortraitSnapshot, PortraitSnapshot.archive_id == Archive.id)
+-            .where(Submission.student_id == student_id)
+-        ).all()
+-        records = [
+-            {
+-                "archive_id": archive.id,
+-                "archived_at": archive.created_at,
+-                **snap.payload,
+-            }
+-            for _, archive, snap in rows
+-        ]
+-        guidance = build_guidance(records)
+-        by_period = {item["period"]: item for item in guidance["history"]}
+-        before, after = by_period.get(from_period), by_period.get(to_period)
+-        if not before or not after:
+-            raise HTTPException(404, "指定学年没有已归档画像")
+-        return JSONResponse(
+-            {
+-                "student_id": student_id,
+-                "from": before,
+-                "to": after,
+-                "warnings": [
+-                    w for w in warnings_for(session, user) if w["student"] == student_id
+-                ],
+-                "changed": before.get("summary") != after.get("summary"),
+-                "notice": "比较基于两个学年的已归档原文和来源，不代表能力变化或排名。",
+-            },
+-            headers={"Cache-Control": "no-store"},
+-        )
+diff --git a/backend/app/seed.py b/backend/app/seed.py
+index db72a22a7cae1dae13af2014041ce07ea6d3fb13..a9921a44af4318d7361f0807f73330baefc49b63 100644
+--- a/backend/app/seed.py
++++ b/backend/app/seed.py
+@@ -3,7 +3,7 @@
+ import secrets
+ from sqlalchemy import select
+ from .db import User, Supervision, StudentProfile, now, connect
+-from .main import password_hash
++from .access import password_hash
+ 
+ 
+ def seed(factory):
+diff --git a/backend/app/seed_scenarios.py b/backend/app/seed_scenarios.py
+index 9012fdc42d08d1f8f518406b7e57ae825f32b1b2..cdc0f2f7802f87b30b54373f9f36771f3363a966 100644
+--- a/backend/app/seed_scenarios.py
++++ b/backend/app/seed_scenarios.py
+@@ -30,8 +30,8 @@ from .db import (
+     connect,
+     now,
+ )
+-from .main import password_hash
+-from .portraits import ensure_snapshot
++from .access import password_hash
++from .growth import ensure_snapshot
+ from .growth import warning_candidates
+ 
+ BATCH = "innograd-synthetic-cohort-v1"
+diff --git a/backend/app/submissions/commands.py b/backend/app/submissions/commands.py
+index 57b21e4bc3286fd41ae8d4a6b17aee44b32a6e17..4bfcf69f61a352f072d5e9bb8c43150715f01495 100644
+--- a/backend/app/submissions/commands.py
++++ b/backend/app/submissions/commands.py
+@@ -594,7 +594,7 @@ def open_progress_update(session, actor, submission_id, expected_lock, reason):
+ 
+ 
+ def archive_approved(session, event):
+-    from ..portraits import ensure_snapshot
++    from ..growth import ensure_snapshot
+ 
+     decision = session.get(Decision, event.payload["decision_id"])
+     version = session.get(Version, event.payload["version_id"])
+diff --git a/backend/app/teacher_agent/queries.py b/backend/app/teacher_agent/queries.py
+index 5d5a25b68df4628b47290ae55d504f107564b5bc..e83aa1229c3461cb9d709cbccaea8b5cf96ec17e 100644
+--- a/backend/app/teacher_agent/queries.py
++++ b/backend/app/teacher_agent/queries.py
+@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, aliased, load_only
+ 
+ from ..access import active_supervision, can_read, relation, scope_ids
+ from ..db import AIJob, Archive, Decision, File, PortraitSnapshot, StudentProfile, Submission, Supervision, User, Version, now
+-from ..portraits import FIELDS
++from ..growth import FIELDS
+ from .contract import (
+     METRIC_CATALOG, PAPER_STATUS_DATE_FIELD, SUBJECT_FIELDS, BreakdownRow, ClarificationPrompt,
+     DisambiguationCandidate, EvidenceFile, EvidenceLinks, EvidenceSource, FieldPointer, ForbiddenRoleError,
+diff --git a/backend/app/workbench.py b/backend/app/workbench.py
+index 7ba71cb7dff52717f8899d7e041aa506b5538764..80dd2afb6578e7610cd77d11a0bf9930088a3acc 100644
+--- a/backend/app/workbench.py
++++ b/backend/app/workbench.py
+@@ -6,10 +6,12 @@ from fastapi import APIRouter, Depends
+ from sqlalchemy import and_, case, func, or_, select
+ from sqlalchemy.orm import Session
+ 
+-from .policy import supervised_students
++from .access import authenticated, get_session, get_sub, supervised_students
+ from .db import Assignment, FollowUp, StudentProfile, Submission, Task, User, Version
+ from .growth import warnings_for
+ 
++router = APIRouter(prefix="/api/v1/workbench")
++
+ TODO_STATUSES = {
+     "all": ("pending_review", "returned", "draft"),
+     "pending": ("pending_review",),
+@@ -201,119 +203,114 @@ def _reminders(session, user, roster):
+     return len(automatic) + manual_count, preview
+ 
+ 
+-def workbench_router(get_session, authenticated, get_sub):
+-    router = APIRouter(prefix="/api/v1/workbench")
+-
+-    @router.get("/summary")
+-    def summary(
+-        user: Annotated[User, Depends(authenticated)],
+-        session: Annotated[Session, Depends(get_session)],
++@router.get("/summary")
++def summary(
++    user: Annotated[User, Depends(authenticated)],
++    session: Annotated[Session, Depends(get_session)],
++):
++    students = _student_scope(user)
++    roster = select(User.id).where(User.id.in_(students), User.role == "student")
++    allowed = _submission_scope(user, students)
++    status_counts = {}
++    archived = 0
++    for status, count, effective in session.execute(
++        select(
++            Submission.status,
++            func.count(),
++            func.count(Submission.effective_archive_id),
++        )
++        .where(allowed)
++        .group_by(Submission.status)
+     ):
+-        students = _student_scope(user)
+-        roster = select(User.id).where(User.id.in_(students), User.role == "student")
+-        allowed = _submission_scope(user, students)
+-        status_counts = {}
+-        archived = 0
+-        for status, count, effective in session.execute(
++        status_counts[status] = count
++        archived += effective
++    todos = {
++        key: {
++            "count": sum(status_counts.get(status, 0) for status in statuses),
++            "items": _preview(session, user, allowed, statuses),
++        }
++        for key, statuses in TODO_STATUSES.items()
++    }
++    task_count, task_preview = _task_progress(session, user, roster, allowed)
++    reminder_count, reminders = _reminders(session, user, roster)
++    preview_ids = {
++        row["student_id"] for group in todos.values() for row in group["items"]
++    }
++    preview_ids.update(row["student"] for row in reminders)
++    people = (
++        session.execute(
+             select(
+-                Submission.status,
+-                func.count(),
+-                func.count(Submission.effective_archive_id),
++                User.id,
++                User.name,
++                func.coalesce(StudentProfile.number, User.username).label("number"),
+             )
+-            .where(allowed)
+-            .group_by(Submission.status)
+-        ):
+-            status_counts[status] = count
+-            archived += effective
+-        todos = {
+-            key: {
+-                "count": sum(status_counts.get(status, 0) for status in statuses),
+-                "items": _preview(session, user, allowed, statuses),
+-            }
+-            for key, statuses in TODO_STATUSES.items()
+-        }
+-        task_count, task_preview = _task_progress(session, user, roster, allowed)
+-        reminder_count, reminders = _reminders(session, user, roster)
+-        preview_ids = {
+-            row["student_id"] for group in todos.values() for row in group["items"]
+-        }
+-        preview_ids.update(row["student"] for row in reminders)
+-        people = (
+-            session.execute(
+-                select(
+-                    User.id,
+-                    User.name,
+-                    func.coalesce(StudentProfile.number, User.username).label("number"),
+-                )
+-                .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+-                .where(
+-                    User.id.in_(roster),
+-                    User.id.in_(preview_ids),
+-                )
++            .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
++            .where(
++                User.id.in_(roster),
++                User.id.in_(preview_ids),
+             )
+-            .mappings()
+-            .all()
+         )
+-        return {
+-            "student_count": session.scalar(
+-                select(func.count()).select_from(roster.subquery())
+-            ),
+-            "status_counts": status_counts,
+-            "archived": archived,
+-            "todos": todos,
+-            "task_count": task_count,
+-            "tasks": task_preview,
+-            "reminder_count": reminder_count,
+-            "reminders": reminders,
+-            "students": people,
+-        }
++        .mappings()
++        .all()
++    )
++    return {
++        "student_count": session.scalar(
++            select(func.count()).select_from(roster.subquery())
++        ),
++        "status_counts": status_counts,
++        "archived": archived,
++        "todos": todos,
++        "task_count": task_count,
++        "tasks": task_preview,
++        "reminder_count": reminder_count,
++        "reminders": reminders,
++        "students": people,
++    }
+ 
+ 
+-    @router.get("/duplicates")
+-    def duplicates(
+-        submission_id: str,
+-        user: Annotated[User, Depends(authenticated)],
+-        session: Annotated[Session, Depends(get_session)],
+-    ):
+-        record = get_sub(session, user, submission_id)
+-        identifier = func.coalesce(
+-            *(func.nullif(_form_value(user, field), "") for field in DEDUPE_FIELDS)
++@router.get("/duplicates")
++def duplicates(
++    submission_id: str,
++    user: Annotated[User, Depends(authenticated)],
++    session: Annotated[Session, Depends(get_session)],
++):
++    record = get_sub(session, user, submission_id)
++    identifier = func.coalesce(
++        *(func.nullif(_form_value(user, field), "") for field in DEDUPE_FIELDS)
++    )
++    key = session.scalar(
++        select(identifier)
++        .select_from(Submission)
++        .outerjoin(Version, _version_join())
++        .where(
++            Submission.id == submission_id,
+         )
+-        key = session.scalar(
+-            select(identifier)
+-            .select_from(Submission)
+-            .outerjoin(Version, _version_join())
+-            .where(
+-                Submission.id == submission_id,
+-            )
++    )
++    if not key:
++        return []
++    rows = session.execute(
++        select(
++            Submission.id,
++            Submission.status,
++            Submission.kind,
++            *(_form_value(user, field).label(field) for field in TITLE_FIELDS),
+         )
+-        if not key:
+-            return []
+-        rows = session.execute(
+-            select(
+-                Submission.id,
+-                Submission.status,
+-                Submission.kind,
+-                *(_form_value(user, field).label(field) for field in TITLE_FIELDS),
+-            )
+-            .outerjoin(Version, _version_join())
+-            .where(
+-                _submission_scope(user, _student_scope(user)),
+-                Submission.id != submission_id,
+-                Submission.student_id == record.student_id,
+-                Submission.kind == record.kind,
+-                identifier == key,
+-            )
+-            .order_by(Submission.created_at.desc(), Submission.id)
+-        ).mappings()
+-        return [
+-            {
+-                "id": row.id,
+-                "status": row.status,
+-                "kind": row.kind,
+-                "form": {field: row[field] for field in TITLE_FIELDS if row[field]},
+-            }
+-            for row in rows
+-        ]
+-
+-    return router
++        .outerjoin(Version, _version_join())
++        .where(
++            _submission_scope(user, _student_scope(user)),
++            Submission.id != submission_id,
++            Submission.student_id == record.student_id,
++            Submission.kind == record.kind,
++            identifier == key,
++        )
++        .order_by(Submission.created_at.desc(), Submission.id)
++    ).mappings()
++    return [
++        {
++            "id": row.id,
++            "status": row.status,
++            "kind": row.kind,
++            "form": {field: row[field] for field in TITLE_FIELDS if row[field]},
++        }
++        for row in rows
++    ]
+diff --git a/backend/app/workspace.py b/backend/app/workspace.py
+deleted file mode 100644
+index ffed91ab01e6b60b7c87394e26a63bb9c337c817..0000000000000000000000000000000000000000
+--- a/backend/app/workspace.py
++++ /dev/null
+@@ -1,519 +0,0 @@
+-"""Authenticated workspace features. No browser-owned business state."""
+-
+-from typing import Literal
+-from datetime import datetime, timezone
+-import secrets
+-import os
+-from fastapi import Depends, Request
+-from pydantic import Field
+-from sqlalchemy import select, update, func
+-from .db import (
+-    User,
+-    StudentProfile,
+-    Supervision,
+-    RuleTemplate,
+-    StudentImport,
+-    FollowUp,
+-    Task,
+-    Assignment,
+-    Audit,
+-    Submission,
+-    Version,
+-    Decision,
+-    Correction,
+-    AIJob,
+-    ExportJob,
+-    ReviewChange,
+-    PortraitSnapshot,
+-    File,
+-    WorkerHeartbeat,
+-    uid,
+-    now,
+-)
+-from .policy import relation
+-
+-DEFAULT_RULE = {
+-    "id": "annual-1",
+-    "title": "年度培养报告",
+-    "content": "填写研究进展与下一阶段计划，并提交报告附件；由教师逐项复核。",
+-    "requirements": {
+-        "version": "annual-1",
+-        "required_fields": ["summary"],
+-        "attachment_required": True,
+-        "review_policy": "manual_all",
+-    },
+-    "date": "",
+-}
+-
+-
+-def scope_ids(session, user):
+-    if user.role == "student":
+-        return [user.id]
+-    if user.role not in ("manager", "teacher"):
+-        return []
+-    return list(
+-        session.scalars(
+-            select(Supervision.student_id).where(
+-                Supervision.teacher_id == user.id,
+-                Supervision.valid_from <= now(),
+-                (Supervision.valid_to.is_(None)) | (Supervision.valid_to > now()),
+-            )
+-        )
+-    )
+-
+-
+-def teacher_ids(session, user):
+-    ids = scope_ids(session, user)
+-    return list(
+-        session.scalars(
+-            select(User.id)
+-            .join(Supervision, Supervision.teacher_id == User.id)
+-            .where(
+-                User.role == "teacher",
+-                User.enabled == 1,
+-                Supervision.student_id.in_(ids),
+-                Supervision.valid_from <= now(),
+-                (Supervision.valid_to.is_(None)) | (Supervision.valid_to > now()),
+-            )
+-            .distinct()
+-        )
+-    )
+-
+-
+-def register(app, ctx):
+-    from .main import Input, password_hash
+-
+-    db, auth, error, audit, replay, finish = (
+-        ctx[k] for k in ("db", "authenticated", "error", "audit", "replay", "finish")
+-    )
+-
+-    class StudentInput(Input):
+-        degree: Literal["博士", "硕士", "未标注"] = "未标注"
+-        name: str = Field(min_length=1, max_length=100)
+-        number: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+-        year: str = Field(min_length=1, max_length=30)
+-        major: str = Field(min_length=1, max_length=100)
+-        direction: str = Field(min_length=1, max_length=200)
+-        teacher_id: str
+-
+-    class ProfileInput(Input):
+-        degree: Literal["博士", "硕士", "未标注"] | None = None
+-        year: str = Field(min_length=1, max_length=30)
+-        major: str = Field(min_length=1, max_length=100)
+-        direction: str = Field(min_length=1, max_length=200)
+-        stage: str = Field(min_length=1, max_length=60)
+-
+-    class ImportInput(Input):
+-        rows: list[StudentInput] = Field(min_length=1, max_length=100)
+-
+-    class RuleInput(Input):
+-        title: str = Field(min_length=1, max_length=200)
+-        content: str = Field(min_length=1, max_length=10000)
+-        required_fields: list[Literal["title", "summary", "plan"]] = Field(
+-            min_length=1, max_length=3
+-        )
+-
+-    class ReminderInput(Input):
+-        student_id: str
+-        task_id: str | None = None
+-        title: str = Field(min_length=1, max_length=200)
+-        text: str = Field(min_length=1, max_length=4000)
+-
+-    class FollowInput(Input):
+-        note: str = Field(min_length=1, max_length=4000)
+-        status: Literal["open", "done"]
+-        expected_lock_version: int = Field(ge=0)
+-
+-    def manager(user):
+-        if user.role != "manager":
+-            error(403, "仅管理教师可执行此操作")
+-
+-    def validate_student(session, user, row):
+-        if row["number"].startswith("__"):
+-            error(422, "此账号前缀保留给系统服务")
+-        if row["teacher_id"] not in teacher_ids(session, user):
+-            error(403, "导师不在当前管理范围内")
+-        if session.scalar(
+-            select(User.id).where(User.username == row["number"])
+-        ) or session.scalar(
+-            select(StudentProfile.user_id).where(StudentProfile.number == row["number"])
+-        ):
+-            error(409, "学号或账号已存在，请核对后重新导入")
+-
+-    def add_student(session, user, row):
+-        validate_student(session, user, row)
+-        password = secrets.token_urlsafe(16)
+-        student = User(
+-            id=uid(),
+-            name=row["name"],
+-            username=row["number"],
+-            role="student",
+-            password_hash=password_hash(password),
+-        )
+-        session.add(student)
+-        session.flush()
+-        session.add(
+-            StudentProfile(
+-                user_id=student.id,
+-                degree=row.get("degree", "未标注"),
+-                **{k: row[k] for k in ("number", "year", "major", "direction")},
+-            )
+-        )
+-        for teacher in (user.id, row["teacher_id"]):
+-            session.add(
+-                Supervision(student_id=student.id, teacher_id=teacher, valid_from=now())
+-            )
+-        audit(session, user, "student.created", student.id)
+-        return {
+-            "id": student.id,
+-            "username": student.username,
+-            "initial_password": password,
+-            "name": student.name,
+-        }
+-
+-    @app.get("/api/v1/students")
+-    def students(user=Depends(auth), session=Depends(db)):
+-        rows = session.execute(
+-            select(User, StudentProfile)
+-            .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+-            .where(User.id.in_(scope_ids(session, user)), User.role == "student")
+-            .order_by(User.name)
+-        ).all()
+-        output = []
+-        for u, p in rows:
+-            teachers = session.scalars(
+-                select(User)
+-                .join(Supervision, Supervision.teacher_id == User.id)
+-                .where(
+-                    Supervision.student_id == u.id,
+-                    User.role == "teacher",
+-                    Supervision.valid_from <= now(),
+-                    (Supervision.valid_to.is_(None)) | (Supervision.valid_to > now()),
+-                )
+-            ).all()
+-            output.append(
+-                dict(
+-                    id=u.id,
+-                    name=u.name,
+-                    number=p.number if p else u.username,
+-                    year=p.year if p else "待补录",
+-                    degree=p.degree if p else "未标注",
+-                    major=p.major if p else "待补录",
+-                    direction=p.direction if p else "待补录",
+-                    stage=p.stage if p else "待补录",
+-                    teachers=[dict(id=t.id, name=t.name) for t in teachers],
+-                )
+-            )
+-        return output
+-
+-    @app.patch("/api/v1/students/{ident}/profile")
+-    def edit_profile(
+-        ident: str, body: ProfileInput, user=Depends(auth), session=Depends(db)
+-    ):
+-        manager(user)
+-        if ident not in scope_ids(session, user):
+-            error(404, "学生不存在或无权访问")
+-        student = session.get(User, ident)
+-        if not student or student.role != "student":
+-            error(404, "学生不存在")
+-        row = session.get(StudentProfile, ident)
+-        if not row:
+-            row = StudentProfile(
+-                user_id=ident,
+-                number=student.username,
+-                **body.model_dump(exclude_none=True),
+-            )
+-            session.add(row)
+-        else:
+-            for key, value in body.model_dump(exclude_none=True).items():
+-                setattr(row, key, value)
+-        audit(session, user, "student.profile_updated", ident)
+-        session.commit()
+-        return {"ok": True}
+-
+-    @app.post("/api/v1/students", status_code=201)
+-    def create_student(
+-        body: StudentInput, request: Request, user=Depends(auth), session=Depends(db)
+-    ):
+-        manager(user)
+-        # Do not persist plaintext initial credentials in the idempotency table.
+-        row = add_student(session, user, body.model_dump())
+-        session.commit()
+-        return row
+-
+-    @app.post("/api/v1/student-imports", status_code=201)
+-    def preview_import(body: ImportInput, user=Depends(auth), session=Depends(db)):
+-        manager(user)
+-        rows = [r.model_dump() for r in body.rows]
+-        seen, checks = set(), []
+-        for row in rows:
+-            problem = ""
+-            try:
+-                validate_student(session, user, row)
+-            except Exception as exc:
+-                from fastapi import HTTPException
+-
+-                if not isinstance(exc, HTTPException):
+-                    raise
+-                problem = exc.detail
+-            if row["number"] in seen:
+-                problem = "本批学号重复"
+-            seen.add(row["number"])
+-            checks.append({"row": row, "error": problem})
+-        batch = StudentImport(id=uid(), created_by=user.id, rows=rows)
+-        session.add(batch)
+-        audit(session, user, "student_import.previewed", batch.id)
+-        session.commit()
+-        return {
+-            "id": batch.id,
+-            "checks": checks,
+-            "valid": not any(c["error"] for c in checks),
+-        }
+-
+-    @app.post("/api/v1/student-imports/{ident}/commit")
+-    def commit_import(ident: str, user=Depends(auth), session=Depends(db)):
+-        manager(user)
+-        batch = session.get(StudentImport, ident)
+-        if not batch or batch.created_by != user.id:
+-            error(404, "导入批次不存在")
+-        changed = session.execute(
+-            update(StudentImport)
+-            .where(StudentImport.id == ident, StudentImport.status == "preview")
+-            .values(status="committed")
+-        )
+-        if not changed.rowcount:
+-            error(409, "该批次已导入，不可重复提交")
+-        credentials = []
+-        for row in batch.rows:
+-            credentials.append(add_student(session, user, row))
+-            session.flush()
+-        audit(session, user, "student_import.committed", ident)
+-        session.commit()
+-        return {"created": credentials}
+-
+-    @app.get("/api/v1/rules")
+-    def rules(user=Depends(auth), session=Depends(db)):
+-        rows = (
+-            session.scalars(
+-                select(RuleTemplate)
+-                .where(RuleTemplate.created_by == user.id)
+-                .order_by(RuleTemplate.created_at)
+-            ).all()
+-            if user.role == "manager"
+-            else []
+-        )
+-        from .assessment_rules import BUILTIN_RULES
+-        return [DEFAULT_RULE, *BUILTIN_RULES] + [
+-            dict(
+-                id=r.id,
+-                title=r.title,
+-                content=r.content,
+-                requirements=r.requirements,
+-                date=r.created_at,
+-            )
+-            for r in rows
+-        ]
+-
+-    @app.post("/api/v1/rules", status_code=201)
+-    def publish_rule(
+-        body: RuleInput, request: Request, user=Depends(auth), session=Depends(db)
+-    ):
+-        manager(user)
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        ident = uid()
+-        required = list(dict.fromkeys(["summary"] + body.required_fields))
+-        row = RuleTemplate(
+-            id=ident,
+-            title=body.title,
+-            content=body.content,
+-            created_by=user.id,
+-            requirements={
+-                "version": ident,
+-                "required_fields": required,
+-                "attachment_required": True,
+-                "review_policy": "manual_all",
+-                "instructions": body.content,
+-            },
+-        )
+-        session.add(row)
+-        audit(session, user, "rule.published", ident)
+-        return finish(session, idem, {"id": ident})
+-
+-    @app.get("/api/v1/alerts")
+-    def alerts(user=Depends(auth), session=Depends(db)):
+-        rows = session.scalars(
+-            select(FollowUp)
+-            .where(FollowUp.student_id.in_(scope_ids(session, user)))
+-            .order_by(FollowUp.updated_at.desc())
+-        ).all()
+-        return [
+-            dict(
+-                id=r.id,
+-                student=r.student_id,
+-                task=r.task_id,
+-                title=r.title,
+-                text=r.text,
+-                note=r.note,
+-                status=r.status,
+-                lock_version=r.lock_version,
+-                updated_at=r.updated_at,
+-            )
+-            for r in rows
+-        ]
+-
+-    @app.post("/api/v1/alerts", status_code=201)
+-    def remind(
+-        body: ReminderInput, request: Request, user=Depends(auth), session=Depends(db)
+-    ):
+-        if user.role not in ("teacher", "manager") or body.student_id not in scope_ids(
+-            session, user
+-        ):
+-            error(403, "无权为此学生创建提醒")
+-        if body.task_id:
+-            t = session.get(Task, body.task_id)
+-            if (
+-                not t
+-                or user.id not in (t.reviewer_id, t.created_by)
+-                or not session.scalar(
+-                    select(Assignment).where(
+-                        Assignment.task_id == t.id,
+-                        Assignment.student_id == body.student_id,
+-                    )
+-                )
+-            ):
+-                error(404, "任务或学生分配不存在")
+-        old, idem = replay(session, request, user, body.model_dump())
+-        if old is not None:
+-            return old
+-        if body.task_id and session.scalar(
+-            select(FollowUp).where(
+-                FollowUp.task_id == body.task_id,
+-                FollowUp.student_id == body.student_id,
+-                FollowUp.status == "open",
+-            )
+-        ):
+-            error(409, "此任务已有待处理提醒")
+-        row = FollowUp(id=uid(), created_by=user.id, **body.model_dump())
+-        session.add(row)
+-        audit(session, user, "reminder.created", row.id)
+-        return finish(session, idem, {"id": row.id})
+-
+-    @app.patch("/api/v1/alerts/{ident}")
+-    def follow(ident: str, body: FollowInput, user=Depends(auth), session=Depends(db)):
+-        row = session.get(FollowUp, ident)
+-        if not row or row.student_id not in scope_ids(session, user):
+-            error(404, "提醒不存在")
+-        changed = session.execute(
+-            update(FollowUp)
+-            .where(
+-                FollowUp.id == ident,
+-                FollowUp.lock_version == body.expected_lock_version,
+-            )
+-            .values(
+-                note=body.note,
+-                status=body.status,
+-                lock_version=body.expected_lock_version + 1,
+-                updated_at=now(),
+-            )
+-        )
+-        if not changed.rowcount:
+-            error(409, "跟进记录已变化，请刷新后重试")
+-        audit(session, user, "reminder.updated", row.id)
+-        session.commit()
+-        return {"ok": True}
+-
+-    @app.get("/api/v1/audit-logs")
+-    def audit_logs(user=Depends(auth), session=Depends(db)):
+-        # Scope by business object, not by actor: a teacher may act in several scopes.
+-        ids = set(scope_ids(session, user)) | {user.id}
+-        sub_ids = list(
+-            session.scalars(
+-                select(Submission.id).where(
+-                    Submission.student_id.in_(scope_ids(session, user)),
+-                    Submission.current_version_id.is_not(None),
+-                )
+-            )
+-        )
+-        if user.role == "student":
+-            sub_ids = list(
+-                session.scalars(
+-                    select(Submission.id).where(Submission.student_id == user.id)
+-                )
+-            )
+-        ids.update(sub_ids)
+-        versions = list(
+-            session.scalars(
+-                select(Version.id).where(Version.submission_id.in_(sub_ids))
+-            )
+-        )
+-        ids.update(versions)
+-        for model in (Correction, AIJob):
+-            ids.update(
+-                session.scalars(
+-                    select(model.id).where(model.submission_id.in_(sub_ids))
+-                )
+-            )
+-        ids.update(
+-            session.scalars(
+-                select(Decision.id).where(Decision.version_id.in_(versions))
+-            )
+-        )
+-        ids.update(
+-            session.scalars(
+-                select(FollowUp.id).where(
+-                    FollowUp.student_id.in_(scope_ids(session, user))
+-                )
+-            )
+-        )
+-        from .db import GrowthEntry, WarningAction
+-
+-        for model in (GrowthEntry, WarningAction):
+-            ids.update(
+-                session.scalars(
+-                    select(model.id).where(
+-                        model.student_id.in_(scope_ids(session, user))
+-                    )
+-                )
+-            )
+-        # Files are only exposed after submission; draft upload auditing is owner-only.
+-        files = session.scalars(
+-            select(File).where(File.submission_id.in_(sub_ids))
+-        ).all()
+-        visible_files = set()
+-        for v in session.scalars(select(Version).where(Version.id.in_(versions))):
+-            visible_files.update(v.snapshot.get("file_ids", []))
+-        ids.update(
+-            f.id for f in files if f.owner_id == user.id or f.id in visible_files
+-        )
+-        logs = session.execute(
+-            select(Audit, User.name)
+-            .join(User, User.id == Audit.actor_id)
+-            .where((Audit.actor_id == user.id) | Audit.object_id.in_(ids))
+-            .order_by(Audit.created_at.desc())
+-            .limit(1000)
+-        ).all()
+-        return [
+-            dict(time=r.created_at, actor=name, action=r.action, object_id=r.object_id)
+-            for r, name in logs
+-        ]
+-
+-    @app.get("/api/v1/workspace/status")
+-    def status(user=Depends(auth), session=Depends(db)):
+-        pulse = session.get(WorkerHeartbeat, "main")
+-        active = bool(
+-            pulse
+-            and (
+-                datetime.now(timezone.utc) - datetime.fromisoformat(pulse.last_seen)
+-            ).total_seconds()
+-            < 30
+-        )
+-        return {
+-            "worker_online": active,
+-            "worker_last_seen": pulse.last_seen if pulse else None,
+-            "storage": "server",
+-            "max_upload_mb": 50,
+-            "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+-            "version": "0.3.0",
+-        }
+diff --git a/backend/benchmarks/reads.py b/backend/benchmarks/reads.py
+index 24a3c6e555e2c315bedfb350e3dc14fd20b02c8e..3669fdbfb5f6050a841562685704735a5699dc05 100644
+--- a/backend/benchmarks/reads.py
++++ b/backend/benchmarks/reads.py
+@@ -5,6 +5,7 @@ Each checkout runs in a separate interpreter. The driver alternates timed reques
+ """
+ 
+ import argparse
++from concurrent.futures import ThreadPoolExecutor
+ from contextlib import ExitStack
+ import json
+ import math
+@@ -229,6 +230,15 @@ def serve(args):
+                 "/api/v1/auth/login",
+                 json={"username": role, "password": accounts[role]},
+             ).raise_for_status()
++        pool = stack.enter_context(ThreadPoolExecutor(max_workers=args.concurrency))
++
++        def timed_get(role, path):
++            start = time.perf_counter_ns()
++            response = clients[role].get(path)
++            elapsed = (time.perf_counter_ns() - start) / 1e6
++            response.raise_for_status()
++            return elapsed, response
++
+         print("ready", flush=True)
+         for line in sys.stdin:
+             role, path, full = json.loads(line)
+@@ -239,10 +249,17 @@ def serve(args):
+ 
+             if full:
+                 event.listen(app.state.engine, "before_cursor_execute", count)
+-            start = time.perf_counter_ns()
+-            response = clients[role].get(path)
+-            elapsed = (time.perf_counter_ns() - start) / 1e6
+-            response.raise_for_status()
++            if full or args.concurrency == 1:
++                elapsed, response = timed_get(role, path)
++                elapsed = [elapsed]
++            else:
++                futures = [
++                    pool.submit(timed_get, role, path) for _ in range(args.concurrency)
++                ]
++                results = [f.result() for f in futures]
++                response = results[0][1]
++                assert all(r.content == response.content for _, r in results)
++                elapsed = [t for t, _ in results]
+             if full:
+                 event.remove(app.state.engine, "before_cursor_execute", count)
+             print(
+@@ -259,7 +276,10 @@ def serve(args):
+ 
+ 
+ def compare(args):
+-    for visible, histories in [(300, 0), (60, 0), (100, 1), (100, 5), (100, -1)]:
++    scenarios = [(300, 0), (60, 0)]
++    if args.concurrency == 1:
++        scenarios.extend([(100, 1), (100, 5), (100, -1)])
++    for visible, histories in scenarios:
+         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+             processes = []
+             for backend in args.backends:
+@@ -268,6 +288,8 @@ def compare(args):
+                         [
+                             sys.executable,
+                             __file__,
++                            "--concurrency",
++                            str(args.concurrency),
+                             "--serve",
+                             str(Path(backend).resolve()),
+                             "--fixture",
+@@ -308,19 +330,32 @@ def compare(args):
+                             == "retry23"
+                         )
+                     stats = [(r[1], r[2]) for r in responses]
+-            timings = [[] for _ in processes]
++            cases = list(zip(processes, [path] * len(processes), args.backends))
++            if histories > 0 and len(processes) > 1:
++                summary = "/api/v1/workbench/summary"
++                _, sql, size, body = request(processes[-1], "teacher", summary, True)
++                assert body["status_counts"] == {"pending_review": visible}
++                assert body["todos"]["pending"]["count"] == visible
++                assert [item["id"] for item in body["todos"]["pending"]["items"]] == [
++                    f"s{i:04}" for i in range(99, 95, -1)
++                ]
++                cases.append((processes[-1], summary, args.backends[-1]))
++                stats.append((sql, size))
++            timings = [[] for _ in cases]
+             for i in range(args.samples):
+                 for j in (
+-                    range(len(processes))
+-                    if i % 2 == 0
+-                    else reversed(range(len(processes)))
++                    range(len(cases)) if i % 2 == 0 else reversed(range(len(cases)))
+                 ):
+-                    timings[j].append(request(processes[j], "teacher", path, False)[0])
+-            for label, times, (sql, size) in zip(args.backends, timings, stats):
++                    timings[j].extend(
++                        request(cases[j][0], "teacher", cases[j][1], False)[0]
++                    )
++            for (_, route, label), times, (sql, size) in zip(cases, timings, stats):
+                 print(
+                     json.dumps(
+                         dict(
+                             backend=label,
++                            path=route,
++                            concurrency=args.concurrency,
+                             visible=visible,
+                             histories=histories,
+                             sql=sql,
+@@ -341,6 +376,7 @@ def compare(args):
+ if __name__ == "__main__":
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("backends", nargs="*")
++    parser.add_argument("--concurrency", type=int, default=1)
+     parser.add_argument("--samples", type=int, default=21)
+     parser.add_argument("--serve")
+     parser.add_argument("--fixture")
+diff --git a/backend/tests/test_approval_archiving.py b/backend/tests/test_approval_archiving.py
+index 5bbe87906bb878e71b5e0307d6e39dc2cec26d0a..3a7a4c8d6415fe00fb1760be4e425a02cdacaa1e 100644
+--- a/backend/tests/test_approval_archiving.py
++++ b/backend/tests/test_approval_archiving.py
+@@ -1,7 +1,7 @@
+ from concurrent.futures import ThreadPoolExecutor
+ 
+ import pytest
+-from app import portraits as growth
++from app import growth
+ from app.db import (
+     AIJob,
+     Archive,
+diff --git a/backend/tests/test_portraits.py b/backend/tests/test_portraits.py
+index 4c7ca1257156775e93186b05640f094af37c650e..1808b4b25ded079b268616cbaea806679b912fb5 100644
+--- a/backend/tests/test_portraits.py
++++ b/backend/tests/test_portraits.py
+@@ -174,7 +174,7 @@ def test_correction_preserves_old_snapshot_and_duplicate_event(env):
+ 
+ def test_portrait_failure_rolls_back_archive(env, monkeypatch):
+     from test_workflow import submitted
+-    from app import portraits
++    from app import growth
+     import pytest
+ 
+     app, c, ids = env
+@@ -189,18 +189,18 @@ def test_portrait_failure_rolls_back_archive(env, monkeypatch):
+             "opinion": "合成测试通过",
+         },
+     )
+-    original = portraits.ensure_snapshot
++    original = growth.ensure_snapshot
+ 
+     def broken(*args):
+         raise RuntimeError("synthetic failure")
+ 
+-    monkeypatch.setattr("app.portraits.ensure_snapshot", broken)
++    monkeypatch.setattr("app.growth.ensure_snapshot", broken)
+     with pytest.raises(RuntimeError):
+         drain(app.state.sessions)
+     assert (
+         c["student1"].get(f"/api/v1/submissions/{ident}").json()["status"] == "approved"
+     )
+-    monkeypatch.setattr("app.portraits.ensure_snapshot", original)
++    monkeypatch.setattr("app.growth.ensure_snapshot", original)
+     drain(app.state.sessions)
+     assert (
+         c["student1"].get(f"/api/v1/submissions/{ident}").json()["status"] == "archived"
+diff --git a/backend/tests/test_simulation_cohort.py b/backend/tests/test_simulation_cohort.py
+index b14c3bf3aebc5ea8936bb574cf3ced3b0f252fb5..9109382855580d7326095a1032be4f33dc675dac 100644
+--- a/backend/tests/test_simulation_cohort.py
++++ b/backend/tests/test_simulation_cohort.py
+@@ -13,7 +13,7 @@ from app.db import (
+     StudentProfile,
+ )
+ from app.growth import dashboard_data, warnings_for
+-from app.main import verify
++from app.access import verify
+ from test_workflow import env
+ 
+ 
+diff --git a/code/start.sh b/code/start.sh
+index 584079abc8ba51ac1165971d901e89c4381543e1..aac8a202a72fb91edd2c9a49625ef5dd6df94ffa 100755
+--- a/code/start.sh
++++ b/code/start.sh
+@@ -10,16 +10,35 @@ case "${1:-}" in
+   ''|--setup) ;;
+   *) echo '未知参数，请使用 --help。' >&2; exit 2 ;;
+ esac
+-PYTHON="$ROOT/.venv/bin/python"
+-if [[ ! -x "$PYTHON" && -x "$ROOT/backend/.venv/bin/python" ]]; then
+-  PYTHON="$ROOT/backend/.venv/bin/python"
+-fi
++# The OCR lock is installed with Python 3.12, as on Windows.
++PYTHON='' existing_python='' new_env=''
++for env_dir in "$ROOT/.venv" "$ROOT/backend/.venv"; do
++  if [[ -x "$env_dir/bin/python" ]]; then
++    existing_python="${existing_python:-$env_dir/bin/python}"
++    if "$env_dir/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
++      PYTHON="$env_dir/bin/python"
++      break
++    fi
++  elif [[ ! -e "$env_dir" ]]; then
++    new_env="${new_env:-$env_dir}"
++  fi
++done
+ if [[ "${1:-}" == '--setup' ]]; then
+-  if [[ ! -x "$PYTHON" ]]; then
+-    python3 -c 'import sys; assert sys.version_info >= (3,11), "需要 Python 3.11 或更新版本"'
+-    python3 -m venv "$ROOT/.venv"
++  if [[ -z "$PYTHON" ]]; then
++    if ! command -v python3.12 >/dev/null; then
++      echo '安装锁定的 OCR 依赖需要 Python 3.12，请先安装 python3.12。' >&2
++      exit 1
++    fi
++    if [[ -z "$new_env" ]]; then
++      echo '两个虚拟环境目录均已占用。请先将一个旧环境移走，再执行 --setup。' >&2
++      exit 1
++    fi
++    python3.12 -m venv "$new_env"
++    PYTHON="$new_env/bin/python"
+   fi
+   "$PYTHON" -m pip install -r "$ROOT/backend/requirements.lock.txt"
++else
++  PYTHON="${PYTHON:-$existing_python}"
+ fi
+ if [[ ! -x "$PYTHON" ]]; then
+   echo '尚未安装运行环境，请先执行：bash code/start.sh --setup' >&2
+diff --git a/frontend/prototype/growth-ui.js b/frontend/prototype/growth-ui.js
+index c23a95cde14ae7473dfda47b23900ace7ca82b7a..bb49db588b6f206c7363d88f45687dd5c8cee786 100644
+--- a/frontend/prototype/growth-ui.js
++++ b/frontend/prototype/growth-ui.js
+@@ -163,6 +163,8 @@ function growthBars(trend, e) {
+   const monthTotal = (r) =>
+     (r.paper || 0) +
+     (r.annual || 0) +
++    (r.scholarship || 0) +
++    (r.midterm || 0) +
+     (r.software_copyright || 0) +
+     (r.research_project || 0) +
+     (r.competition || 0) +
+diff --git a/frontend/teacher-chat/field-labels.js b/frontend/teacher-chat/field-labels.js
+index c580df4e2389631d7442500fe5a3e3ddb3610f06..3aa67ce55d93bc83c68b270a8fb04aadf051f666 100644
+--- a/frontend/teacher-chat/field-labels.js
++++ b/frontend/teacher-chat/field-labels.js
+@@ -97,6 +97,7 @@ const enumLabels = {
+   portrait: "学生画像",
+   paper: "论文成果",
+   annual: "年度报告",
++  midterm: "中期考核",
+   software_copyright: "软件著作权",
+   research_project: "科研项目",
+   competition: "竞赛与获奖",
+diff --git a/tools/verify_legacy_database.py b/tools/verify_legacy_database.py
+new file mode 100755
+index 0000000000000000000000000000000000000000..ce6c3dbbe010122553ca8d65c59f9aeef3944dfd
+--- /dev/null
++++ b/tools/verify_legacy_database.py
+@@ -0,0 +1,391 @@
++#!/usr/bin/env python3
++"""Replay the R5 scenario on temporary copies of a pre-refactor SQLite database."""
++
++import argparse
++import hashlib
++import json
++import os
++import secrets
++import sqlite3
++import subprocess
++import sys
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from uuid import uuid4
++
++PAPER = """
++SELECT s.id AS submission_id, s.student_id, s.reviewer_id AS teacher_id,
++       v.id AS version_id, a.id AS archive_id, p.id AS snapshot_id,
++       v.snapshot, f.id AS file_id, f.sha256, st.username AS student_login,
++       t.username AS teacher_login
++FROM submissions AS s
++JOIN archives AS a ON a.id = s.effective_archive_id
++JOIN submission_versions AS v ON v.id = a.version_id
++JOIN portrait_snapshots AS p ON p.archive_id = a.id
++JOIN json_each(v.snapshot, '$.file_ids') AS vf
++JOIN files AS f ON f.id = vf.value AND f.submission_id = s.id
++JOIN supervisions AS h ON h.student_id = s.student_id AND h.teacher_id = s.reviewer_id
++JOIN users AS t ON t.id = h.teacher_id
++JOIN users AS st ON st.id = s.student_id
++WHERE s.kind = 'paper' AND s.status = 'archived' AND h.valid_to IS NULL
++  AND t.role = 'teacher' AND t.enabled = 1 AND st.enabled = 1
++ORDER BY s.id, f.id
++LIMIT 1
++"""
++
++
++def run(repo, env, module, *args, quiet=False):
++    subprocess.run(
++        [sys.executable, "-m", module, *map(str, args)],
++        cwd=repo / "backend",
++        env=env,
++        check=True,
++        timeout=90,
++        stdout=subprocess.DEVNULL if quiet else None,
++    )
++
++
++def backup(repo, env, source, dest):
++    run(
++        repo,
++        env,
++        "app.backup",
++        "create",
++        "--database",
++        source / "database.sqlite",
++        "--files",
++        source / "files",
++        "--destination",
++        dest,
++    )
++
++
++def restore(repo, env, source, dest):
++    run(repo, env, "app.backup", "restore", "--bundle", source, "--destination", dest)
++
++
++def offline_env(storage):
++    return {
++        **{
++            key: os.environ[key]
++            for key in ("PATH", "HOME", "SYSTEMROOT")
++            if key in os.environ
++        },
++        "PYTHONDONTWRITEBYTECODE": "1",
++        "PYTHON_DOTENV_DISABLED": "1",
++        "DATABASE_URL": f"sqlite:///{storage / 'database.sqlite'}",
++        "FILE_ROOT": str(storage / "files"),
++        "AI_MODE": "rules",
++        "TEACHER_AGENT_MODE": "rules",
++        "REVIEW_WORKFLOW": "manual",
++        "COOKIE_SECURE": "0",
++    }
++
++
++def seed_bundle(baseline, scratch):
++    source = scratch / "seed"
++    source.mkdir()
++    env = offline_env(source)
++    run(baseline, env, "alembic", "upgrade", "head")
++    run(baseline, env, "app.seed", quiet=True)
++    run(
++        baseline,
++        env,
++        "app.seed_scenarios",
++        "--bundle",
++        scratch / "accounts",
++        quiet=True,
++    )
++    bundle = scratch / "seed-bundle"
++    backup(baseline, env, source, bundle)
++    return bundle
++
++
++def install_test_logins(db_path):
++    with sqlite3.connect(db_path) as db:
++        db.row_factory = sqlite3.Row
++        paper = db.execute(PAPER).fetchone()
++        if paper is None:
++            raise ValueError(
++                "Legacy fixture needs an archived paper, an attachment, and a scoped teacher"
++            )
++        manager = db.execute(
++            "SELECT id, username FROM users WHERE role = 'manager' AND enabled = 1 ORDER BY id LIMIT 1"
++        ).fetchone()
++        if manager is None:
++            raise ValueError("Legacy fixture needs an enabled manager")
++        users = (manager["id"], paper["teacher_id"], paper["student_id"])
++        password = secrets.token_urlsafe(24)
++        salt = secrets.token_hex(16)
++        digest = hashlib.pbkdf2_hmac(
++            "sha256", password.encode(), salt.encode(), 310_000
++        ).hex()
++        db.executemany(
++            "UPDATE users SET password_hash = ? WHERE id = ?",
++            [(f"{salt}${digest}", user_id) for user_id in users],
++        )
++    return paper, manager["username"], password
++
++
++def request(client, method, path, status=200, **kwargs):
++    headers = {"Idempotency-Key": str(uuid4())} if method == "POST" else {}
++    response = client.request(method, path, headers=headers, **kwargs)
++    if response.status_code != status:
++        raise AssertionError(
++            f"{method} {path} returned {response.status_code}; expected {status}"
++        )
++    return response
++
++
++def login(app, username, password):
++    from fastapi.testclient import TestClient
++
++    client = TestClient(app)
++    auth = request(
++        client,
++        "POST",
++        "/api/v1/auth/login",
++        json={"username": username, "password": password},
++    ).json()
++    client.headers["X-CSRF-Token"] = auth["csrf_token"]
++    return client
++
++
++def verify_paper(teacher, paper):
++    detail = request(
++        teacher, "GET", f"/api/v1/submissions/{paper['submission_id']}"
++    ).json()
++    assert detail["status"] == "archived"
++    assert detail["effective_archive_id"] == paper["archive_id"]
++    version = next(v for v in detail["versions"] if v["id"] == paper["version_id"])
++    assert version["snapshot"] == json.loads(paper["snapshot"])
++    portrait = request(
++        teacher, "GET", f"/api/v1/students/{paper['student_id']}/portrait"
++    ).json()
++    record = next(
++        r for r in portrait["records"] if r["archive_id"] == paper["archive_id"]
++    )
++    assert record["snapshot_id"] == paper["snapshot_id"]
++    assert record["version_id"] == paper["version_id"]
++    assert any(f["file_id"] == paper["file_id"] for f in record["files"])
++    attachment = request(teacher, "GET", f"/api/v1/files/{paper['file_id']}/download")
++    assert hashlib.sha256(attachment.content).hexdigest() == paper["sha256"]
++
++
++def import_student(manager, paper):
++    number = f"r5-{uuid4().hex[:10]}"
++    row = {
++        "name": "R5合成学生",
++        "number": number,
++        "year": "2026级",
++        "major": "合成专业",
++        "direction": "兼容验证",
++        "teacher_id": paper["teacher_id"],
++    }
++    preview = request(
++        manager, "POST", "/api/v1/student-imports", 201, json={"rows": [row]}
++    ).json()
++    assert preview["valid"]
++    commit = f"/api/v1/student-imports/{preview['id']}/commit"
++    request(manager, "POST", commit, json={})
++    request(manager, "POST", commit, 409, json={})
++    return number
++
++
++def approve_paper(student, teacher, teacher_id, proof):
++    submission = request(
++        student,
++        "POST",
++        "/api/v1/submissions",
++        201,
++        json={"kind": "paper", "reviewer_id": teacher_id},
++    ).json()
++    url = f"/api/v1/submissions/{submission['id']}"
++    file_id = request(
++        student,
++        "POST",
++        url + "/files",
++        201,
++        files={"file": ("r5.pdf", proof.read_bytes(), "application/pdf")},
++    ).json()["id"]
++    request(
++        student,
++        "PATCH",
++        url + "/draft",
++        json={
++            "expected_lock_version": submission["lock_version"],
++            "file_ids": [file_id],
++            "form": {
++                "title": "R5 合成论文",
++                "contribution": "合成实验设计",
++                "publication_status": "accepted",
++                "acceptance_date": "2026-10-20",
++            },
++        },
++    )
++    submitted = request(
++        student,
++        "POST",
++        url + "/submit",
++        202,
++        json={
++            "expected_lock_version": submission["lock_version"] + 1,
++        },
++    ).json()
++    request(
++        teacher,
++        "POST",
++        url + "/decision",
++        json={
++            "expected_lock_version": submitted["lock_version"],
++            "version_id": submitted["version_id"],
++            "outcome": "approved",
++            "opinion": "合成验证",
++        },
++    )
++    assert request(student, "GET", url).json()["status"] == "approved"
++    return url
++
++
++def verify_export(teacher, export_url, paper):
++    assert request(teacher, "GET", export_url).json()["status"] == "succeeded"
++    export = request(teacher, "GET", export_url + "/download").json()
++    assert len(export["records"]) == 1
++    record = export["records"][0]
++    for key in ("submission_id", "archive_id", "version_id"):
++        assert record[key] == paper[key]
++    assert record["snapshot"] == json.loads(paper["snapshot"])
++    assert any(
++        f["file_id"] == paper["file_id"] and f["sha256"] == paper["sha256"]
++        for f in record["files"]
++    )
++    return export
++
++
++def ask_teacher(teacher):
++    base = "/api/v1/teacher-agent"
++    conversation = request(
++        teacher, "POST", base + "/conversations", 201, json={}
++    ).json()
++    url = f"{base}/conversations/{conversation['id']}"
++    result = request(
++        teacher,
++        "POST",
++        url + "/turns",
++        json={
++            "expected_lock_version": 0,
++            "input": {"mode": "natural_language", "message": "论文发表情况怎么样？"},
++        },
++    ).json()
++    assert result["turn"]["status"] == "succeeded"
++    assert result["result"]["applied_query"]["group_by"] == ["publication_status"]
++    return url, f"{base}/runs/{result['result']['query_run_id']}"
++
++
++def replay(repo, bundle, scratch):
++    working, saved, restored = (
++        scratch / name for name in ("working", "backup", "restored")
++    )
++    env = offline_env(working)
++    restore(repo, env, bundle, working)
++    paper, manager_name, password = install_test_logins(working / "database.sqlite")
++    run(repo, env, "alembic", "upgrade", "head")
++
++    # Child startup and both app instances use only the temporary data paths.
++    os.environ.clear()
++    os.environ.update(env)
++    sys.path.insert(0, str(repo / "backend"))
++    from app.main import create_app
++    from fastapi.testclient import TestClient
++
++    app = create_app(env["DATABASE_URL"], working / "files")
++    with TestClient(app) as public:
++        assert request(public, "GET", "/health").json()["status"] == "ok"
++        assert (
++            "text/html" in request(public, "GET", "/prototype/").headers["content-type"]
++        )
++    with (
++        login(app, paper["teacher_login"], password) as teacher,
++        login(app, manager_name, password) as manager,
++        login(app, paper["student_login"], password) as student,
++    ):
++        verify_paper(teacher, paper)
++        number = import_student(manager, paper)
++        assert any(
++            s["number"] == number
++            for s in request(teacher, "GET", "/api/v1/students").json()
++        )
++        warnings = request(teacher, "GET", "/api/v1/warnings").json()
++        assert isinstance(warnings, list)
++        conversation_url, run_url = ask_teacher(teacher)
++        request(student, "GET", run_url, 403)
++        request(teacher, "GET", run_url)
++        job = request(
++            teacher,
++            "POST",
++            "/api/v1/exports",
++            202,
++            json={"submission_ids": [paper["submission_id"]]},
++        ).json()
++        assert job["status"] == "queued"
++        export_url = f"/api/v1/exports/{job['id']}"
++        request(teacher, "GET", export_url + "/download", 409)
++        proof = repo / "fixtures/paper-external-article/proof-acceptance.pdf"
++        new_paper_url = approve_paper(student, teacher, paper["teacher_id"], proof)
++        run(repo, env, "app.worker", "--once")
++        archived = request(student, "GET", new_paper_url).json()
++        assert archived["status"] == "archived" and archived["effective_archive_id"]
++        export = verify_export(teacher, export_url, paper)
++        request(student, "GET", export_url + "/download", 404)
++    app.state.engine.dispose()
++    print(
++        "PASS legacy workbench, student import, paper, attachment, portrait, warnings, Q&A, worker export"
++    )
++
++    backup(repo, env, working, saved)
++    restore(repo, env, saved, restored)
++    app = create_app(offline_env(restored)["DATABASE_URL"], restored / "files")
++    with login(app, paper["teacher_login"], password) as teacher:
++        verify_paper(teacher, paper)
++        assert verify_export(teacher, export_url, paper) == export
++        history = request(teacher, "GET", conversation_url).json()
++        assert history["conversation"]["turn_count"] == 1
++        assert history["turns"][0]["run_id"] == run_url.rsplit("/", 1)[-1]
++        request(teacher, "GET", run_url)
++        assert any(
++            s["number"] == number
++            for s in request(teacher, "GET", "/api/v1/students").json()
++        )
++    app.state.engine.dispose()
++    print(
++        "PASS backup and restore preserve archived paper, attachment, portrait, export, student, and Q&A run"
++    )
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument(
++        "target", type=Path, help="Target checkout or archive with frontend/dist built"
++    )
++    source = parser.add_mutually_exclusive_group(required=True)
++    source.add_argument(
++        "--legacy-bundle", type=Path, help="Existing app.backup bundle, read only"
++    )
++    source.add_argument(
++        "--baseline",
++        type=Path,
++        help="Archived baseline used to seed a synthetic legacy bundle",
++    )
++    args = parser.parse_args()
++    with TemporaryDirectory(prefix="innograd-r5-") as tmp:
++        scratch = Path(tmp)
++        bundle = (
++            args.legacy_bundle.resolve()
++            if args.legacy_bundle
++            else seed_bundle(args.baseline.resolve(), scratch)
++        )
++        replay(args.target.resolve(), bundle, scratch)
++
++
++if __name__ == "__main__":
++    main()

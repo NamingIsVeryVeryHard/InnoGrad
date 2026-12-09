@@ -43,6 +43,14 @@ class LoginSession(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     csrf: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[str] = mapped_column(String(40))
+    last_activity_at: Mapped[str] = mapped_column(String(40))
+
+
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    username_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failure_count: Mapped[int] = mapped_column(Integer)
+    locked_until: Mapped[str | None] = mapped_column(String(40))
 
 
 class Supervision(Base):
@@ -145,6 +153,17 @@ class Archive(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
+class AssessmentReview(Base):
+    __tablename__ = "assessment_reviews"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    version_id: Mapped[str] = mapped_column(ForeignKey("submission_versions.id"), unique=True)
+    reviewer_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    conclusion: Mapped[str] = mapped_column(String(30))
+    result: Mapped[dict] = mapped_column(JSON)
+    note: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
 class Idempotency(Base):
     __tablename__ = "idempotency"
     __table_args__ = (UniqueConstraint("user_id", "operation", "key"),)
@@ -169,10 +188,11 @@ class Outbox(Base):
 class Audit(Base):
     __tablename__ = "audit_logs"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     action: Mapped[str] = mapped_column(String(100))
-    object_id: Mapped[str] = mapped_column(String(36))
+    object_id: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[str] = mapped_column(String(40), default=now)
+    result: Mapped[str | None] = mapped_column(String(20))
 
 
 def connect(url=None):
@@ -238,6 +258,16 @@ class AIJob(Base):
     error: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
     finished_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class AnnualReview(Base):
+    __tablename__ = "annual_reviews"
+    version_id: Mapped[str] = mapped_column(
+        ForeignKey("submission_versions.id"), primary_key=True
+    )
+    job_id: Mapped[str] = mapped_column(ForeignKey("ai_jobs.id"))
+    issues: Mapped[list] = mapped_column(JSON, default=list)
+    disputed: Mapped[bool] = mapped_column(default=False)
 
 
 class ReviewChange(Base):

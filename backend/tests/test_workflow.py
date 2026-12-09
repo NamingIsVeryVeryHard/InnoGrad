@@ -258,6 +258,39 @@ def test_annual_assignment_and_manual_routing(env):
         snapshot["late"] and snapshot["requirements"]["review_policy"] == "manual_all"
     )
 
+    from test_annual_review_routing import _scope_teacher
+
+    old, new = c["teacher"], _scope_teacher(app, ids["student1"])
+    queue = "/api/v1/review-queue"
+    overview = "/api/v1/workbench/summary"
+    url = f"/api/v1/submissions/{ident}"
+    assert [item["submission_id"] for item in old.get(queue).json()] == [ident]
+    assert new.get(queue).json() == []
+    before = [client.get(overview).json()["todos"]["pending"]["count"] for client in (old, new)]
+    changed = post(
+        c["manager"],
+        url + "/reviewer",
+        {
+            "expected_lock_version": result.json()["lock_version"],
+            "reviewer_id": new.get("/api/v1/me").json()["id"],
+            "reason": "改派手动年度审核",
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    assert old.get(queue).json() == []
+    assert [item["submission_id"] for item in new.get(queue).json()] == [ident]
+    after = [client.get(overview).json()["todos"]["pending"]["count"] for client in (old, new)]
+    assert [after[0] - before[0], after[1] - before[1]] == [-1, 1]
+    assert old.get(url).status_code == 200
+    decision = {
+        "expected_lock_version": changed.json()["lock_version"],
+        "version_id": result.json()["version_id"],
+        "outcome": "returned",
+        "opinion": "补充原件",
+    }
+    assert post(old, url + "/decision", decision).status_code == 403
+    assert post(new, url + "/decision", decision).status_code == 200
+
 
 def test_concurrent_decisions(env):
     ident, _, _, result = submitted(env)

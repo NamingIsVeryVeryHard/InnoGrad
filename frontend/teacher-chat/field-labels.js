@@ -97,6 +97,7 @@ const enumLabels = {
   portrait: "学生画像",
   paper: "论文成果",
   annual: "年度报告",
+  midterm: "中期考核",
   software_copyright: "软件著作权",
   research_project: "科研项目",
   competition: "竞赛与获奖",

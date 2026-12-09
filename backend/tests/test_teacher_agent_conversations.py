@@ -123,6 +123,23 @@ def test_same_key_race_and_conflicting_turns(env):
         assert session.scalar(select(func.count()).select_from(QueryRun)) == 2
 
 
+def test_replay_sees_turn_committed_after_conversation_was_loaded(env):
+    from app.teacher_agent.conversation import TeacherQueryEngine
+
+    app, clients, ids = env
+    teacher = clients["teacher"]
+    cid = post(teacher, CONVERSATIONS, {}).json()["id"]
+    with app.state.sessions() as reader:
+        user = reader.get(User, ids["teacher"])
+        cached = reader.get(QueryConversation, cid)
+        assert cached.turns_json == []
+        result = post(teacher, f"{CONVERSATIONS}/{cid}/turns", question("今年论文发表情况怎么样？", 0), "overlap")
+        assert result.status_code == 200
+        receipt = reader.scalar(select(Idempotency).where(Idempotency.operation == f"teacher_agent.turn/{cid}"))
+        replay = TeacherQueryEngine._replay_turn(reader, user, cid, receipt.response)
+        assert replay.turn.id == result.json()["turn"]["id"]
+
+
 def test_legacy_receipt_replays_only_within_its_conversation(env):
     app, clients, _ = env
     teacher = clients["teacher"]

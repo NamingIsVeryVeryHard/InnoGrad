@@ -10,16 +10,35 @@ case "${1:-}" in
   ''|--setup) ;;
   *) echo '未知参数，请使用 --help。' >&2; exit 2 ;;
 esac
-PYTHON="$ROOT/.venv/bin/python"
-if [[ ! -x "$PYTHON" && -x "$ROOT/backend/.venv/bin/python" ]]; then
-  PYTHON="$ROOT/backend/.venv/bin/python"
-fi
+# The OCR lock is installed with Python 3.12, as on Windows.
+PYTHON='' existing_python='' new_env=''
+for env_dir in "$ROOT/.venv" "$ROOT/backend/.venv"; do
+  if [[ -x "$env_dir/bin/python" ]]; then
+    existing_python="${existing_python:-$env_dir/bin/python}"
+    if "$env_dir/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+      PYTHON="$env_dir/bin/python"
+      break
+    fi
+  elif [[ ! -e "$env_dir" ]]; then
+    new_env="${new_env:-$env_dir}"
+  fi
+done
 if [[ "${1:-}" == '--setup' ]]; then
-  if [[ ! -x "$PYTHON" ]]; then
-    python3 -c 'import sys; assert sys.version_info >= (3,11), "需要 Python 3.11 或更新版本"'
-    python3 -m venv "$ROOT/.venv"
+  if [[ -z "$PYTHON" ]]; then
+    if ! command -v python3.12 >/dev/null; then
+      echo '安装锁定的 OCR 依赖需要 Python 3.12，请先安装 python3.12。' >&2
+      exit 1
+    fi
+    if [[ -z "$new_env" ]]; then
+      echo '两个虚拟环境目录均已占用。请先将一个旧环境移走，再执行 --setup。' >&2
+      exit 1
+    fi
+    python3.12 -m venv "$new_env"
+    PYTHON="$new_env/bin/python"
   fi
   "$PYTHON" -m pip install -r "$ROOT/backend/requirements.lock.txt"
+else
+  PYTHON="${PYTHON:-$existing_python}"
 fi
 if [[ ! -x "$PYTHON" ]]; then
   echo '尚未安装运行环境，请先执行：bash code/start.sh --setup' >&2

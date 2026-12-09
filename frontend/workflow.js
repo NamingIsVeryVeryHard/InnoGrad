@@ -1,3 +1,4 @@
+import { KIND_LABELS } from "./prototype/achievements-labels.js";
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
   if (text != null) n.textContent = text;
@@ -66,14 +67,6 @@ const modeLabels = {
   poster: "展示海报",
   practice_task: "承担具体实践任务",
 };
-const recordKindLabels = {
-  software_copyright: "软件著作权",
-  research_project: "科研项目",
-  paper: "论文申报",
-  annual: "年度材料",
-  competition: "竞赛与获奖",
-  exchange: "学术交流",
-};
 function formatFactValue(value) {
   if (Array.isArray(value))
     return value
@@ -123,7 +116,7 @@ export function renderPortrait(data) {
     item.append(
       el(
         "summary",
-        (recordKindLabels[record.kind] || "培养材料") +
+        (KIND_LABELS[record.kind] || "培养材料") +
           " · 版本 " +
           record.version_number +
           " · " +
@@ -321,7 +314,7 @@ export async function enhanceRecord({
       exportState.append(check);
     });
   }
-  if (!r.current_version_id) return;
+  if (!r.current_version_id || r.annual_review) return;
   const ai = el("section", null, "version");
   ai.append(el("h3", "AI Agent 辅助初审"));
   box.append(ai);

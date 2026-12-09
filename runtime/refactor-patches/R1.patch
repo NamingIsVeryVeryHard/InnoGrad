@@ -1,0 +1,632 @@
+diff --git a/backend/app/extensions.py b/backend/app/extensions.py
+index ae1296acd0d8def3d31b468366935692c7e2f73e..6987c523889d6f34a33afc008b1d1f6ee8829a7e 100644
+--- a/backend/app/extensions.py
++++ b/backend/app/extensions.py
+@@ -395,7 +395,7 @@ def register(app, ctx):
+         current = sub.current_version_id == row.version_id and (
+             sub.status == "pending_review" or used_for_archive
+         )
+-        from .review_flow import material_outcome
++        from .submissions.queries import material_outcome
+         from .auto_review import assess
+         from .assessment_api import assessment_job_status
+ 
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 4aee2b43a1a2a6621bcff6149e338e7fb7965c2c..63bc2ae841f89c215e1dada2d483b906d0f8ab7e 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1003,9 +1003,9 @@ def create_app(database_url=None, storage=None):
+         },
+     )
+ 
+-    from .review_flow import register as register_review_flow
++    from .submissions.api import review_router
+ 
+-    register_review_flow(app, db, authenticated)
++    app.include_router(review_router(db, authenticated))
+ 
+     from .portraits import register as register_portraits
+ 
+diff --git a/backend/app/policy.py b/backend/app/policy.py
+index a2ed253175bc142dd0c7a25ea416548061361b89..a9133dfa2c9dbc691c34a32a754d7dd1a94fe4ae 100644
+--- a/backend/app/policy.py
++++ b/backend/app/policy.py
+@@ -25,3 +25,12 @@ def can_read(session, user, sub):
+         and user.role in ("teacher", "manager")
+         and relation(session, user.id, sub.student_id)
+     )
++
++
++def supervised_students(user):
++    instant = now()
++    return select(Supervision.student_id).where(
++        Supervision.teacher_id == user.id,
++        Supervision.valid_from <= instant,
++        (Supervision.valid_to.is_(None)) | (Supervision.valid_to > instant),
++    )
+diff --git a/backend/app/review_flow.py b/backend/app/review_flow.py
+deleted file mode 100644
+index 8bd2bcf78342b85ec632297bc108874827a26ec5..0000000000000000000000000000000000000000
+--- a/backend/app/review_flow.py
++++ /dev/null
+@@ -1,78 +0,0 @@
+-"""Agent material review with exception-only institutional handling."""
+-
+-from fastapi import Depends
+-from sqlalchemy import select
+-from .db import Submission, AIJob
+-from .policy import can_read
+-from .auto_review import assess
+-
+-
+-def material_outcome(job):
+-    if not job:
+-        return {"state": "not_started", "label": "尚未启动", "issues": 0}
+-    if (job.result or {}).get("assessment_error"):
+-        return {"state": "failed", "label": "自动评分失败，待教师复核", "issues": 0}
+-    if job.config.get("mode") not in ("agent", "chat"):
+-        return {"state": "not_agent", "label": "未执行 Agent 审核", "issues": 0}
+-    if job.status != "succeeded":
+-        labels = {
+-            "queued": "等待 Agent",
+-            "running": "Agent 审核中",
+-            "failed": "Agent 执行失败",
+-            "cancelled": "已取消",
+-        }
+-        return {
+-            "state": job.status,
+-            "label": labels.get(job.status, job.status),
+-            "issues": 0,
+-        }
+-    from .auto_review import assess
+-
+-    outcome, reason = assess(job)
+-    return {
+-        "state": outcome,
+-        "label": reason,
+-        "issues": sum(
+-            c.get("conclusion") != "compliant"
+-            for c in (job.result or {}).get("checks", [])
+-        ),
+-    }
+-
+-
+-def register(app, db, auth):
+-    @app.get("/api/v1/review-queue")
+-    def queue(user=Depends(auth), session=Depends(db)):
+-        result = []
+-        for sub in session.scalars(
+-            select(Submission)
+-            .where(Submission.current_version_id.is_not(None))
+-            .order_by(Submission.created_at.desc())
+-        ):
+-            if not can_read(session, user, sub):
+-                continue
+-            job = session.scalar(
+-                select(AIJob)
+-                .where(
+-                    AIJob.submission_id == sub.id,
+-                    AIJob.version_id == sub.current_version_id,
+-                )
+-                .order_by(AIJob.created_at.desc(), AIJob.id.desc())
+-                .limit(1)
+-            )
+-            result.append(
+-                {
+-                    "submission_id": sub.id,
+-                    "version_id": sub.current_version_id,
+-                    "job_id": job.id if job else None,
+-                    "job_status": job.status if job else None,
+-                    "simulation": bool(job and job.config.get("simulation")),
+-                    "mode": job.config.get("mode") if job else None,
+-                    "outcome": material_outcome(job),
+-                    "institution_required": assess(job)[0] == "exception"
+-                    if job
+-                    else False,
+-                    "error": job.error if job else None,
+-                    "business_status": sub.status,
+-                }
+-            )
+-        return result
+diff --git a/backend/app/submissions/__init__.py b/backend/app/submissions/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/backend/app/submissions/api.py b/backend/app/submissions/api.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8172c27caccf52a09d6336478c8a3b0710e42a2
+--- /dev/null
++++ b/backend/app/submissions/api.py
+@@ -0,0 +1,13 @@
++from fastapi import APIRouter, Depends
++
++from .queries import review_queue
++
++
++def review_router(db, auth):
++    router = APIRouter()
++
++    @router.get("/api/v1/review-queue")
++    def queue(user=Depends(auth), session=Depends(db)):
++        return review_queue(session, user)
++
++    return router
+diff --git a/backend/app/submissions/queries.py b/backend/app/submissions/queries.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd49bdc80088e940fdf8bbe2c8bb2b9a8bfed49b
+--- /dev/null
++++ b/backend/app/submissions/queries.py
+@@ -0,0 +1,102 @@
++"""Authorized submission queries and response projections."""
++
++from sqlalchemy import and_, func, select
++
++from ..policy import supervised_students
++from ..auto_review import assess
++from ..db import AIJob, Submission
++
++
++def material_outcome(job):
++    if not job:
++        return {"state": "not_started", "label": "尚未启动", "issues": 0}
++    if (job.result or {}).get("assessment_error"):
++        return {"state": "failed", "label": "自动评分失败，待教师复核", "issues": 0}
++    if job.config.get("mode") not in ("agent", "chat"):
++        return {"state": "not_agent", "label": "未执行 Agent 审核", "issues": 0}
++    if job.status != "succeeded":
++        labels = {
++            "queued": "等待 Agent",
++            "running": "Agent 审核中",
++            "failed": "Agent 执行失败",
++            "cancelled": "已取消",
++        }
++        return {
++            "state": job.status,
++            "label": labels.get(job.status, job.status),
++            "issues": 0,
++        }
++    outcome, reason = assess(job)
++    return {
++        "state": outcome,
++        "label": reason,
++        "issues": sum(
++            c.get("conclusion") != "compliant"
++            for c in (job.result or {}).get("checks", [])
++        ),
++    }
++
++
++def latest_job_ids(visible):
++    return (
++        select(
++            AIJob.id,
++            AIJob.submission_id,
++            func.row_number()
++            .over(
++                partition_by=AIJob.submission_id,
++                order_by=(AIJob.created_at.desc(), AIJob.id.desc()),
++            )
++            .label("rank"),
++        )
++        .join(
++            visible,
++            and_(
++                AIJob.submission_id == visible.c.id,
++                AIJob.version_id == visible.c.current_version_id,
++            ),
++        )
++        .subquery()
++    )
++
++
++def review_queue(session, user):
++    allowed = Submission.student_id == user.id
++    if user.role in ("teacher", "manager"):
++        allowed = allowed | Submission.student_id.in_(supervised_students(user))
++    visible = (
++        select(
++            Submission.id,
++            Submission.current_version_id,
++            Submission.created_at,
++            Submission.status,
++        )
++        .where(allowed, Submission.current_version_id.is_not(None))
++        .cte("visible")
++    )
++    latest = latest_job_ids(visible)
++    rows = session.execute(
++        select(visible.c.id, visible.c.current_version_id, visible.c.status, AIJob)
++        .select_from(visible)
++        .outerjoin(
++            latest, and_(latest.c.submission_id == visible.c.id, latest.c.rank == 1)
++        )
++        .outerjoin(AIJob, AIJob.id == latest.c.id)
++        .order_by(visible.c.created_at.desc())
++    )
++    return [queue_entry(sid, vid, status, job) for sid, vid, status, job in rows]
++
++
++def queue_entry(sid, vid, status, job):
++    return {
++        "submission_id": sid,
++        "version_id": vid,
++        "job_id": job.id if job else None,
++        "job_status": job.status if job else None,
++        "simulation": bool(job and job.config.get("simulation")),
++        "mode": job.config.get("mode") if job else None,
++        "outcome": material_outcome(job),
++        "institution_required": assess(job)[0] == "exception" if job else False,
++        "error": job.error if job else None,
++        "business_status": status,
++    }
+diff --git a/backend/benchmarks/reads.py b/backend/benchmarks/reads.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..24a3c6e555e2c315bedfb350e3dc14fd20b02c8e
+--- /dev/null
++++ b/backend/benchmarks/reads.py
+@@ -0,0 +1,355 @@
++"""Compare authenticated reads on one SQLite fixture across two backend checkouts.
++
++Run with a backend interpreter: python reads.py BASE_BACKEND [CANDIDATE_BACKEND].
++Each checkout runs in a separate interpreter. The driver alternates timed requests.
++"""
++
++import argparse
++from contextlib import ExitStack
++import json
++import math
++from pathlib import Path
++import statistics
++import subprocess
++import sys
++import tempfile
++import time
++
++ROLES = ("teacher", "student1", "manager", "operator")
++QUEUE = "/api/v1/review-queue"
++LIST = "/api/v1/submissions?limit=100"
++
++
++def populate(app, visible, histories):
++    from sqlalchemy import select
++    from app.db import (
++        AIJob,
++        Archive,
++        Base,
++        Correction,
++        Decision,
++        File,
++        ReviewChange,
++        Submission,
++        Supervision,
++        User,
++        Version,
++    )
++    from app.seed import seed
++
++    Base.metadata.create_all(app.state.engine)
++    accounts = seed(app.state.sessions)
++    total = 600 if histories == 0 else 100
++    with app.state.sessions.begin() as s:
++        ids = {u.username: u.id for u in s.scalars(select(User))}
++        rel = s.scalar(
++            select(Supervision).where(
++                Supervision.student_id == ids["student2"],
++                Supervision.teacher_id == ids["teacher"],
++            )
++        )
++        rel.valid_to = "2000-01-01"
++        for i in range(total):
++            owner = "student1" if i % (total // visible) == 0 else "student2"
++            sid = f"s{i:04}"
++            number = max(1, histories)
++            vid = f"{sid}-v{number}"
++            stamp = f"2026-11-01T10:{i // 60:02}:{i % 60:02}+00:00"
++            s.add(
++                Submission(
++                    id=sid,
++                    student_id=ids[owner],
++                    kind="paper",
++                    reviewer_id=ids["teacher"],
++                    status="pending_review",
++                    current_version_id=vid,
++                    created_at=stamp,
++                )
++            )
++            s.flush()
++            for n in range(1, number + 1):
++                form = {"contribution": "a" * 2000} if histories else {}
++                s.add(
++                    Version(
++                        id=f"{sid}-v{n}",
++                        submission_id=sid,
++                        number=n,
++                        snapshot={"form": form, "file_ids": [], "requirements": {}},
++                    )
++                )
++            s.flush()
++            for attempt in range(i % 3 if not histories else 0):
++                s.add(
++                    AIJob(
++                        id=f"{sid}-j{attempt}",
++                        submission_id=sid,
++                        version_id=vid,
++                        requested_by=ids[owner],
++                        input_pack={},
++                        input_hash="x",
++                        config={"mode": "chat"},
++                        status=("queued", "running")[attempt],
++                        created_at=stamp,
++                    )
++                )
++        if not histories:
++            # Late V1 work on a submission now at V2, including tied V2 attempts.
++            sub = s.get(Submission, "s0010")
++            sub.current_version_id = "v2"
++            s.add(
++                Version(
++                    id="v2",
++                    submission_id=sub.id,
++                    number=2,
++                    snapshot={"form": {}, "file_ids": []},
++                )
++            )
++            s.flush()
++            for i in range(24):
++                s.add(
++                    AIJob(
++                        id=f"retry{i:02}",
++                        submission_id=sub.id,
++                        version_id="v2",
++                        requested_by=ids["teacher"],
++                        input_pack={},
++                        input_hash="y",
++                        config={"mode": "chat"},
++                        status=("cancelled", "failed")[i % 2],
++                        created_at="2020-01-01",
++                    )
++                )
++            s.add(
++                Submission(
++                    id="draft",
++                    kind="paper",
++                    student_id=ids["student1"],
++                    reviewer_id=ids["teacher"],
++                )
++            )
++        if histories == -1:
++            # Preserve the order of complete REST arrays, including an older effective archive.
++            sub = s.get(Submission, "s0000")
++            sub.status = "pending_review"
++            sub.current_version_id = "a-current"
++            sub.draft = {"file_ids": ["private"], "file_roles": {"private": "draft"}}
++            first = s.get(Version, "s0000-v1")
++            first.snapshot = {
++                "form": {"title": "prior"},
++                "file_ids": ["z-file", "a-file"],
++                "file_roles": {"z-file": "old"},
++            }
++            s.add(
++                Version(
++                    id="a-current",
++                    number=2,
++                    submission_id=sub.id,
++                    snapshot={
++                        "form": {"title": "current"},
++                        "file_ids": ["z-file"],
++                        "file_roles": {"z-file": "current"},
++                    },
++                )
++            )
++            for fid in ("z-file", "a-file", "private"):
++                s.add(
++                    File(
++                        id=fid,
++                        submission_id=sub.id,
++                        owner_id=sub.student_id,
++                        storage_key=fid,
++                        name=fid,
++                        media_type="text/plain",
++                        sha256="a" * 64,
++                        size=10,
++                    )
++                )
++            s.flush()
++            s.add(
++                Decision(
++                    id="old",
++                    version_id=first.id,
++                    reviewer_id=ids["teacher"],
++                    outcome="approved",
++                    opinion="v1",
++                )
++            )
++            s.flush()
++            s.add(Archive(id="active", version_id=first.id, decision_id="old"))
++            s.flush()
++            sub.effective_archive_id = "active"
++            s.add(
++                Correction(
++                    submission_id=sub.id,
++                    archive_id="active",
++                    requested_by=sub.student_id,
++                    reason="typo",
++                    status="opened",
++                )
++            )
++            s.add(
++                ReviewChange(
++                    submission_id=sub.id,
++                    actor_id=ids["manager"],
++                    reviewer_id=ids["teacher"],
++                    reason="reassignment",
++                )
++            )
++            s.add(
++                AIJob(
++                    id="attempt",
++                    submission_id=sub.id,
++                    version_id=sub.current_version_id,
++                    requested_by=ids["teacher"],
++                    input_pack={},
++                    input_hash="y",
++                    config={"mode": "rules"},
++                    status="succeeded",
++                )
++            )
++    return accounts
++
++
++def serve(args):
++    sys.path.insert(0, str(Path(args.serve).resolve()))
++    from fastapi.testclient import TestClient
++    from sqlalchemy import event
++    from app.main import create_app
++
++    app = create_app(f"sqlite:///{args.fixture}/data.db", f"{args.fixture}/files")
++    passwords = Path(args.fixture, "accounts.json")
++    if not passwords.exists():
++        passwords.write_text(json.dumps(populate(app, args.visible, args.histories)))
++    accounts = json.loads(passwords.read_text())
++    with ExitStack() as stack:
++        clients = {}
++        for role in ROLES:
++            client = clients[role] = stack.enter_context(TestClient(app))
++            client.post(
++                "/api/v1/auth/login",
++                json={"username": role, "password": accounts[role]},
++            ).raise_for_status()
++        print("ready", flush=True)
++        for line in sys.stdin:
++            role, path, full = json.loads(line)
++            statements = []
++
++            def count(*args):
++                statements.append(1)
++
++            if full:
++                event.listen(app.state.engine, "before_cursor_execute", count)
++            start = time.perf_counter_ns()
++            response = clients[role].get(path)
++            elapsed = (time.perf_counter_ns() - start) / 1e6
++            response.raise_for_status()
++            if full:
++                event.remove(app.state.engine, "before_cursor_execute", count)
++            print(
++                json.dumps(
++                    [
++                        elapsed,
++                        len(statements),
++                        len(response.content),
++                        response.json() if full else None,
++                    ]
++                ),
++                flush=True,
++            )
++
++
++def compare(args):
++    for visible, histories in [(300, 0), (60, 0), (100, 1), (100, 5), (100, -1)]:
++        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
++            processes = []
++            for backend in args.backends:
++                p = stack.enter_context(
++                    subprocess.Popen(
++                        [
++                            sys.executable,
++                            __file__,
++                            "--serve",
++                            str(Path(backend).resolve()),
++                            "--fixture",
++                            folder,
++                            "--visible",
++                            str(visible),
++                            "--histories",
++                            str(histories),
++                        ],
++                        cwd=folder,
++                        stdin=subprocess.PIPE,
++                        stdout=subprocess.PIPE,
++                        text=True,
++                    )
++                )
++                processes.append(p)
++                stack.callback(p.stdin.close)
++                assert p.stdout.readline().strip() == "ready"
++
++            def request(p, role, path, full):
++                p.stdin.write(json.dumps([role, path, full]) + "\n")
++                p.stdin.flush()
++                return json.loads(p.stdout.readline())
++
++            path = LIST if histories else QUEUE
++            for role in ROLES:
++                responses = [request(p, role, path, True) for p in processes]
++                assert all(r[3] == responses[0][3] for r in responses), (role, path)
++                if role == "teacher":
++                    assert len(responses[0][3]) == visible
++                    if not histories:
++                        assert (
++                            next(
++                                row
++                                for row in responses[0][3]
++                                if row["submission_id"] == "s0010"
++                            )["job_id"]
++                            == "retry23"
++                        )
++                    stats = [(r[1], r[2]) for r in responses]
++            timings = [[] for _ in processes]
++            for i in range(args.samples):
++                for j in (
++                    range(len(processes))
++                    if i % 2 == 0
++                    else reversed(range(len(processes)))
++                ):
++                    timings[j].append(request(processes[j], "teacher", path, False)[0])
++            for label, times, (sql, size) in zip(args.backends, timings, stats):
++                print(
++                    json.dumps(
++                        dict(
++                            backend=label,
++                            visible=visible,
++                            histories=histories,
++                            sql=sql,
++                            bytes=size,
++                            n=len(times),
++                            p50=round(statistics.median(times), 2),
++                            p95=round(
++                                sorted(times)[math.ceil(0.95 * len(times)) - 1], 2
++                            ),
++                            minimum=round(min(times), 2),
++                            maximum=round(max(times), 2),
++                        )
++                    ),
++                    flush=True,
++                )
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("backends", nargs="*")
++    parser.add_argument("--samples", type=int, default=21)
++    parser.add_argument("--serve")
++    parser.add_argument("--fixture")
++    parser.add_argument("--visible", type=int)
++    parser.add_argument("--histories", type=int)
++    args = parser.parse_args()
++    if args.serve:
++        serve(args)
++    elif args.backends:
++        compare(args)
++    else:
++        parser.error("provide at least one backend directory")
+diff --git a/backend/tests/test_agent_review_flow.py b/backend/tests/test_agent_review_flow.py
+index b6ae8a32bac841035de5d0307f4ec1adf684a440..72648bb79082e1330ba180aa3935f04025ad4537 100644
+--- a/backend/tests/test_agent_review_flow.py
++++ b/backend/tests/test_agent_review_flow.py
+@@ -1,5 +1,5 @@
+ from types import SimpleNamespace
+-from app.review_flow import material_outcome
++from app.submissions.queries import material_outcome
+ from test_workflow import env, post, submitted
+ 
+ 

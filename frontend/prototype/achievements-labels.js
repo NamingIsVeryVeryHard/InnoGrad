@@ -7,6 +7,8 @@ export const KIND_LABELS = {
   exchange: "学术交流",
   paper: "论文成果",
   annual: "年度报告",
+  scholarship: "奖学金申报",
+  midterm: "中期考核",
   software_copyright: "软件著作权",
   research_project: "科研项目",
 };
@@ -16,8 +18,15 @@ export const KIND_SHORT_TITLES = {
   exchange: "学术交流申报",
   paper: "论文成果申报",
   annual: "年度考核报告",
+  scholarship: "奖学金申报材料",
+  midterm: "中期考核报告",
   software_copyright: "软件著作权申报",
   research_project: "科研项目阶段成果",
+};
+
+export const CAMPUS_ACHIEVEMENT_PAGES = {
+  software_copyright: "software",
+  research_project: "projects",
 };
 
 export const REGISTRATION_STATUS_LABELS = {

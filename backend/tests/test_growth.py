@@ -3,7 +3,7 @@ from sqlalchemy import select, func
 from test_workflow import env, post
 from test_extensions import archive
 from app.db import GrowthEntry, WarningAction, Supervision
-from app.growth import warning_candidates, warnings_for
+from app.growth.warnings import warning_candidates, warnings_for
 
 
 def entry(kind="goal", **extra):

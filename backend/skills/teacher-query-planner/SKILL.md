@@ -67,8 +67,9 @@ window.__INNOGRAD_DATA__ = {
     metrics: [{key, label, value, unit}],
     breakdown: [{label, recordCount, studentCount, drilldownPatch}],
     items: [{
-      statusLabel, dateLabel, submissionId, studentId, studentName, title,
-      versionNumber, degree, major, year, journal, contribution, duplicateTitle
+      statusLabel, dateLabel, submission_date, acceptance_date, publication_date,
+      submissionId, studentId, studentName, title, versionNumber, degree, major,
+      year, journal, contribution, duplicateTitle
     }],
     portrait: {
       studentId, studentName, studentNumber, year, degree, major, direction,

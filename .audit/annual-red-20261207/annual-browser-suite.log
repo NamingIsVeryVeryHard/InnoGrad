@@ -1,0 +1,49 @@
+
+> test:annual-review-browser
+> npm run build && node --test prototype/tests/annual-review.browser.cjs prototype/tests/annual-correction.browser.cjs
+
+
+> build
+> vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 51 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                           0.60 kB │ gzip:   0.38 kB
+dist/prototype/index.html                 0.64 kB │ gzip:   0.38 kB
+dist/assets/annual-review-CQ_KxJzK.css    1.76 kB │ gzip:   0.70 kB
+dist/assets/index-Cue4ffNC.css            3.02 kB │ gzip:   1.21 kB
+dist/assets/index-CQB_65OR.css           62.99 kB │ gzip:  14.24 kB
+dist/assets/index-Bk4Hg-Fi.js             0.71 kB │ gzip:   0.39 kB
+dist/assets/index-C8wU8KSc.js             4.19 kB │ gzip:   1.71 kB
+dist/assets/app-0kEKU3B4.js              20.22 kB │ gzip:   8.03 kB
+dist/assets/annual-review-X_4Dk8kL.js    44.94 kB │ gzip:  16.56 kB
+dist/assets/app-DqSfNJX2.js             110.44 kB │ gzip:  38.35 kB
+dist/assets/chart.umd.min-Cx7lWSMW.js   212.76 kB │ gzip:  72.14 kB
+dist/assets/annual-review-Dq5EvxtW.js   343.29 kB │ gzip: 110.68 kB
+✓ built in 422ms
+✔ 红页年度档案更正：刷新回读批准意见，原认定保持有效至新版归档 (5448.147208ms)
+ℹ V1 d31f7183-2649-4b9c-a4c6-bc40b8781029 · 作业 7db54d42-afcd-4d56-bc9c-38fdb0e41ddb · controlled
+ℹ V2 c91122c1-c2b1-4420-ac0d-b721333d7b18 · 作业 6c359e70-1b98-4068-ac79-de72260e3b0d · 更正 d4c51091-e650-44ce-87d7-ccde64e5be91
+﹣ 红色工作台真实年度报告同版补证 (853.512667ms) # SKIP
+▶ 绿色控制台正式提交、同版补证、教师逐项裁定与跨入口回读
+  ✔ 有投稿日期，同版归档 (4028.84025ms)
+  ℹ agent V1 c1bc46b7-93ce-4ff7-9dcb-7c90ce2048e0 初审 f43e8601-3bed-41cb-b057-b7606c748953 复审 0e97b503-0d75-443d-ad1b-d9203fe66b33 第 2 页 Manuscript submission date: 2026-05-18 → archived
+  ✔ 仅有录用或签发日期，学生可申请老师处理 (4658.18ms)
+  ℹ agent V1 711d276f-8461-4146-acb4-de6ba0d795a4 初审 ef9cb23a-2df2-4055-b5d9-a68bdb5d703c 复审 545b5151-a88e-460d-b0d0-f0f5ff6982b6 第 2 页 Receipt issued on 2026-06-01. This document lists no submission date. → needs_evidence
+✔ 绿色控制台正式提交、同版补证、教师逐项裁定与跨入口回读 (9272.8445ms)
+✔ 齐全材料从校园端提交后自动归档，无额外确认或教师待办 (4220.871875ms)
+✔ 同样的第 2 页说明重新读取原件，有日期归档、无日期保留疑点 (4050.144792ms)
+✔ 原件冲突由学生核对并修正，只有主动申诉才进入老师待办 (6064.158666ms)
+✔ 暂时故障继续原版本，持续故障进入运维队列，重放重试只归档一次 (4432.595791ms)
+✔ V2 先提交、V1 后返回，历史可查且下载原件与 V2 逐字节一致 (2183.104ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 31463.098125
