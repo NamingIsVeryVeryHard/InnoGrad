@@ -10,12 +10,11 @@ from app.db import AIJob, Archive, Decision
 from app.materials.parsing import parse_file
 from app.submissions import review
 from app.worker import drain, process_exports, run_ai
-from test_workflow import post, submitted
-
-pytest_plugins = ["test_workflow"]
+from test_workflow import env, post, submitted
 
 
-PROOFS = Path(__file__).resolve().parents[2] / "fixtures" / "paper-external-article"
+
+PROOFS = Path(__file__).resolve().parents[3] / "fixtures" / "paper-external-article"
 
 
 def accepted(response):

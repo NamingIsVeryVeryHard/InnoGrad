@@ -711,7 +711,7 @@ def test_agent_analyze_and_instruction_cover_competition_and_exchange(
 
 def test_fixtures_competition_and_exchange_match_validation():
     fixture_dir = (
-        Path(__file__).resolve().parents[2]
+        Path(__file__).resolve().parents[3]
         / "fixtures"
         / "competition-and-exchange"
     )

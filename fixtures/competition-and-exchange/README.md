@@ -15,6 +15,6 @@
 在仓库根目录执行：
 
 ```bash
-cd backend && ../.venv/bin/python -m pytest -q tests/test_competition_and_exchange.py
+cd backend && ../.venv/bin/python -m pytest -q tests/integration/test_competition_and_exchange.py
 node --test frontend/prototype/tests/model.test.cjs
 ```

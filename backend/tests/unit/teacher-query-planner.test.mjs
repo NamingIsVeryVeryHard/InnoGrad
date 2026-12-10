@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import register from "../skills/teacher-query-planner/extensions/teacher-query-planner.ts";
+import register from "../../skills/teacher-query-planner/extensions/teacher-query-planner.ts";
 
 const endpoint = "https://teacher.example/api/v1/teacher-agent/mcp";
 const query = { server: "innograd_teacher", tool: "query_papers", args: { spec: {} } };

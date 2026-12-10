@@ -352,7 +352,7 @@ def test_activity_cannot_extend_absolute_expiry(monkeypatch, clock, request):
 
 
 def test_upgrade_legacy_sessions_and_audit(tmp_path, monkeypatch, clock):
-    backend = Path(__file__).resolve().parents[1]
+    backend = Path(__file__).resolve().parents[2]
     database = tmp_path / "upgrade.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{database}")
     monkeypatch.setenv("AUTH_IDLE_SECONDS", "10")

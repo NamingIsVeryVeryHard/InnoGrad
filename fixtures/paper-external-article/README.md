@@ -84,8 +84,8 @@ $env:REVIEW_WORKFLOW = "manual"
 ```powershell
 $env:PYTHONUTF8 = "1"
 & "D:\InnoGrad\.venv\Scripts\python.exe" -m pytest -q `
-  backend/tests/test_paper_external_article.py `
-  backend/tests/test_teacher_agent_papers.py `
-  backend/tests/test_teacher_agent_contract.py
+  backend/tests/integration/test_paper_external_article.py `
+  backend/tests/integration/test_teacher_agent_papers.py `
+  backend/tests/unit/test_teacher_agent_contract.py
 node --test frontend/prototype/tests/model.test.cjs
 ```

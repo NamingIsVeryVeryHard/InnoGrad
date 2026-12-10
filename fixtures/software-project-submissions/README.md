@@ -15,7 +15,7 @@
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest -q tests/test_software_copyright.py tests/test_research_project.py
+.\.venv\Scripts\python.exe -m pytest -q tests/integration/test_software_copyright.py tests/integration/test_research_project.py
 cd ..\frontend
 node --test prototype/tests/model.test.cjs prototype/tests/achievements-ui.test.cjs
 npm run build

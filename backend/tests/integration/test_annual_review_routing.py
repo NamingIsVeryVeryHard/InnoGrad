@@ -9,10 +9,9 @@ from app.access import password_hash
 from app.db import AIJob, AnnualReview, Supervision, User, Version, now
 from app.materials.parsing import parse_file
 from app.worker import drain, run_ai
-from test_annual_worker_delivery import accepted, processor, upload, no_teacher_task
-from test_workflow import post
+from test_annual_worker_delivery import annual, accepted, processor, upload, no_teacher_task
+from test_workflow import env, post
 
-pytest_plugins = ["test_annual_worker_delivery"]
 
 
 def _scope_teacher(app, student_id):

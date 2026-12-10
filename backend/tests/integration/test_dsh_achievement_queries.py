@@ -10,7 +10,7 @@ from test_dsh_teacher_mcp import call
 from test_workflow import post
 
 
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures"
 
 
 def fixture_json(path):

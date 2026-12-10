@@ -26,9 +26,9 @@
 | 检查 | 实际结果 |
 | --- | --- |
 | 教师查询后端 `python -m pytest -q tests/test_teacher_agent_*.py` | `cd04e98` 的 **280 项通过**，1 条测试客户端依赖弃用提示 |
-| 规划器扩展 `node --test tests/teacher-query-planner.test.mjs` | 2 项通过 |
+| 规划器扩展 `node --test tests/unit/teacher-query-planner.test.mjs` | 2 项通过 |
 | 教师聊天前端 `prettier --check 'teacher-chat/*.{js,jsx}'` | 6 个文件格式检查通过 |
 
-表中数据来自 `cd04e98`。本次 P1 的浏览器回归用例见[教师工作台测试](../../frontend/prototype/tests/teacher-agent.browser.cjs)，接口回归用例见[可视化响应测试](../../backend/tests/test_teacher_agent_visual.py)。分支扫描截图见[代码质量报告](code_quality.md)。
+表中数据来自 `cd04e98`。本次 P1 的浏览器回归用例见[教师工作台测试](../../frontend/prototype/tests/teacher-agent.browser.cjs)，接口回归用例见[可视化响应测试](../../backend/tests/integration/test_teacher_agent_visual.py)。分支扫描截图见[代码质量报告](code_quality.md)。
 
 [材料审核模块：本次专项报告](../../InnoGrad-portable-20261104/docs/software/code_review.md)

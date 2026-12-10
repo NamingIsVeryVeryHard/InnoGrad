@@ -23,5 +23,5 @@
 
 ```sh
 PYTHONPATH=backend backend/.venv/bin/python fixtures/teacher-agent/generate.py > fixtures/teacher-agent/schemas_and_mocks.json
-PYTHONPATH=backend backend/.venv/bin/python -m pytest -q backend/tests/test_teacher_agent_contract.py
+PYTHONPATH=backend backend/.venv/bin/python -m pytest -q backend/tests/unit/test_teacher_agent_contract.py
 ```

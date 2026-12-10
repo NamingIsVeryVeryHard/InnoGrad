@@ -1,9 +1,8 @@
 from app.worker import drain, run_ai
-from test_annual_worker_delivery import accepted, processor
-from test_workflow import post
+from test_annual_worker_delivery import annual, accepted, processor
+from test_workflow import env, post
 
 
-pytest_plugins = ["test_annual_worker_delivery"]
 
 
 def test_approved_annual_correction_preserves_opinion_and_recognition(annual):

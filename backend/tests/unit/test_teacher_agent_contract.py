@@ -23,7 +23,7 @@ from app.teacher_agent.contract import (
 )
 
 
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "teacher-agent"
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "teacher-agent"
 YEAR = {"field": "year", "value": "2023"}
 DEGREE = {"field": "degree", "value": "博士"}
 DATE_RANGE = {"from": "2026-01-01", "to": "2026-12-31"}

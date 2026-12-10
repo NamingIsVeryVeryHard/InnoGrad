@@ -50,7 +50,7 @@ python -m pylint --disable=all --enable=F,E,too-many-branches,too-many-statement
   --persistent=no --reports=yes --score=no app/teacher_agent
 symilar --ignore-comments --ignore-docstrings --ignore-imports --ignore-signatures app/teacher_agent/*.py
 python -m radon cc -s app/teacher_agent
-python -m pytest -q tests/test_teacher_agent_*.py
+python -m pytest -q tests/unit/test_teacher_agent_*.py tests/integration/test_teacher_agent_*.py
 ```
 
 当前提交还通过了教师规划器扩展的 2 项 Node 测试，`frontend/teacher-chat` 的 6 个 JS/JSX 文件均通过项目 Prettier 格式检查。

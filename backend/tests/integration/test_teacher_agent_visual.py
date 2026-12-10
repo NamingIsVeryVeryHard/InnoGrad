@@ -60,7 +60,7 @@ def test_extracts_valid_visual_block_and_strips_it_from_prose():
 
 
 def test_skill_group_button_example_is_accepted_in_a_visual():
-    skill = Path(__file__).resolve().parents[1] / "skills/teacher-query-planner/SKILL.md"
+    skill = Path(__file__).resolve().parents[2] / "skills/teacher-query-planner/SKILL.md"
     guidance = skill.read_text().split('const button = document.createElement("button");', 1)[1].split("\n```", 1)[0]
     raw = (
         "今年共有 [run-1:paper_record_count] 篇论文申报。\n\n"

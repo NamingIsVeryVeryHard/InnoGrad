@@ -17,7 +17,7 @@ from app.teacher_agent.queries import Student
 
 
 ROSTER = [Student("id-a", "李四", "A100"), Student("id-b", "王宁", "B200")]
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "teacher-agent" / "schemas_and_mocks.json"
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "teacher-agent" / "schemas_and_mocks.json"
 
 
 @pytest.fixture

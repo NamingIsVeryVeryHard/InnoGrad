@@ -89,7 +89,7 @@ def _appeal(session, student, submission_id, version_id, issue, lock):
 
 
 def test_upgrade_returns_only_current_unappealed_conflicts(tmp_path, monkeypatch):
-    backend = Path(__file__).resolve().parents[1]
+    backend = Path(__file__).resolve().parents[2]
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'old.db'}")
     config = Config(str(backend / "alembic.ini"))
