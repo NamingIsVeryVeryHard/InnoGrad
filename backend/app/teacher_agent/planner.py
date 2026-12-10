@@ -22,7 +22,7 @@ from uuid import uuid4
 import httpx
 from .budget import TurnBudget
 from .contract import (
-    ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec, PaperTimeRange, PatchSpecAction,
+    ChatReplyAction, ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec, PaperTimeRange, PatchSpecAction,
     PlannerOutput, PlannerOutputAdapter, PublicationStatusFilter, QueryPatch, QuerySpec,
     ReplaceSpecAction, ReviewStatusFilter, StudentIdFilter, UnsupportedAction, YearFilter, apply_patch,
     export_paper_tool_input_schema,
@@ -42,13 +42,19 @@ UNSUPPORTED = "当前仅支持论文查询，暂未开放奖学金查询。"
 INVALID = "规划服务未返回有效的查询计划"
 UNAVAILABLE = "规划服务暂时不可用"
 INSTRUCTIONS = (
-    "你是教师论文查询规划器。只生成一个结构化 action，不回答问题或生成数据。"
     "今年论文发表情况是全年 status_date、按 publication_status 分组、无发表状态筛选。"
     "明确要求已发表、已录用或已投稿时才筛选。统计用 aggregate，名单用 list。"
     "追问用 patch 保留原条件；待审和待补正用 submitted_latest。"
     "博士、硕士用 degree 筛选，值保留中文。并列提出的各项筛选都要保留。"
     "指定学生仅用 student_id eq selected-student；画像用 portrait 并清空 group_by。"
-    "域未启用用 unsupported，不明确用 clarify。禁止猜测姓名、学号或其他筛选值。"
+    "域未启用用 unsupported，查询意图不明确用 clarify。禁止猜测姓名、学号或其他筛选值。"
+)
+DIALOGUE_INSTRUCTIONS = (
+    "你是教师工作台助手，理解自然语言，可以回答问候、一般问题和使用咨询。"
+    "用户要查看系统内论文数据时，生成查询 action 并遵循上述筛选规则；博士生、硕士生分别对应博士、硕士。"
+    "普通对话用 reply，直接用用户的语言回答。缺少必要的查询条件时用 clarify，具体指出缺少什么。"
+    "reply 不得声称已查询、引用未取得的系统数据或生成名单。"
+    "要求查询某人但没有指定学生标记时，请用 clarify 提示从名单选择学生。"
 )
 REPAIR = "上一轮缺少唯一有效的结构化计划。请依据原问题和契约重新提交一次。replace 只传 action 和 spec，patch 只传 action 和 patch。"
 
@@ -60,12 +66,13 @@ class PlanRequest:
     today: date
     enabled_domains: tuple[DomainName, ...] = ("paper",)
     budget: TurnBudget = TurnBudget()
+    dialogue_history: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class PlannerTrace:
     mode: PlannerMode
-    action: Literal["replace", "patch", "clarify", "unsupported", "direct"]
+    action: Literal["replace", "patch", "clarify", "unsupported", "direct", "reply"]
     latency_ms: int
     skill: str | None = None
     skill_hash: str | None = None
@@ -252,6 +259,7 @@ class TeacherAgentConfig:
     shares_review_endpoint: bool = False
     allow_internal_http: bool = False
     grant_dir: str = ""
+    freeform_chat: bool = False
 
     def __post_init__(self):
         if self.timeout_seconds is None:
@@ -312,6 +320,7 @@ def teacher_agent_config() -> tuple[TeacherAgentConfig, str]:
         shares_review_endpoint=shared,
         allow_internal_http=allow_http,
         grant_dir=grant_dir,
+        freeform_chat=mode == "chat" and os.getenv("TEACHER_AGENT_FREEFORM_CHAT") == "1",
     ), key
 
 
@@ -329,10 +338,14 @@ def _http_status(response):
         raise PlannerUnavailableError(UNAVAILABLE)
 
 
-def _validate(raw, request):
+def _validate(raw, request, *, freeform=False):
     output = PlannerOutputAdapter.validate_python(raw)
+    if isinstance(output, ChatReplyAction):
+        if not freeform:
+            raise ValueError("chat replies disabled")
+        return output
     if isinstance(output, ClarifyAction):
-        return ClarifyAction(message=CLARIFY)
+        return output if freeform else ClarifyAction(message=CLARIFY)
     if isinstance(output, UnsupportedAction):
         return _unsupported("scholarship") if output.requested_domain == "scholarship" else ClarifyAction(message=CLARIFY)
     if isinstance(output, PatchSpecAction):
@@ -358,6 +371,7 @@ def _payload(request):
         "user_message": request.user_message, "today": request.today.isoformat(),
         "previous_spec": request.previous_spec.model_dump(mode="json", by_alias=True) if request.previous_spec else None,
         "enabled_domains": request.enabled_domains,
+        "dialogue_history": request.dialogue_history,
     }, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -392,9 +406,13 @@ class _ExternalTransport:
 class ChatCompletionQueryPlanner(_ExternalTransport):
     mode = "chat"
 
+    @property
+    def freeform_chat(self):
+        return self.config.freeform_chat
+
     def plan(self, request: PlanRequest) -> PlanResult:
         start = time.monotonic()
-        if safe_language(request.user_message) is None:
+        if not self.freeform_chat and safe_language(request.user_message) is None:
             return _result(self.mode, start, ClarifyAction(message=CLARIFY))
         request = replace(request, previous_spec=_previous_view(request.previous_spec))
         output, repairs = self._call(self._plan, request)
@@ -404,7 +422,7 @@ class ChatCompletionQueryPlanner(_ExternalTransport):
         async with asyncio.timeout(self.config.timeout_seconds), self._conversation(client, request) as submit:
             for repair in range(2):
                 try:
-                    return _validate(await submit(repair), request), repair
+                    return _validate(await submit(repair), request, freeform=self.freeform_chat), repair
                 except (KeyError, IndexError, TypeError, ValueError):
                     if repair:
                         raise PlannerInvalidOutputError(INVALID) from None
@@ -412,7 +430,8 @@ class ChatCompletionQueryPlanner(_ExternalTransport):
     @asynccontextmanager
     async def _conversation(self, client, request):
         schema = json.dumps(PlannerOutputAdapter.json_schema(by_alias=True), ensure_ascii=False, separators=(",", ":"))
-        messages = [{"role": "system", "content": f"{INSTRUCTIONS} 只返回符合以下 JSON Schema 的 JSON 对象：{schema}"},
+        instructions = (DIALOGUE_INSTRUCTIONS if self.freeform_chat else "你是教师论文查询规划器。只生成结构化查询计划。") + INSTRUCTIONS
+        messages = [{"role": "system", "content": f"{instructions} 只返回符合以下 JSON Schema 的 JSON 对象：{schema}"},
                     {"role": "user", "content": _payload(request)}]
 
         async def submit(repair):

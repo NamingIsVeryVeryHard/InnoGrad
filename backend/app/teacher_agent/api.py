@@ -42,6 +42,10 @@ class _ConfiguredPlanner:
     def mode(self):
         return self.planner.mode
 
+    @property
+    def freeform_chat(self):
+        return getattr(self.planner, "freeform_chat", False)
+
     def analyze(self, request, issue_token):
         return self.planner.analyze(request, issue_token)
 

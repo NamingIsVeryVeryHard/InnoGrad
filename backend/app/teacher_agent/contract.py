@@ -621,6 +621,11 @@ class ClarifyAction(_StrictModel):
     suggestions: list[str] = Field(default_factory=list, max_length=5)
 
 
+class ChatReplyAction(_StrictModel):
+    action: Literal["reply"] = "reply"
+    message: str = Field(min_length=1, max_length=1000)
+
+
 class UnsupportedAction(_StrictModel):
     action: Literal["unsupported"] = "unsupported"
     requested_domain: str = Field(min_length=1, max_length=60)
@@ -628,7 +633,7 @@ class UnsupportedAction(_StrictModel):
 
 
 PlannerOutput = Annotated[
-    Union[ReplaceSpecAction, PatchSpecAction, ClarifyAction, UnsupportedAction],
+    Union[ReplaceSpecAction, PatchSpecAction, ClarifyAction, UnsupportedAction, ChatReplyAction],
     Field(discriminator="action"),
 ]
 PlannerOutputAdapter: Final[TypeAdapter[PlannerOutput]] = TypeAdapter(PlannerOutput)
@@ -927,7 +932,7 @@ class ResultEnvelope(_StrictModel):
     conversation_id: str | None = None
     turn_id: str | None = None
     query_run_id: str | None = None
-    status: Literal["ok", "clarification_needed", "unsupported_domain"] = "ok"
+    status: Literal["ok", "clarification_needed", "unsupported_domain", "chat_reply"] = "ok"
     applied_query: QuerySpec | None = None
     summary: ResultSummary | None = None
     items: list[ResultItem] = Field(default_factory=list)
@@ -950,7 +955,7 @@ class ResultEnvelope(_StrictModel):
                 for rec in self.portrait.records:
                     if rec.source_id not in src_ids:
                         raise ValueError(f"portrait record references unknown source_id: {rec.source_id}")
-        else:
+        elif self.status != "chat_reply":
             if self.clarification is None:
                 raise ValueError(f"status='{self.status}' requires clarification payload")
         return self
@@ -1018,6 +1023,7 @@ class TurnTimelineItem(_StrictModel):
     ))
     clarification: ClarificationPrompt | None = None
     error_code: str | None = None
+    assistant_message: str | None = None
     created_at: str
 
 

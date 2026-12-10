@@ -74,14 +74,15 @@ def _roster_mentions(message, students):
             yield match, matches[match[0]]
 
 
-def prepare_question(message, students):
+def prepare_question(message, students, *, freeform=False):
     parts, selected, cursor = [], set(), 0
     for match, ids in _roster_mentions(message, students):
         parts.extend((message[cursor:match.start()], "指定学生"))
         selected.update(ids)
         cursor = match.end()
     parts.append(message[cursor:])
-    return safe_language("".join(parts)), sorted(selected)
+    question = "".join(parts).strip()
+    return (question or None if freeform else safe_language(question)), sorted(selected)
 
 
 def subject_filter(ids):

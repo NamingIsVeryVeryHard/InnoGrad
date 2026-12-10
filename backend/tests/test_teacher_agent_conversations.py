@@ -205,3 +205,56 @@ def test_sessions_roles_no_store_and_archive(env):
     denied = post(teacher, CONVERSATIONS, {})
     assert denied.status_code == 403
     assert denied.headers["Cache-Control"] == "no-store"
+
+
+def test_freeform_chat_persists_replies_and_preserves_query_context(env, monkeypatch):
+    import httpx
+
+    from app.teacher_agent import api
+    from app.teacher_agent.planner import ChatCompletionQueryPlanner, TeacherAgentConfig
+
+    sent = []
+
+    def complete(request):
+        prompt = json.loads(json.loads(request.content)["messages"][1]["content"])
+        sent.append(prompt)
+        if prompt["user_message"] == "你好":
+            output = {"action": "reply", "message": "你好！我可以帮你查论文。"}
+        else:
+            output = {
+                "action": "replace",
+                "spec": {"domain": "paper", "filters": [{"field": "degree", "value": "博士"}]},
+            }
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(output)}}],
+        })
+
+    planner = ChatCompletionQueryPlanner(
+        TeacherAgentConfig("chat", base_url="https://example.test/v1", model="test", freeform_chat=True),
+        transport=httpx.MockTransport(complete),
+    )
+    monkeypatch.setattr(api, "build_planner", lambda: planner)
+    _, clients, _ = env
+    teacher = clients["teacher"]
+    created = post(teacher, CONVERSATIONS, {})
+    url = f"{CONVERSATIONS}/{created.json()['id']}"
+    query = post(teacher, url + "/turns", question("今年博士生已发表论文", 0))
+    assert query.status_code == 200, query.text
+    assert query.json()["result"]["applied_query"]["filters"][0]["value"] == "博士"
+
+    reply_request = question("你好", 1)
+    reply = post(teacher, url + "/turns", reply_request, "hello")
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["result"]["status"] == "chat_reply"
+    assert reply.json()["results"] == []
+    assert reply.json()["turn"]["assistant_message"] == "你好！我可以帮你查论文。"
+    assert reply.json()["turn"]["clarification"] is None
+    assert post(teacher, url + "/turns", reply_request, "hello").json() == reply.json()
+    history = teacher.get(url).json()
+    assert history["turns"][-1] == reply.json()["turn"]
+    assert history["active_query"] == query.json()["result"]["applied_query"]
+
+    followup = post(teacher, url + "/turns", question("再看看博士生的论文", 2))
+    assert followup.status_code == 200, followup.text
+    assert sent[-1]["dialogue_history"] == [["你好", "你好！我可以帮你查论文。"]]
+    assert sent[-1]["previous_spec"]["filters"][0]["value"] == "博士"

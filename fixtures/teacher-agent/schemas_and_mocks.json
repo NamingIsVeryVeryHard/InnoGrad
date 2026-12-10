@@ -4008,7 +4008,8 @@
         "enum": [
           "ok",
           "clarification_needed",
-          "unsupported_domain"
+          "unsupported_domain",
+          "chat_reply"
         ],
         "title": "Status",
         "type": "string"
@@ -7660,7 +7661,8 @@
             "enum": [
               "ok",
               "clarification_needed",
-              "unsupported_domain"
+              "unsupported_domain",
+              "chat_reply"
             ],
             "title": "Status",
             "type": "string"
@@ -8718,6 +8720,18 @@
             ],
             "default": null,
             "title": "Error Code"
+          },
+          "assistant_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assistant Message"
           },
           "created_at": {
             "title": "Created At",
@@ -10901,7 +10915,8 @@
             "enum": [
               "ok",
               "clarification_needed",
-              "unsupported_domain"
+              "unsupported_domain",
+              "chat_reply"
             ],
             "title": "Status",
             "type": "string"
@@ -11960,6 +11975,18 @@
             "default": null,
             "title": "Error Code"
           },
+          "assistant_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assistant Message"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -12266,6 +12293,28 @@
           "value"
         ],
         "title": "CampaignYearFilter",
+        "type": "object"
+      },
+      "ChatReplyAction": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "reply",
+            "default": "reply",
+            "title": "Action",
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "ChatReplyAction",
         "type": "object"
       },
       "ClarifyAction": {
@@ -13642,6 +13691,7 @@
         "clarify": "#/$defs/ClarifyAction",
         "patch": "#/$defs/PatchSpecAction",
         "replace": "#/$defs/ReplaceSpecAction",
+        "reply": "#/$defs/ChatReplyAction",
         "unsupported": "#/$defs/UnsupportedAction"
       },
       "propertyName": "action"
@@ -13658,6 +13708,9 @@
       },
       {
         "$ref": "#/$defs/UnsupportedAction"
+      },
+      {
+        "$ref": "#/$defs/ChatReplyAction"
       }
     ]
   },
@@ -15463,6 +15516,7 @@
         ],
         "clarification": null,
         "error_code": null,
+        "assistant_message": null,
         "created_at": "2026-11-19T02:00:00+00:00"
       },
       "result": {
@@ -16967,6 +17021,7 @@
         ],
         "clarification": null,
         "error_code": null,
+        "assistant_message": null,
         "created_at": "2026-11-19T02:00:00+00:00"
       },
       "result": {
