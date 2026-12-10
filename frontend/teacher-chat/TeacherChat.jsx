@@ -85,10 +85,11 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
       {message ? <div className="bubble user">{message}</div> : null}
       {turn.pending ? (
         <div className="bubble assistant loading-indicator">
-          正在查询论文资料…
+          正在处理…
         </div>
       ) : (
         <div className="bubble assistant">
+          {turn.assistant_message ? <p>{turn.assistant_message}</p> : null}
           {turn.analysis ? (
             <Analysis
               text={turn.analysis}
@@ -285,7 +286,7 @@ export function TeacherChat({ session, open, onWidthChange }) {
             disabled={!available}
             maxLength={2000}
             rows={1}
-            placeholder="输入论文查询问题…"
+            placeholder="输入问题或聊一聊…"
           />
           <button
             type="submit"
