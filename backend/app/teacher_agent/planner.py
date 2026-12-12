@@ -21,8 +21,8 @@ from uuid import uuid4
 
 import httpx
 from .contract import (
-    MCP_QUERY_TOOL, MCP_SERVER, SUBJECT_FIELDS, ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec,
-    PaperTimeRange, PatchSpecAction,
+    MCP_QUERY_TOOL, MCP_SERVER, SUBJECT_FIELDS, UNSUPPORTED_DOMAIN_MESSAGE,
+    ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec, PaperTimeRange, PatchSpecAction,
     PlannerConfigError, PlannerInvalidOutputError, PlannerOutput, PlannerOutputAdapter, PlannerUnavailableError,
     PublicationStatusFilter, QueryPatch, QuerySpec,
     ReplaceSpecAction, ReviewStatusFilter, StudentIdFilter, TurnBudget, UnsupportedAction, YearFilter, apply_patch,
@@ -36,7 +36,6 @@ TOOL_NAME = "mcp"
 MCP_INVALID_ARGS = "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串，并且只含一个 spec 或 patch 对象。"
 SKILL_NAME = "teacher-query-planner"
 CLARIFY = "请明确要查询的论文范围、筛选条件或学生。"
-UNSUPPORTED = "当前仅支持论文查询，暂未开放奖学金查询。"
 INVALID = "规划服务未返回有效的查询计划"
 UNAVAILABLE = "规划服务暂时不可用"
 INSTRUCTIONS = (
@@ -91,7 +90,7 @@ def _result(mode, start, output, repairs=0):
 
 
 def _unsupported(domain):
-    return UnsupportedAction(requested_domain=domain, message=UNSUPPORTED)
+    return UnsupportedAction(requested_domain=domain, message=UNSUPPORTED_DOMAIN_MESSAGE)
 
 
 _SEARCH_QUOTES = str.maketrans(dict.fromkeys("‘’“”「」『』《》'", '"'))

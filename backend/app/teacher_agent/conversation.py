@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
 from .contract import (
+    UNSUPPORTED_DOMAIN_MESSAGE,
     AgentResultViewChangedError, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
     ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError, PaperQuerySpec,
     PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, PublicationStatusFilter,
@@ -523,7 +524,7 @@ class TeacherQueryEngine:
         elif entry.mode == "drilldown_patch":
             action, label = PatchSpecAction(patch=entry.patch), "筛选查询"
         elif requested_domain or (domain != "paper" and self.planner.mode == "innoagent"):
-            action = UnsupportedAction(requested_domain=requested_domain or domain, message="当前仅开放论文查询")
+            action = UnsupportedAction(requested_domain=requested_domain or domain, message=UNSUPPORTED_DOMAIN_MESSAGE)
             label = "未开放领域"
         elif question:
             today = datetime.now(ZoneInfo("Asia/Shanghai")).date()

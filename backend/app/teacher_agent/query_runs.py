@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from ..access import scope_ids
 from ..db import Audit, QueryRun, now, uid
-from .contract import ClarificationPrompt, ResourceNotFoundError, ResultEnvelope
+from .contract import UNSUPPORTED_DOMAIN_MESSAGE, ClarificationPrompt, ResourceNotFoundError, ResultEnvelope
 from .queries import materialize
 
 
@@ -25,7 +25,7 @@ def owned_record(session, user, model, ident):
 
 
 def query_notice(status):
-    text = ("当前对话仅支持论文查询。" if status == "unsupported_domain"
+    text = (UNSUPPORTED_DOMAIN_MESSAGE if status == "unsupported_domain"
             else "请明确要查看的论文范围，或从名单中选择学生。")
     return ResultEnvelope(status=status, clarification=ClarificationPrompt(message=text))
 

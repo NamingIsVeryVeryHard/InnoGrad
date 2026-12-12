@@ -179,7 +179,7 @@ def test_scholarship_turn_has_no_runs_and_survives_refresh_and_retry(agent, mess
     def analyze(token):
         agent_calls.append(token)
         tool_result(agent.query(token, spec={"group_by": ["stage"]}))
-        return "当前仅能查询论文。"
+        return "已按阶段统计论文。"
 
     path = f"{CONVERSATIONS}/{agent.conversation}"
     previous = None
