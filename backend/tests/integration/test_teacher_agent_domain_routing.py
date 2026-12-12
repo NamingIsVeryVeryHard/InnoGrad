@@ -13,7 +13,7 @@ SCHOLARSHIP_TURN = {
     "expected_lock_version": 0,
     "input": {"mode": "structured_spec", "spec": {"domain": "scholarship"}},
 }
-UNSUPPORTED_DOMAIN_NOTICE = "当前对话仅支持论文查询。"
+UNSUPPORTED_DOMAIN_NOTICE = "当前对话暂不支持这类查询。"
 
 
 def execution_counts(session):
@@ -136,6 +136,7 @@ def test_legacy_structured_scholarship_receipt_keeps_history_without_result_card
     old_run = teacher.get(legacy_url)
     assert old_run.status_code == 200 and old_run.json()["query_run_id"] == run_id
     assert old_run.json()["status"] == "unsupported_domain"
+    assert old_run.json()["clarification"]["message"] == UNSUPPORTED_DOMAIN_NOTICE
     assert clients["manager"].get(legacy_url).status_code == 404
     with app.state.sessions() as session:
         assert execution_counts(session) == (1, 1)
