@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.db import Audit, LoginSession, QueryRun, User
 from app.access import relation
 from app.seed_scenarios import ident, seed_scenarios
+from app.teacher_agent.dsh_tools import call_tool
 from test_teacher_agent_mcp import rpc
 from test_workflow import env
 
@@ -183,6 +184,23 @@ def test_name_candidates_and_originals_follow_live_teacher_scope(cohort, env):
         actions = Counter(session.scalars(select(Audit.action).where(Audit.actor_id == ids["teacher"])))
         assert actions["teacher_agent.query.clarification"] == 1
         assert actions["teacher_agent.query.error"] == 2
+
+
+def test_dsh_query_and_audit_roll_back_with_caller(env):
+    app, _, ids = env
+    with pytest.raises(RuntimeError, match="caller failed"):
+        with app.state.sessions.begin() as session:
+            teacher = session.get(User, ids["teacher"])
+            result = call_tool(session, teacher, "summarize_papers", {}, "http://testserver")
+            assert result["status"] == "ok"
+            session.flush()
+            run = session.scalars(select(QueryRun)).one()
+            audit = session.scalars(select(Audit).where(Audit.action == "teacher_agent.query")).one()
+            assert audit.object_id == run.id and audit.actor_id == teacher.id
+            raise RuntimeError("caller failed")
+    with app.state.sessions() as session:
+        assert session.scalar(select(QueryRun)) is None
+        assert session.scalar(select(Audit).where(Audit.action == "teacher_agent.query")) is None
 
 
 def test_tool_calls_require_current_teacher_login_and_write_audit(env, monkeypatch):

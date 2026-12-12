@@ -1,10 +1,13 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.db import Idempotency, QueryConversation, QueryRun, Supervision, User
+from app.teacher_agent import ActorContext, PaperQuerySpec
+from app.teacher_agent.contract import ResourceNotFoundError
 from test_workflow import env, post, submitted
 
 
@@ -84,6 +87,24 @@ def test_visible_then_revoked_history_and_retries(env):
     assert after.json()["turn"]["created_at"] == overview.json()["turn"]["created_at"]
     assert after.json()["result"]["summary"]["data_as_of"] != overview.json()["result"]["summary"]["data_as_of"]
     assert teacher.get(CONVERSATIONS).json()[0]["turn_count"] == 2
+
+
+def test_structured_query_requires_parent_owned_by_current_teacher(env):
+    app, _, ids = env
+    engine = app.state.teacher_query_engine
+    with app.state.sessions() as session:
+        teacher = ActorContext.from_user(session.get(User, ids["teacher"]))
+        manager = ActorContext.from_user(session.get(User, ids["manager"]))
+    parent = engine.execute_spec(teacher, PaperQuerySpec())
+    spec = PaperQuerySpec(operation="list")
+    with pytest.raises(ResourceNotFoundError):
+        engine.execute_spec(manager, spec, parent_run_id=parent.query_run_id)
+    child = engine.execute_spec(teacher, spec, parent_run_id=parent.query_run_id)
+    with app.state.sessions() as session:
+        run = session.get(QueryRun, child.query_run_id)
+        assert run.parent_run_id == parent.query_run_id
+        assert run.teacher_id == ids["teacher"]
+        assert session.scalar(select(func.count()).select_from(QueryRun)) == 2
 
 
 def test_same_key_race_and_conflicting_turns(env):

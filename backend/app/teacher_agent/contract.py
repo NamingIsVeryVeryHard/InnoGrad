@@ -13,6 +13,7 @@ from pydantic.json_schema import models_json_schema
 
 MCP_SERVER = "innograd_teacher"
 MCP_QUERY_TOOL = "query_papers"
+UNSUPPORTED_DOMAIN_MESSAGE = "当前对话暂不支持这类查询。"
 SUBJECT_FIELDS = frozenset({"student_id", "student_name", "student_number"})
 
 CONTRACT_SCHEMA_VERSION: Final[Literal["teacher-agent-result-1"]] = "teacher-agent-result-1"

@@ -13,7 +13,7 @@ SCHOLARSHIP_TURN = {
     "expected_lock_version": 0,
     "input": {"mode": "structured_spec", "spec": {"domain": "scholarship"}},
 }
-SCHOLARSHIP_NOTICE = "当前仅开放论文查询，奖学金查询将在后续开放。"
+UNSUPPORTED_DOMAIN_NOTICE = "当前对话暂不支持这类查询。"
 
 
 def execution_counts(session):
@@ -31,7 +31,7 @@ def check_unsupported_scholarship_turn(turn, result, results):
     assert turn["run_id"] is result["query_run_id"] is None
     assert turn["resolved_query"] is result["applied_query"] is None
     assert turn["clarification"] == result["clarification"] == {
-        "message": SCHOLARSHIP_NOTICE, "suggestions": [], "student_candidates": [],
+        "message": UNSUPPORTED_DOMAIN_NOTICE, "suggestions": [], "student_candidates": [],
     }
 
 
@@ -136,6 +136,7 @@ def test_legacy_structured_scholarship_receipt_keeps_history_without_result_card
     old_run = teacher.get(legacy_url)
     assert old_run.status_code == 200 and old_run.json()["query_run_id"] == run_id
     assert old_run.json()["status"] == "unsupported_domain"
+    assert old_run.json()["clarification"]["message"] == UNSUPPORTED_DOMAIN_NOTICE
     assert clients["manager"].get(legacy_url).status_code == 404
     with app.state.sessions() as session:
         assert execution_counts(session) == (1, 1)
@@ -178,7 +179,7 @@ def test_scholarship_turn_has_no_runs_and_survives_refresh_and_retry(agent, mess
     def analyze(token):
         agent_calls.append(token)
         tool_result(agent.query(token, spec={"group_by": ["stage"]}))
-        return "当前仅能查询论文。"
+        return "已按阶段统计论文。"
 
     path = f"{CONVERSATIONS}/{agent.conversation}"
     previous = None
@@ -207,7 +208,7 @@ def test_scholarship_turn_has_no_runs_and_survives_refresh_and_retry(agent, mess
     assert initial["turn"]["run_id"] is None
     assert initial["result"]["query_run_id"] is None
     assert initial["turn"]["clarification"] == initial["result"]["clarification"]
-    assert initial["result"]["clarification"]["message"] == "当前仅开放论文查询，奖学金查询将在后续开放。"
+    assert initial["result"]["clarification"]["message"] == UNSUPPORTED_DOMAIN_NOTICE
     assert len(detail["turns"]) == version + 1
     if previous:
         assert detail["turns"][0] == previous["turn"]
