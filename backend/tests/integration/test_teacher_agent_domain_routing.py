@@ -13,7 +13,7 @@ SCHOLARSHIP_TURN = {
     "expected_lock_version": 0,
     "input": {"mode": "structured_spec", "spec": {"domain": "scholarship"}},
 }
-SCHOLARSHIP_NOTICE = "当前仅开放论文查询，奖学金查询将在后续开放。"
+UNSUPPORTED_DOMAIN_NOTICE = "当前对话仅支持论文查询。"
 
 
 def execution_counts(session):
@@ -31,7 +31,7 @@ def check_unsupported_scholarship_turn(turn, result, results):
     assert turn["run_id"] is result["query_run_id"] is None
     assert turn["resolved_query"] is result["applied_query"] is None
     assert turn["clarification"] == result["clarification"] == {
-        "message": SCHOLARSHIP_NOTICE, "suggestions": [], "student_candidates": [],
+        "message": UNSUPPORTED_DOMAIN_NOTICE, "suggestions": [], "student_candidates": [],
     }
 
 
@@ -207,7 +207,7 @@ def test_scholarship_turn_has_no_runs_and_survives_refresh_and_retry(agent, mess
     assert initial["turn"]["run_id"] is None
     assert initial["result"]["query_run_id"] is None
     assert initial["turn"]["clarification"] == initial["result"]["clarification"]
-    assert initial["result"]["clarification"]["message"] == "当前仅开放论文查询，奖学金查询将在后续开放。"
+    assert initial["result"]["clarification"]["message"] == UNSUPPORTED_DOMAIN_NOTICE
     assert len(detail["turns"]) == version + 1
     if previous:
         assert detail["turns"][0] == previous["turn"]

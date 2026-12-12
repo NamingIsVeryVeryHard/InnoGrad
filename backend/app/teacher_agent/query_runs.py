@@ -25,7 +25,7 @@ def owned_record(session, user, model, ident):
 
 
 def query_notice(status):
-    text = ("当前仅开放论文查询，奖学金查询将在后续开放。" if status == "unsupported_domain"
+    text = ("当前对话仅支持论文查询。" if status == "unsupported_domain"
             else "请明确要查看的论文范围，或从名单中选择学生。")
     return ResultEnvelope(status=status, clarification=ClarificationPrompt(message=text))
 
