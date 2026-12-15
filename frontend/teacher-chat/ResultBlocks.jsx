@@ -321,12 +321,15 @@ function MaterialFields({ fields }) {
 
 function PaperItem({ item, duplicate, onOpen }) {
   const isStudent = item.item_kind === "student_summary";
-  const dateField = Object.hasOwn(publicationDates, item.publication_status)
-    ? publicationDates[item.publication_status]
-    : null;
+  const achievement = item.item_kind === "achievement_record";
+  const dateField = achievement
+    ? item.date_field
+    : Object.hasOwn(publicationDates, item.publication_status)
+      ? publicationDates[item.publication_status]
+      : null;
   const date = isStudent
     ? item.latest_status_date
-    : (item.status_date ?? item[dateField]);
+    : (item.fields?.[dateField] ?? item.status_date ?? item[dateField]);
   const dateLabel = labelFor(
     isStudent ? "latest_status_date" : (dateField ?? "status_date"),
   );
@@ -346,7 +349,9 @@ function PaperItem({ item, duplicate, onOpen }) {
         "review_actor_type",
         "archived_at",
       ];
-  const details = fields.map((field) => [field, item[field]]);
+  const details = achievement
+    ? Object.entries(item.fields)
+    : fields.map((field) => [field, item[field]]);
   if (duplicate) details.push(["submission_id", item.submission_id]);
   return (
     <article className="paper-item">
@@ -368,7 +373,9 @@ function PaperItem({ item, duplicate, onOpen }) {
           statusCounts.join(" · ") || "—"
         ) : (
           <span className="status-badge">
-            {formatValue(item.publication_status)}
+            {formatValue(
+              achievement ? item.review_status : item.publication_status,
+            )}
           </span>
         )}
       </div>
@@ -424,6 +431,7 @@ function PaperTable({ items, onOpen }) {
       submissionsByTitle.set(item.title, new Set());
     submissionsByTitle.get(item.title).add(item.submission_id);
   }
+  const achievement = items[0].item_kind === "achievement_record";
   const grouped = items[0].item_kind === "student_summary";
   return (
     <>
@@ -439,11 +447,17 @@ function PaperTable({ items, onOpen }) {
         <div className="paper-table-head">
           <span className="paper-student">学生</span>
           <span className="paper-title">
-            {grouped ? "论文记录" : "论文标题"}
+            {achievement ? "成果名称" : grouped ? "论文记录" : "论文标题"}
           </span>
-          <span className="paper-status">发表状态</span>
+          <span className="paper-status">
+            {achievement ? "审核状态" : "发表状态"}
+          </span>
           <span className="paper-date">
-            {grouped ? "最近状态日期" : "状态日期"}
+            {achievement
+              ? labelFor(items[0].date_field)
+              : grouped
+                ? "最近状态日期"
+                : "状态日期"}
           </span>
           <span className="paper-actions">操作</span>
         </div>
@@ -629,9 +643,10 @@ export function ResultCard({
 }) {
   const specification = appliedQuery(result, query);
   const summary = result.summary ?? {};
-  const items = (result.items ?? []).filter(
-    ({ item_kind }) =>
-      item_kind === "paper_record" || item_kind === "student_summary",
+  const items = (result.items ?? []).filter(({ item_kind }) =>
+    ["paper_record", "student_summary", "achievement_record"].includes(
+      item_kind,
+    ),
   );
   const portrait = result.portrait;
   const student = singleStudentName(result);
@@ -641,9 +656,20 @@ export function ResultCard({
       .filter((item) => item.student_name)
       .map((item) => [item.student_id, item.student_name]),
   );
-  const heading = portrait
-    ? `${portrait.student_name}的成长画像`
-    : titleFromQuery(specification, student ? `${student}的论文` : "论文查询");
+  const achievement = [
+    "software_copyright",
+    "research_project",
+    "competition",
+    "exchange",
+  ].includes(specification?.domain);
+  const heading = achievement
+    ? formatValue(specification.domain)
+    : portrait
+      ? `${portrait.student_name}的成长画像`
+      : titleFromQuery(
+          specification,
+          student ? `${student}的论文` : "论文查询",
+        );
   const recordCount = summary.metrics?.find(
     ({ key }) => key === "paper_record_count",
   )?.value;
@@ -672,7 +698,7 @@ export function ResultCard({
         </p>
       ) : null}
       <Clarification prompt={result.clarification} onAction={onAction} />
-      {showAnalysis && conclusion ? (
+      {(showAnalysis || achievement) && conclusion ? (
         <div className="agent-analysis">
           <p>{conclusion}</p>
         </div>
@@ -689,7 +715,10 @@ export function ResultCard({
       {!portrait || specification?.operation !== "portrait" ? (
         <PaperTable items={items} onOpen={onOpen} />
       ) : null}
-      {result.pagination?.total === 0 && !portrait && !showAnalysis ? (
+      {result.pagination?.total === 0 &&
+      !achievement &&
+      !portrait &&
+      !showAnalysis ? (
         <p>当前筛选范围内没有符合条件的论文申报记录。</p>
       ) : null}
       {portrait ? (

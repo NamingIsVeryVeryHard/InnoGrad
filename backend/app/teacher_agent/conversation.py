@@ -28,7 +28,7 @@ from .contract import (
     QueryPatch, ReplaceSpecAction, ResourceNotFoundError, ResultEnvelope, RetryableToolInputError,
     TeacherAgentError, TurnBudget, TurnResponse, TurnTimelineItem, UnsupportedAction, apply_patch, validate_query_spec,
 )
-from .planner import PlanRequest, build_planner, requests_only_published, requests_scholarship
+from .planner import PlanRequest, RuleQueryPlanner, achievement_domain, build_planner, requests_only_published, requests_scholarship
 from .privacy import (
     SELECTED_STUDENT, agent_clarification_subjects, agent_tool_view, extract_visual_artifact, free_text_filter,
     planner_view, prepare_agent_question, prepare_question, render_agent_response, resolve_agent_spec, resolve_subjects,
@@ -267,7 +267,7 @@ def _run_result(session, user, run, scope):
     spec = _stored_view(run.applied_query, scope, run.scope_digest)
     result = (materialize(session, user, spec, run_id=run.id, data_as_of=now(),
                           scope_recomputed=scope[1] != run.scope_digest)
-              if spec.domain == "paper" else query_notice("unsupported_domain"))
+              if spec.domain != "scholarship" else query_notice("unsupported_domain"))
     return result.model_copy(update={"conversation_id": run.conversation_id, "turn_id": run.turn_id,
                                      "query_run_id": run.id})
 
@@ -367,7 +367,7 @@ class TeacherQueryEngine:
             visible, digest = query_scope(session, user)
             safe_title = safe_language(title) if title else None
             conversation = QueryConversation(id=uid(), teacher_id=user.id, title=safe_title or
-                                             ("论文查询" if domain == "paper" else "奖学金查询"),
+                                             ("奖学金查询" if domain == "scholarship" else "成果查询"),
                                              active_domain=domain, scope_digest_snapshot=digest,
                                              scope_size_snapshot=len(visible), turn_count=0, lock_version=0,
                                              status="active", created_at=now(), updated_at=now())
@@ -479,7 +479,7 @@ class TeacherQueryEngine:
                                                             if key not in ("assistant_message", "clarification_message")
                                                             or value is not None}])
         if active_query is not None:
-            values.update(active_query_spec=active_query, active_domain="paper", scope_digest_snapshot=scope[1],
+            values.update(active_query_spec=active_query, active_domain=active_query["domain"], scope_digest_snapshot=scope[1],
                           scope_size_snapshot=len(scope[0]))
         changed = session.execute(update(QueryConversation).where(
             QueryConversation.id == conversation.id, QueryConversation.teacher_id == conversation.teacher_id,
@@ -525,8 +525,10 @@ class TeacherQueryEngine:
                 if not freeform and requests_scholarship(entry.message):
                     requested_domain = "scholarship"
                 else:
-                    agent_mode = self.planner.mode == "innoagent" and domain == "paper"
+                    agent_mode = self.planner.mode == "innoagent" and domain != "scholarship"
                     students = roster(session, scope[0])
+                    if agent_mode and achievement_domain(entry.message, previous):
+                        agent_mode = False
                     if agent_mode:
                         question, selected = prepare_agent_question(entry.message, students)
                     else:
@@ -540,18 +542,29 @@ class TeacherQueryEngine:
                     if agent_mode:
                         ambiguous = agent_clarification_subjects(entry.message, students)
         if question and agent_mode:
+            if previous and previous.domain != "paper":
+                previous = None
             return self._agent_turn(actor, conversation_id, record, version, scope[1], previous, selected, ambiguous, question)
         trace = {"mode": "direct", "action": "direct"}
         if entry.mode == "structured_spec":
             action, label = ReplaceSpecAction(spec=entry.spec), "结构化查询"
         elif entry.mode == "drilldown_patch":
             action, label = PatchSpecAction(patch=entry.patch), "筛选查询"
-        elif requested_domain or (domain != "paper" and self.planner.mode == "innoagent"):
+        elif requested_domain or (domain == "scholarship" and self.planner.mode == "innoagent"):
             action = UnsupportedAction(requested_domain=requested_domain or domain, message=UNSUPPORTED_DOMAIN_MESSAGE)
             label = "未开放领域"
+        elif (selected and question and self.planner.mode == "chat" and
+              "".join(question.split()).rstrip("。？?") in {
+                  "查看指定学生的画像", "查看指定学生的成长画像", "指定学生的画像", "指定学生的成长画像",
+              }):
+            action = ReplaceSpecAction(spec=PaperQuerySpec(
+                operation="portrait", filters=[subject_filter(selected)], include=["portrait", "sources"],
+            ))
+            label = question
         elif question:
             today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-            plan = self.planner.plan(PlanRequest(question, planner_view(previous), today, dialogue_history=dialogue_history))
+            planner = RuleQueryPlanner() if self.planner.mode == "innoagent" else self.planner
+            plan = planner.plan(PlanRequest(question, planner_view(previous), today, dialogue_history=dialogue_history))
             action, trace, label = plan.output, asdict(plan.trace), question
         else:
             action, label = ClarifyAction(message="请明确查询范围"), "查询范围待确认"
@@ -607,7 +620,7 @@ class TeacherQueryEngine:
                                   result.clarification.message if freeform and result.clarification else None
                               ))
             self._append_turn(session, conversation, version, current_scope, turn,
-                              active_query=raw if resolved and resolved.domain == "paper" else None)
+                              active_query=raw if resolved and resolved.domain != "scholarship" else None)
             timeline = _timeline(turn, resolved, clarification=result.clarification)
             response = TurnResponse(conversation_id=conversation.id, conversation_lock_version=version + 1,
                                     turn=timeline, result=result, results=[result] if run_ids else [])
@@ -665,6 +678,8 @@ class TeacherQueryEngine:
                 previous = (validate_query_spec(grant.calls[-1]["spec"]) if grant.calls else
                             _stored_view(conversation.active_query_spec, scope, conversation.scope_digest_snapshot))
             except ResourceNotFoundError:
+                previous = None
+            if previous and previous.domain != "paper":
                 previous = None
             try:
                 spec, explicit_id = _parse_tool_query(raw, previous, only_published=grant.only_published)

@@ -472,7 +472,7 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 7. **完整培养业务**：开题、中期、毕业、学位申请，以及专利、竞赛、项目等成果类型尚未形成完整独立流程。
 8. **更多输出与通知**：当前主要是 JSON 数据与清单导出；完整附件 ZIP、正式排版报告、邮件／短信通知等仍待完善。
 
-材料初审直接提取 PDF 原生文本和 DOCX 段落。扫描 PDF、PNG 和 JPEG 可由本机 RapidOCR 识别。识别结果置信度低时，详情页会提示核对原件。显式材料整理流程另用 Tesseract 识别扫描页，需要安装所用语言包。上传时的文件格式检查不覆盖内容安全扫描。
+配置校内 MinerU 后，PDF、PNG 和 JPEG 优先送 MinerU 解析，并保留原件页码。服务不可用或个别页面无正文时，使用 PDF 原生文本及本机 RapidOCR；DOCX 直接提取段落。识别置信度低时，详情页会提示核对原件。独立 PDF 材料整理在 RapidOCR 无结果时仍可使用原有 Tesseract。上传时的文件格式检查不覆盖内容安全扫描。
 
 详细发现、代码位置和建议顺序见 [进度审查与完善建议](docs/进度审查与完善建议-20261102.md)。
 

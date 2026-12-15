@@ -19,7 +19,8 @@ SUBJECT_FIELDS = frozenset({"student_id", "student_name", "student_number"})
 CONTRACT_SCHEMA_VERSION: Final[Literal["teacher-agent-result-1"]] = "teacher-agent-result-1"
 ISO_DATE_PATTERN: Final[str] = r"^\d{4}-\d{2}-\d{2}$"
 
-DomainName = Literal["paper", "scholarship"]
+AchievementDomain = Literal["software_copyright", "research_project", "competition", "exchange"]
+DomainName = Literal["paper", "scholarship", AchievementDomain]
 QueryOperation = Literal["aggregate", "list", "portrait"]
 QueryBasis = Literal["current_effective_archives", "submitted_latest"]
 
@@ -436,8 +437,27 @@ ScholarshipFilter = Annotated[
     Field(discriminator="field"),
 ]
 
+class RegistrationStatusFilter(_StrictModel):
+    field: Literal["registration_status"] = "registration_status"
+    operator: Literal["eq"] = "eq"
+    value: Literal["unregistered", "applying", "registered"]
+
+
+class StudentRoleFilter(_StrictModel):
+    field: Literal["student_role"] = "student_role"
+    operator: Literal["eq"] = "eq"
+    value: Literal["lead", "core_member", "participant", "other"]
+
+
+class ParticipationModeFilter(_StrictModel):
+    field: Literal["participation_mode"] = "participation_mode"
+    operator: Literal["eq"] = "eq"
+    value: Literal["attend", "talk", "poster", "practice_task"]
+
+
 QueryFilter = Annotated[
     Union[
+        RegistrationStatusFilter, StudentRoleFilter, ParticipationModeFilter,
         PublicationStatusFilter,
         ReviewStatusFilter,
         StudentIdFilter,
@@ -563,7 +583,44 @@ class ScholarshipQuerySpec(_StrictModel):
     page_size: int = Field(default=50, ge=1, le=100)
 
 
-QuerySpec = Annotated[Union[PaperQuerySpec, ScholarshipQuerySpec], Field(discriminator="domain")]
+ACHIEVEMENT_FIELDS = {
+    "software_copyright": ("registration_date", "registration_status"),
+    "research_project": ("completion_date", "student_role"),
+    "competition": ("award_date", "award_level"),
+    "exchange": ("activity_date", "participation_mode"),
+}
+
+
+class AchievementTimeRange(_DateRangeBase):
+    field: Literal["registration_date", "completion_date", "award_date", "activity_date"]
+
+
+class AchievementQuerySpec(_StrictModel):
+    domain: AchievementDomain
+    operation: Literal["list", "aggregate"] = "list"
+    basis: QueryBasis = "current_effective_archives"
+    time_range: AchievementTimeRange | None = None
+    filters: list[QueryFilter] = Field(default_factory=list, max_length=16)
+    page: int = Field(default=1, ge=1, le=500)
+    page_size: int = Field(default=50, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _compatible(self):
+        date_field, specific = ACHIEVEMENT_FIELDS[self.domain]
+        if self.time_range and self.time_range.field != date_field:
+            raise ValueError(f"Use {date_field} for {self.domain}")
+        allowed = SUBJECT_FIELDS | {"degree", "major", "year", "review_status", "title", specific}
+        for item in self.filters:
+            if item.field not in allowed:
+                raise ValueError(f"Invalid filter for {self.domain}")
+            if isinstance(item, ReviewStatusFilter) and item.requires_submitted_latest() and self.basis != "submitted_latest":
+                raise ValueError("Unarchived records require submitted_latest")
+        if len({item.field for item in self.filters}) != len(self.filters):
+            raise ValueError("Duplicate achievement filter")
+        return self
+
+
+QuerySpec = Annotated[Union[PaperQuerySpec, ScholarshipQuerySpec, AchievementQuerySpec], Field(discriminator="domain")]
 QuerySpecAdapter: Final[TypeAdapter[QuerySpec]] = TypeAdapter(QuerySpec)
 
 
@@ -579,7 +636,7 @@ class QueryPatch(_StrictModel):
 
     operation: QueryOperation | None = None
     basis: QueryBasis | None = None
-    time_range: PaperTimeRange | ScholarshipTimeRange | None = None
+    time_range: PaperTimeRange | ScholarshipTimeRange | AchievementTimeRange | None = None
     clear_time_range: bool = False
     set_filters: list[QueryFilter] = Field(default_factory=list, max_length=16)
     remove_filter_fields: list[str] = Field(default_factory=list, max_length=16)
@@ -650,12 +707,16 @@ PlannerOutputAdapter: Final[TypeAdapter[PlannerOutput]] = TypeAdapter(PlannerOut
 def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
     """Remove filters, upsert replacements, and validate the merged query in its original domain."""
     allowed = PAPER_FILTER_FIELDS if previous.domain == "paper" else SCHOLARSHIP_FILTER_FIELDS
+    if isinstance(previous, AchievementQuerySpec):
+        allowed = ALL_FILTER_FIELDS
     for field in patch.remove_filter_fields:
         if field not in allowed:
             raise ValueError(f"cannot remove filter '{field}' from a {previous.domain} query")
 
     original_filters = {predicate.field: predicate for predicate in previous.filters}
     filters = original_filters.copy()
+    if isinstance(previous, AchievementQuerySpec):
+        allowed = ALL_FILTER_FIELDS
     for field in patch.remove_filter_fields:
         filters.pop(field, None)
     for predicate in patch.set_filters:
@@ -726,7 +787,7 @@ class FieldPointer(_StrictModel):
 
 class EvidenceSource(_StrictModel):
     source_id: str
-    kind: Literal["paper", "annual", "scholarship"]
+    kind: Literal["paper", "annual", "scholarship", AchievementDomain]
     student_id: str
     submission_id: str
     version_id: str
@@ -850,8 +911,24 @@ class ScholarshipRecordItem(_StrictModel):
     links: EvidenceLinks
 
 
+class AchievementRecordItem(_StrictModel):
+    item_kind: Literal["achievement_record"] = "achievement_record"
+    submission_id: str
+    version_id: str
+    version_number: int
+    archive_id: str | None
+    student_id: str
+    student_name: str
+    title: str
+    date_field: str
+    review_status: VisibleReviewStatus
+    fields: dict[str, str | int | list[str] | None]
+    source_ids: list[str]
+    links: EvidenceLinks
+
+
 ResultItem = Annotated[
-    Union[PaperRecordItem, StudentSummaryItem, ScholarshipRecordItem],
+    Union[PaperRecordItem, StudentSummaryItem, ScholarshipRecordItem, AchievementRecordItem],
     Field(discriminator="item_kind"),
 ]
 

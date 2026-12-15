@@ -1,4 +1,4 @@
-"""Stateless lists of non-paper achievements for the teacher MCP endpoint."""
+"""Shared achievement search for teacher chat and MCP."""
 
 from dataclasses import dataclass
 from datetime import date
@@ -10,10 +10,11 @@ from ..submissions.forms import submission_display_title
 from ..db import now
 from ..access import scope_ids
 from .contract import (
+    AchievementRecordItem, EvidenceLinks, EvidenceSource, ResultEnvelope, ResultSummary,
     ISO_DATE_PATTERN, DegreeFilter, MajorFilter, Pagination, ReviewStatusFilter, StudentDegree,
     VisibleReviewStatus, YearFilter,
 )
-from .queries import _evidence_files, _form_date, _roster, _versions
+from .queries import _evidence_files, _form_date, _matches, _query_roster, _roster, _versions
 
 
 class _AchievementListInput(BaseModel):
@@ -143,20 +144,8 @@ def list_achievements(session, user, category, params, base_url):
     filters = params.model_dump(include=specific_fields, exclude_none=True)
     keyword = params.keyword.casefold() if params.keyword else None
     bounds = params.date_bounds()
-    matches = []
-    for row in _versions(session, user, roster, basis, [category.kind], review):
-        form = row.form if isinstance(row.form, dict) else {}
-        if any(form.get(key) != value for key, value in filters.items()):
-            continue
-        fields = category.project(form)
-        if keyword and keyword not in fields["title"].casefold():
-            continue
-        record_date = fields[category.date_field]
-        if bounds and (record_date is None or not bounds[0] <= record_date <= bounds[1]):
-            continue
-        matches.append((fields, row))
-
-    matches.sort(key=lambda match: match[0][category.date_field] or "", reverse=True)
+    matches = _search(session, user, category, roster, basis, review, keyword, bounds,
+                      lambda form: all(form.get(key) == value for key, value in filters.items()))
     start = (params.page - 1) * params.page_size
     end = start + params.page_size
     page = matches[start:end]
@@ -196,3 +185,70 @@ def list_achievements(session, user, category, params, base_url):
         "items": items,
         "pagination": pagination.model_dump(),
     }
+
+
+def _search(session, user, category, roster, basis, review, keyword, bounds, matches_form):
+    matches = []
+    for row in _versions(session, user, roster, basis, [category.kind], review):
+        form = row.form if isinstance(row.form, dict) else {}
+        if not matches_form(form):
+            continue
+        fields = category.project(form)
+        if keyword and keyword not in fields["title"].casefold():
+            continue
+        record_date = fields[category.date_field]
+        if bounds and (record_date is None or not bounds[0] <= record_date <= bounds[1]):
+            continue
+        matches.append((fields, row))
+
+    matches.sort(key=lambda match: match[0][category.date_field] or "", reverse=True)
+    return matches
+
+
+def achievement_result(session, user, spec, scope, run_id, stamp, recomputed):
+    category = next(cat for cat in ACHIEVEMENT_TOOLS.values() if cat.kind == spec.domain)
+    roster = _query_roster(session, scope, spec.filters, False)
+    filters = {item.field: item for item in spec.filters}
+    title = filters.get("title")
+    bounds = (spec.time_range.date_from, spec.time_range.date_to) if spec.time_range else None
+    predicates = [item for item in spec.filters if item.field in category.fields]
+    matches = _search(
+        session, user, category, roster, spec.basis, filters.get("review_status"),
+        title.value.casefold() if title else None, bounds,
+        lambda form: all(_matches(form.get(item.field), item) for item in predicates),
+    )
+    start = (spec.page - 1) * spec.page_size
+    page = matches[start:start + spec.page_size]
+    ids = {row.Submission.id: tuple(dict.fromkeys(row.file_ids or [])) for _, row in page}
+    files = _evidence_files(session, ids)
+    items, sources = [], []
+    effective = spec.basis == "current_effective_archives"
+    for fields, row in page:
+        sub = row.Submission
+        links = EvidenceLinks(submission_url=f"/api/v1/submissions/{sub.id}",
+                              portrait_url=f"/api/v1/students/{sub.student_id}/portrait")
+        items.append(AchievementRecordItem(
+            student_id=sub.student_id, student_name=roster[sub.student_id]["student_name"],
+            submission_id=sub.id, version_id=row.version_id, version_number=row.number,
+            archive_id=row.archive_id, review_status="archived" if effective else sub.status,
+            title=fields.pop("title"), fields=fields, date_field=category.date_field,
+            source_ids=[row.version_id], links=links,
+        ))
+        sources.append(EvidenceSource(
+            source_id=row.version_id, kind=sub.kind, student_id=sub.student_id, submission_id=sub.id,
+            version_id=row.version_id, version_number=row.number, archive_id=row.archive_id,
+            snapshot_id=row.snapshot_id, decision_id=row.decision_id, archived_at=row.archived_at,
+            simulation=bool(row.simulation), ai_job_id=row.ai_job_id, review_actor_type=row.actor_type,
+            files=[files[sub.id, fid] for fid in ids[sub.id] if (sub.id, fid) in files],
+            **links.model_dump(),
+        ))
+    count = len(matches)
+    students = len({row.Submission.student_id for _, row in matches})
+    summary = ResultSummary(
+        headline=f"{category.label}共 {count} 条，涉及 {students} 名学生。",
+        data_as_of=stamp, basis=spec.basis, scope_student_count=len(scope), scope_recomputed=recomputed,
+        notice=f"按{category.date_label}筛选和排序，按申报记录计数，同一成果的多人申报分别计算。",
+    )
+    return ResultEnvelope(query_run_id=run_id, applied_query=spec, summary=summary, items=items, sources=sources,
+                          pagination=Pagination(page=spec.page, page_size=spec.page_size, total=count,
+                                                has_more=start + spec.page_size < count))

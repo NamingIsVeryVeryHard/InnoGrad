@@ -10,6 +10,7 @@ from app.seed import seed
 
 @pytest.fixture(autouse=True)
 def isolate_agent_configuration(monkeypatch):
+    monkeypatch.setenv("MINERU_BASE_URL", "")
     monkeypatch.setenv("AI_MODE", "rules")
     monkeypatch.setenv("TEACHER_AGENT_MODE", "rules")
     monkeypatch.setenv("REVIEW_WORKFLOW", "manual")

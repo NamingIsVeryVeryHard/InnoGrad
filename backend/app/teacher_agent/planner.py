@@ -22,6 +22,7 @@ from uuid import uuid4
 import httpx
 from .contract import (
     MCP_QUERY_TOOL, MCP_SERVER, SUBJECT_FIELDS, UNSUPPORTED_DOMAIN_MESSAGE,
+    ACHIEVEMENT_FIELDS, AchievementQuerySpec, AchievementTimeRange,
     ChatReplyAction, ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec, PaperTimeRange, PatchSpecAction,
     PlannerConfigError, PlannerInvalidOutputError, PlannerOutput, PlannerOutputAdapter, PlannerUnavailableError,
     PublicationStatusFilter, QueryPatch, QuerySpec,
@@ -39,6 +40,11 @@ CLARIFY = "请明确要查询的论文范围、筛选条件或学生。"
 INVALID = "规划服务未返回有效的查询计划"
 UNAVAILABLE = "规划服务暂时不可用"
 INSTRUCTIONS = (
+    "2026年是自然年，用time_range，不能用年级过滤。只有2026级、2026年级才用year。两者可同时出现。"
+    "软著用software_copyright、registration_date、registration_status（已登记registered）。"
+    "科研项目用research_project、completion_date、student_role。竞赛获奖用competition、award_date、award_level。"
+    "学术交流用exchange、activity_date、participation_mode。按各自日期筛选，无时间条件则省略time_range。"
+    "以上四类成果仅用domain、operation、basis、time_range、filters、page、page_size。切换类别用replace。"
     "今年论文发表情况是全年 status_date、按 publication_status 分组、无发表状态筛选。"
     "明确要求已发表、已录用或已投稿时才筛选。统计用 aggregate，名单用 list。"
     "追问用 patch 保留原条件；待审和待补正用 submitted_latest。"
@@ -48,7 +54,7 @@ INSTRUCTIONS = (
 )
 DIALOGUE_INSTRUCTIONS = (
     "你是教师工作台助手，理解自然语言，可以回答问候、一般问题和使用咨询。"
-    "用户要查看系统内论文数据时，生成查询 action 并遵循上述筛选规则；博士生、硕士生分别对应博士、硕士。"
+    "用户要查看系统内论文、软著、项目、竞赛或学术交流数据时，生成查询 action 并遵循上述筛选规则；博士生、硕士生分别对应博士、硕士。"
     "普通对话用 reply，直接用用户的语言回答。缺少必要的查询条件时用 clarify，具体指出缺少什么。"
     "reply 不得声称已查询、引用未取得的系统数据或生成名单。"
     "要求查询某人但没有指定学生标记时，请用 clarify 提示从名单选择学生。"
@@ -61,7 +67,7 @@ class PlanRequest:
     user_message: str
     previous_spec: QuerySpec | None
     today: date
-    enabled_domains: tuple[DomainName, ...] = ("paper",)
+    enabled_domains: tuple[DomainName, ...] = ("paper", *ACHIEVEMENT_FIELDS)
     budget: TurnBudget = TurnBudget()
     dialogue_history: tuple[tuple[str, str], ...] = ()
 
@@ -117,6 +123,8 @@ def requests_scholarship(message: str) -> bool:
     """Recognize common Chinese requests that require scholarship data."""
     text = "".join(message.split()).rstrip("。！？.!?").translate(_SEARCH_QUOTES)
     question = _PAPER_SEARCH_TEXT.sub("。", text)
+    if "奖学金" not in question and re.search("竞赛|比赛", question):
+        return False
     return "奖学金" in question or bool(_AWARD_DATA.search(question))
 
 
@@ -163,6 +171,25 @@ def _previous_view(spec):
     return planner_view(spec)
 
 
+_ACHIEVEMENT_TERMS = {
+    "software_copyright": r"软著|软件著作权",
+    "research_project": r"项目",
+    "competition": r"竞赛|比赛|获奖",
+    "exchange": r"学术交流|交流活动",
+}
+
+
+def achievement_domain(message, previous):
+    if "论文" in message or "画像" in message or "奖学金" in message:
+        return None
+    domains = [key for key, pattern in _ACHIEVEMENT_TERMS.items() if re.search(pattern, message)]
+    if domains:
+        return domains[0] if len(domains) == 1 else None
+    if isinstance(previous, AchievementQuerySpec):
+        return previous.domain
+    return None
+
+
 def _rule_action(request):
     message = "".join(request.user_message.split())
     previous = _previous_view(request.previous_spec)
@@ -202,11 +229,36 @@ def _rule_action(request):
         if values:
             filters.append(field_type(value=values[0]) if len(values) == 1
                            else field_type(operator="in", value=values))
-    cohort = re.search(r"((?:19|20)\d{2})级", message)
+    cohort = re.search(r"((?:19|20)\d{2})年?级", message)
     if cohort:
         filters.append(YearFilter(value=cohort[1]))
     changes = {}
     period = _period(message, request.today)
+    domain = achievement_domain(message, previous)
+    if domain:
+        if any(isinstance(item, PublicationStatusFilter) for item in filters):
+            return clarify
+        date_field, field = ACHIEVEMENT_FIELDS[domain]
+        options = {
+            "registration_status": {"未登记": "unregistered", "已登记": "registered", "申请中": "applying"},
+            "student_role": {"负责人": "lead", "核心成员": "core_member", "参与者": "participant"},
+            "participation_mode": {"海报": "poster", "口头报告": "talk", "参会": "attend"},
+            "award_level": {},
+        }
+        for word, value in options[field].items():
+            if word in message:
+                filters.append({"field": field, "value": value})
+                break
+        if period:
+            changes["time_range"] = AchievementTimeRange(
+                date_from=period.date_from, date_to=period.date_to, field=date_field)
+        if any(isinstance(item, ReviewStatusFilter) and item.requires_submitted_latest() for item in filters):
+            changes["basis"] = "submitted_latest"
+        if previous and previous.domain == domain and not re.search(_ACHIEVEMENT_TERMS[domain], message):
+            if not filters and not changes:
+                return clarify
+            return PatchSpecAction(patch=QueryPatch(set_filters=filters, **changes))
+        return ReplaceSpecAction(spec=AchievementQuerySpec(domain=domain, filters=filters, **changes))
     if period:
         changes["time_range"] = period
     if re.search("名单|列表|列出|哪些", message):
@@ -353,6 +405,26 @@ def _validate(raw, request, *, freeform=False):
         spec = output.spec
     if spec.domain not in request.enabled_domains:
         return _unsupported(spec.domain)
+    # A calendar year must not silently become an admission cohort.
+    message = "".join(request.user_message.split())
+    calendar_years = set(re.findall(r"((?:19|20)\d{2})年(?!级)", message))
+    cohorts = set(re.findall(r"((?:19|20)\d{2})年?级", message))
+    new_filters = output.patch.set_filters if isinstance(output, PatchSpecAction) else spec.filters
+    for item in new_filters:
+        if item.field == "year":
+            years = item.value if isinstance(item.value, list) else [item.value]
+            if any(year[:4] in calendar_years - cohorts for year in years):
+                raise ValueError("Calendar year used as cohort")
+    if (len(calendar_years) == 1 and spec.time_range and
+            not re.search(r"月|日|季度|半年|至今|截至|学年|以前|以后|之前|之后|以来|上旬|下旬|年初|年底|年末|至|到", message)):
+        year = next(iter(calendar_years))
+        period = spec.time_range
+        if period.date_from == f"{year}-01-01" and period.date_to == request.today.isoformat():
+            full = period.model_copy(update={"date_to": f"{year}-12-31"})
+            if isinstance(output, ReplaceSpecAction):
+                output = ReplaceSpecAction(spec=spec.model_copy(update={"time_range": full}))
+            elif output.patch.time_range:
+                output = PatchSpecAction(patch=output.patch.model_copy(update={"time_range": full}))
     selectors = [item for item in spec.filters if item.field in SUBJECT_FIELDS]
     needs_subject = "指定学生" in request.user_message
     previous_subject = request.previous_spec and any(item.field in SUBJECT_FIELDS for item in request.previous_spec.filters)
@@ -427,7 +499,7 @@ class ChatCompletionQueryPlanner(_ExternalTransport):
     @asynccontextmanager
     async def _conversation(self, client, request):
         schema = json.dumps(PlannerOutputAdapter.json_schema(by_alias=True), ensure_ascii=False, separators=(",", ":"))
-        instructions = (DIALOGUE_INSTRUCTIONS if self.freeform_chat else "你是教师论文查询规划器。只生成结构化查询计划。") + INSTRUCTIONS
+        instructions = (DIALOGUE_INSTRUCTIONS if self.freeform_chat else "你是教师成果查询规划器。只生成结构化查询计划。") + INSTRUCTIONS
         messages = [{"role": "system", "content": f"{instructions} 只返回符合以下 JSON Schema 的 JSON 对象：{schema}"},
                     {"role": "user", "content": _payload(request)}]
 

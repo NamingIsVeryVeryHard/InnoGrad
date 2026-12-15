@@ -14,6 +14,10 @@ const starterQuestions = [
   "今年论文发表情况",
   "今年博士生已发表论文",
   "查看待审核论文材料",
+  "今年已登记的软著",
+  "查看科研项目",
+  "查看竞赛获奖",
+  "查看学术交流",
 ];
 
 function openTarget(type, id) {
@@ -84,9 +88,7 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
     <article className="teacher-turn" data-turn-id={turn.id}>
       {message ? <div className="bubble user">{message}</div> : null}
       {turn.pending ? (
-        <div className="bubble assistant loading-indicator">
-          正在处理…
-        </div>
+        <div className="bubble assistant loading-indicator">正在处理…</div>
       ) : (
         <div className="bubble assistant">
           {turn.assistant_message ? <p>{turn.assistant_message}</p> : null}
@@ -200,7 +202,10 @@ export function TeacherChat({ session, open, onWidthChange }) {
             ) : null}
             {summaries.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.title || "论文查询"} · {item.turn_count || 0}轮
+                {item.title === "论文查询" || !item.title
+                  ? "成果查询"
+                  : item.title}{" "}
+                · {item.turn_count || 0}轮
               </option>
             ))}
           </select>
@@ -223,8 +228,8 @@ export function TeacherChat({ session, open, onWidthChange }) {
       <div className="teacher-content" ref={contentRef}>
         {available && !turns.length ? (
           <div className="teacher-welcome">
-            <h2>你好，今天想查哪类论文成果？</h2>
-            <p>可以从年度统计、学生范围或发表状态开始查询。</p>
+            <h2>你好，今天想查哪类成果？</h2>
+            <p>可以查询论文、软著、科研项目、竞赛获奖和学术交流。</p>
             <div className="starter-questions">
               {starterQuestions.map((question) => (
                 <button
@@ -242,7 +247,7 @@ export function TeacherChat({ session, open, onWidthChange }) {
         <div
           className="teacher-messages"
           role="log"
-          aria-label="论文查询对话"
+          aria-label="成果查询对话"
           ref={messagesRef}
         >
           {turns.map((turn) => (
