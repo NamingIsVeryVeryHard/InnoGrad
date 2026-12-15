@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
 from .contract import (
     UNSUPPORTED_DOMAIN_MESSAGE,
-    AgentResultViewChangedError, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
+    AgentResultViewChangedError, ChatReplyAction, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
     ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError, PaperQuerySpec,
     PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, PublicationStatusFilter,
     QueryPatch, ReplaceSpecAction, ResourceNotFoundError, ResultEnvelope, RetryableToolInputError,
@@ -230,6 +230,14 @@ def _receipt(session, record):
     return receipt
 
 
+def _notice(status, message=None):
+    if status == "chat_reply":
+        return ResultEnvelope(status="chat_reply")
+    if message and status == "clarification_needed":
+        return ResultEnvelope(status=status, clarification=ClarificationPrompt(message=message))
+    return query_notice(status)
+
+
 @dataclass(frozen=True)
 class StoredTurn:
     id: str
@@ -241,15 +249,18 @@ class StoredTurn:
     status: str
     run_ids: list[str]
     created_at: str
+    assistant_message: str | None = None
+    clarification_message: str | None = None
 
 
 def _timeline(turn, spec=None, *, revoked=False, clarification=None):
     run_ids = [] if revoked else turn.run_ids
+    status = "succeeded" if turn.status == "chat_reply" else turn.status
     return TurnTimelineItem(id=turn.id, turn_index=turn.turn_index, input_mode=turn.input_mode,
                             user_message="当时的查询范围已变更" if revoked else turn.user_message,
-                            resolved_query=spec, status=turn.status, run_id=run_ids[-1] if run_ids else None,
+                            resolved_query=spec, status=status, run_id=run_ids[-1] if run_ids else None,
                             access_revoked=revoked, clarification=clarification, created_at=turn.created_at,
-                            run_ids=run_ids)
+                            run_ids=run_ids, assistant_message=None if revoked else turn.assistant_message)
 
 
 def _run_result(session, user, run, scope):
@@ -390,10 +401,10 @@ class TeacherQueryEngine:
                     turn, runs = self._turn_with_runs(turn, runs_by_id)
                     specs = [_stored_view(item.applied_query, scope, item.scope_digest) for item in runs]
                     spec = specs[-1] if specs else None
-                    clarification = query_notice(turn.status).clarification if not runs else None
+                    clarification = _notice(turn.status, turn.clarification_message).clarification if not runs else None
                     if index == len(rows) - 1:
                         results = [_run_result(session, user, item, scope) for item in runs]
-                        latest = results[-1] if results else query_notice(turn.status).model_copy(
+                        latest = results[-1] if results else _notice(turn.status, turn.clarification_message).model_copy(
                             update={"conversation_id": conversation.id, "turn_id": turn.id},
                         )
                     turns.append(_timeline(turn, spec, clarification=clarification))
@@ -456,7 +467,7 @@ class TeacherQueryEngine:
         scope = query_scope(session, user)
         results = [_run_result(session, user, item, scope) for item in runs]
         result = (results[-1] if results else
-                  query_notice(turn.status).model_copy(update={"conversation_id": conversation.id, "turn_id": turn.id}))
+                  _notice(turn.status, turn.clarification_message).model_copy(update={"conversation_id": conversation.id, "turn_id": turn.id}))
         timeline = _timeline(turn, result.applied_query, clarification=result.clarification)
         return TurnResponse(conversation_id=conversation.id, conversation_lock_version=conversation.lock_version,
                             turn=timeline, result=result, results=results)
@@ -464,7 +475,9 @@ class TeacherQueryEngine:
     @staticmethod
     def _append_turn(session, conversation, version, scope, turn, *, active_query=None):
         values = dict(lock_version=version + 1, turn_count=turn.turn_index, updated_at=turn.created_at,
-                      turns_json=[*conversation.turns_json, asdict(turn)])
+                      turns_json=[*conversation.turns_json, {key: value for key, value in asdict(turn).items()
+                                                            if key not in ("assistant_message", "clarification_message")
+                                                            or value is not None}])
         if active_query is not None:
             values.update(active_query_spec=active_query, active_domain="paper", scope_digest_snapshot=scope[1],
                           scope_size_snapshot=len(scope[0]))
@@ -484,6 +497,8 @@ class TeacherQueryEngine:
         selected, question, ambiguous, domain = [], None, [], "paper"
         requested_domain = None
         agent_mode = False
+        freeform = getattr(self.planner, "freeform_chat", False) is True
+        dialogue_history = ()
         with self.sessions() as session:
             user = _user(session, actor)
             conversation = owned_record(session, user, QueryConversation, conversation_id)
@@ -507,13 +522,21 @@ class TeacherQueryEngine:
                 if entry.mode == "drilldown_patch":
                     raise
             if entry.mode == "natural_language":
-                if requests_scholarship(entry.message):
+                if not freeform and requests_scholarship(entry.message):
                     requested_domain = "scholarship"
                 else:
                     agent_mode = self.planner.mode == "innoagent" and domain == "paper"
-                    prepare = prepare_agent_question if agent_mode else prepare_question
                     students = roster(session, scope[0])
-                    question, selected = prepare(entry.message, students)
+                    if agent_mode:
+                        question, selected = prepare_agent_question(entry.message, students)
+                    else:
+                        question, selected = prepare_question(entry.message, students, freeform=freeform)
+                    if freeform:
+                        dialogue_history = tuple(
+                            (item["user_message"], item["assistant_message"])
+                            for item in conversation.turns_json[-6:]
+                            if item.get("assistant_message")
+                        )
                     if agent_mode:
                         ambiguous = agent_clarification_subjects(entry.message, students)
         if question and agent_mode:
@@ -528,7 +551,7 @@ class TeacherQueryEngine:
             label = "未开放领域"
         elif question:
             today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-            plan = self.planner.plan(PlanRequest(question, planner_view(previous), today))
+            plan = self.planner.plan(PlanRequest(question, planner_view(previous), today, dialogue_history=dialogue_history))
             action, trace, label = plan.output, asdict(plan.trace), question
         else:
             action, label = ClarifyAction(message="请明确查询范围"), "查询范围待确认"
@@ -568,14 +591,21 @@ class TeacherQueryEngine:
             if spec is not None:
                 result = record_run(session, user, spec, current_scope, conversation_id=conversation.id,
                                      turn_id=turn_id, parent_run_id=parent_run_id)
+            elif isinstance(action, ChatReplyAction):
+                result = ResultEnvelope(status="chat_reply", conversation_id=conversation.id, turn_id=turn_id)
             else:
                 status = "unsupported_domain" if isinstance(action, UnsupportedAction) else "clarification_needed"
-                result = query_notice(status).model_copy(update={"conversation_id": conversation.id, "turn_id": turn_id})
+                message = action.message if freeform and isinstance(action, ClarifyAction) else None
+                result = _notice(status, message).model_copy(update={"conversation_id": conversation.id, "turn_id": turn_id})
             run_ids = [result.query_run_id] if result.query_run_id else []
             resolved = spec if run_ids else None
             raw = resolved.model_dump(mode="json", by_alias=True) if resolved else None
             turn = StoredTurn(turn_id, conversation.turn_count + 1, entry.mode, label, raw, trace,
-                              "succeeded" if result.status == "ok" else result.status, run_ids, now())
+                              "succeeded" if result.status == "ok" else result.status, run_ids, now(),
+                              assistant_message=action.message if isinstance(action, ChatReplyAction) else None,
+                              clarification_message=(
+                                  result.clarification.message if freeform and result.clarification else None
+                              ))
             self._append_turn(session, conversation, version, current_scope, turn,
                               active_query=raw if resolved and resolved.domain == "paper" else None)
             timeline = _timeline(turn, resolved, clarification=result.clarification)

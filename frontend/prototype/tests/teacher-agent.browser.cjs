@@ -1336,6 +1336,40 @@ test("a loose legacy clarification shows one prompt with no cards or links acros
   assert.deepEqual(errors, []);
 });
 
+test("a free-form reply renders as text and survives reload", async (testContext) => {
+  const replyText = "你好！我可以帮你查论文。";
+  const { page, panel, openAgent, sendQuestion, errors } = await openWorkspace(
+    testContext,
+    "teacher",
+    "/",
+    {
+      turnResponse: (reply) => ({
+        ...reply,
+        turn: {
+          ...reply.turn,
+          resolved_query: null,
+          run_id: null,
+          run_ids: [],
+          assistant_message: replyText,
+        },
+        result: { status: "chat_reply", query_run_id: null },
+        results: [],
+        analysis: null,
+      }),
+    },
+  );
+  const message = panel.getByText(replyText, { exact: true });
+  await openAgent();
+  await sendQuestion("你好");
+  await message.waitFor();
+  assert.equal(await panel.locator(".agent-result").count(), 0);
+  await page.reload();
+  await openAgent();
+  await message.waitFor();
+  assert.equal(await message.count(), 1);
+  assert.deepEqual(errors, []);
+});
+
 test("follow-up, drilldown, and date removal advance one conversation with readable prompts", async (testContext) => {
   const { page, panel, openAgent, sendQuestion, writes, errors } =
     await openWorkspace(testContext, "teacher");
@@ -1765,7 +1799,7 @@ test(
     await pending.entered;
     const loading = panel
       .locator(".loading-indicator")
-      .filter({ hasText: "正在查询论文资料…" });
+      .filter({ hasText: "正在处理…" });
     await loading.waitFor();
     assert.equal(await userBubbles(panel).last().innerText(), secondQuestion);
     assert.equal(
