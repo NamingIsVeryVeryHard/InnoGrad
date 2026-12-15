@@ -116,7 +116,7 @@ def test_rules_emit_only_fixed_unsupported_and_clarification_sentences():
     unsupported = planner.plan(request("查看奖学金申请情况"))
     clarify = planner.plan(request("帮我看看"))
 
-    assert unsupported.output.message == "当前仅支持论文查询，暂未开放奖学金查询。"
+    assert unsupported.output.message == "当前对话暂不支持这类查询。"
     assert clarify.output.message == CLARIFY
 
 

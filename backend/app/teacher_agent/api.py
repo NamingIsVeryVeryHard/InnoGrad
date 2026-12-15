@@ -31,9 +31,10 @@ from .contract import (
     export_paper_tool_input_schema,
     export_schemas,
 )
-from .conversation import ActorContext, TeacherQueryEngine, _scope
+from .conversation import ActorContext, TeacherQueryEngine
 from .dsh_tools import TOOLS as DSH_TOOLS, call_tool
 from .planner import PlanRequest, PlanResult, QueryPlanner, build_planner, teacher_agent_config
+from .query_runs import query_scope
 
 
 PREFIX = "/api/v1/teacher-agent"
@@ -133,7 +134,7 @@ def query(
 def dsh_scope(authorization: McpBearer, session=Depends(get_session)) -> dict:
     user = login_user(session, find_login(session, authorization.credentials if authorization else None))
     current = ActorContext.from_user(user)
-    _, scope = _scope(session, user)
+    _, scope = query_scope(session, user)
     return {"teacher_id": current.user_id, "role": current.role, "scope": scope}
 
 

@@ -10,8 +10,8 @@ from .contract import (
     ISO_DATE_PATTERN, PaperQuerySpec, PaperTimeRange, PublicationStatus, StudentDegree,
     TeacherAgentError, VisibleReviewStatus,
 )
-from .conversation import _record_run, _scope
 from .queries import _roster
+from .query_runs import query_scope, record_run
 from .scholarships import ScholarshipListInput, ScholarshipSummaryInput, query_scholarships
 
 
@@ -178,10 +178,10 @@ def call_tool(session: Session, user: User, name: str, arguments: dict, base_url
         if category := ACHIEVEMENT_TOOLS.get(name):
             payload = list_achievements(session, user, category, params, base_url)
         elif isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
-            student_ids, _ = _scope(session, user)
+            student_ids, _ = query_scope(session, user)
             payload = query_scholarships(session, student_ids, params, base_url)
         else:
-            result = _record_run(session, user, params.spec(), _scope(session, user), run_id=request_id)
+            result = record_run(session, user, params.spec(), query_scope(session, user), run_id=request_id)
             payload = None
         if payload is not None:
             session.add(Audit(actor_id=user.id, action=f"teacher_agent.{name}", object_id=request_id))

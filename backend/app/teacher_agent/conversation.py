@@ -19,9 +19,9 @@ from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from ..access import scope_ids
 from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
 from .contract import (
+    UNSUPPORTED_DOMAIN_MESSAGE,
     AgentResultViewChangedError, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
     ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError, PaperQuerySpec,
     PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, PublicationStatusFilter,
@@ -35,6 +35,7 @@ from .privacy import (
     safe_agent_clarification, safe_language, student_ids, subject_filter, with_subject,
 )
 from .queries import materialize, roster
+from .query_runs import owned_record, query_notice, query_scope, record_run
 
 
 @dataclass
@@ -189,12 +190,6 @@ def _user(session, actor):
     return user
 
 
-def _scope(session, user):
-    ids = set(scope_ids(session, user))
-    digest = hashlib.sha256(json.dumps(sorted(ids)).encode()).hexdigest()
-    return ids, digest
-
-
 def _view_digest(view):
     return hashlib.sha256(json.dumps(view, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -212,13 +207,6 @@ def _stored_view(raw, scope, original_digest):
     if selected and not set(selected) <= ids:
         raise ResourceNotFoundError("查询范围已变更，请重新设置筛选")
     return spec
-
-
-def _owned(session, user, model, ident):
-    obj = session.scalar(select(model).where(model.id == ident, model.teacher_id == user.id))
-    if obj is None:
-        raise ResourceNotFoundError("记录不存在或无权访问")
-    return obj
 
 
 def _summary(conversation):
@@ -240,12 +228,6 @@ def _receipt(session, record):
     if receipt and receipt.request_hash != record["request_hash"]:
         raise IdempotencyConflictError("幂等键已用于其他内容")
     return receipt
-
-
-def _notice(status):
-    text = ("当前仅开放论文查询，奖学金查询将在后续开放。" if status == "unsupported_domain"
-            else "请明确要查看的论文范围，或从名单中选择学生。")
-    return ResultEnvelope(status=status, clarification=ClarificationPrompt(message=text))
 
 
 @dataclass(frozen=True)
@@ -274,28 +256,9 @@ def _run_result(session, user, run, scope):
     spec = _stored_view(run.applied_query, scope, run.scope_digest)
     result = (materialize(session, user, spec, run_id=run.id, data_as_of=now(),
                           scope_recomputed=scope[1] != run.scope_digest)
-              if spec.domain == "paper" else _notice("unsupported_domain"))
+              if spec.domain == "paper" else query_notice("unsupported_domain"))
     return result.model_copy(update={"conversation_id": run.conversation_id, "turn_id": run.turn_id,
                                      "query_run_id": run.id})
-
-
-def _record_run(session, user, spec, scope, *, conversation_id=None, turn_id=None, parent_run_id=None, run_id=None):
-    if parent_run_id:
-        _owned(session, user, QueryRun, parent_run_id)
-    ident, stamp = run_id or uid(), now()
-    result = (materialize(session, user, spec, run_id=ident, data_as_of=stamp)
-              if spec.domain == "paper" else _notice("unsupported_domain"))
-    if result.status != "ok":
-        return result.model_copy(update={"turn_id": turn_id, "conversation_id": conversation_id, "applied_query": None})
-    session.add(QueryRun(id=ident, conversation_id=conversation_id, turn_id=turn_id,
-                         parent_run_id=parent_run_id, teacher_id=user.id, domain=spec.domain,
-                         operation=spec.operation, basis=spec.basis, applied_query=spec.model_dump(mode="json", by_alias=True),
-                         scope_digest=scope[1], scope_size=len(scope[0]), data_as_of=stamp,
-                         result_version=result.schema_version, created_at=stamp,
-                         metric_receipt={card.key: card.value for card in result.summary.metrics} if result.summary else {},
-                         source_refs=[{"version_id": source.version_id} for source in result.sources]))
-    session.add(Audit(actor_id=user.id, action="teacher_agent.query", object_id=ident))
-    return result.model_copy(update={"turn_id": turn_id, "conversation_id": conversation_id, "query_run_id": ident})
 
 
 _TOOL_ARGUMENTS = "请提供且仅提供 spec 或 patch。"
@@ -390,7 +353,7 @@ class TeacherQueryEngine:
         record = _request_record(actor, "teacher_agent.create", idempotency_key, {"domain": domain, "title": title})
 
         def write(session, user):
-            visible, digest = _scope(session, user)
+            visible, digest = query_scope(session, user)
             safe_title = safe_language(title) if title else None
             conversation = QueryConversation(id=uid(), teacher_id=user.id, title=safe_title or
                                              ("论文查询" if domain == "paper" else "奖学金查询"),
@@ -402,7 +365,7 @@ class TeacherQueryEngine:
             return _summary(conversation), {"conversation_id": conversation.id}
 
         def replay(session, user, receipt):
-            return _summary(_owned(session, user, QueryConversation, receipt["conversation_id"]))
+            return _summary(owned_record(session, user, QueryConversation, receipt["conversation_id"]))
 
         return self._write_once(actor, record, write, replay)
 
@@ -417,8 +380,8 @@ class TeacherQueryEngine:
     def get_conversation(self, actor, conversation_id):
         with self.sessions() as session:
             user = _user(session, actor)
-            conversation = _owned(session, user, QueryConversation, conversation_id)
-            scope = _scope(session, user)
+            conversation = owned_record(session, user, QueryConversation, conversation_id)
+            scope = query_scope(session, user)
             rows = [StoredTurn(**raw) for raw in conversation.turns_json]
             runs_by_id = self._conversation_runs(session, conversation)
             turns, latest, results = [], None, []
@@ -427,10 +390,10 @@ class TeacherQueryEngine:
                     turn, runs = self._turn_with_runs(turn, runs_by_id)
                     specs = [_stored_view(item.applied_query, scope, item.scope_digest) for item in runs]
                     spec = specs[-1] if specs else None
-                    clarification = _notice(turn.status).clarification if not runs else None
+                    clarification = query_notice(turn.status).clarification if not runs else None
                     if index == len(rows) - 1:
                         results = [_run_result(session, user, item, scope) for item in runs]
-                        latest = results[-1] if results else _notice(turn.status).model_copy(
+                        latest = results[-1] if results else query_notice(turn.status).model_copy(
                             update={"conversation_id": conversation.id, "turn_id": turn.id},
                         )
                     turns.append(_timeline(turn, spec, clarification=clarification))
@@ -446,15 +409,15 @@ class TeacherQueryEngine:
     def execute_spec(self, actor, spec, *, parent_run_id=None):
         with self.sessions.begin() as session:
             user = _user(session, actor)
-            scope = _scope(session, user)
+            scope = query_scope(session, user)
             spec = resolve_subjects(spec, roster(session, scope[0]))
-            return _record_run(session, user, spec, scope, parent_run_id=parent_run_id)
+            return record_run(session, user, spec, scope, parent_run_id=parent_run_id)
 
     def replay_run(self, actor, run_id):
         with self.sessions() as session:
             user = _user(session, actor)
-            run = _owned(session, user, QueryRun, run_id)
-            return _run_result(session, user, run, _scope(session, user))
+            run = owned_record(session, user, QueryRun, run_id)
+            return _run_result(session, user, run, query_scope(session, user))
 
     @staticmethod
     def _conversation_runs(session, conversation, ids=None):
@@ -490,10 +453,10 @@ class TeacherQueryEngine:
         turn, runs = TeacherQueryEngine._turn_with_runs(
             turn, TeacherQueryEngine._conversation_runs(session, conversation, turn.run_ids),
         )
-        scope = _scope(session, user)
+        scope = query_scope(session, user)
         results = [_run_result(session, user, item, scope) for item in runs]
         result = (results[-1] if results else
-                  _notice(turn.status).model_copy(update={"conversation_id": conversation.id, "turn_id": turn.id}))
+                  query_notice(turn.status).model_copy(update={"conversation_id": conversation.id, "turn_id": turn.id}))
         timeline = _timeline(turn, result.applied_query, clarification=result.clarification)
         return TurnResponse(conversation_id=conversation.id, conversation_lock_version=conversation.lock_version,
                             turn=timeline, result=result, results=results)
@@ -523,17 +486,17 @@ class TeacherQueryEngine:
         agent_mode = False
         with self.sessions() as session:
             user = _user(session, actor)
-            conversation = _owned(session, user, QueryConversation, conversation_id)
+            conversation = owned_record(session, user, QueryConversation, conversation_id)
             receipt = _receipt(session, record)
             if receipt:
                 return self._replay_turn(session, user, conversation_id, receipt.response)
             version, domain = conversation.lock_version, conversation.active_domain
             if conversation.status != "active" or request.expected_lock_version not in (None, version):
                 raise ConcurrencyConflictError("对话已变化，请刷新后重试")
-            scope = _scope(session, user)
+            scope = query_scope(session, user)
             try:
                 if parent_run_id:
-                    parent = _owned(session, user, QueryRun, parent_run_id)
+                    parent = owned_record(session, user, QueryRun, parent_run_id)
                     if parent.conversation_id != conversation_id:
                         raise ResourceNotFoundError("该查询不属于当前对话")
                     previous = _stored_view(parent.applied_query, scope, parent.scope_digest)
@@ -561,7 +524,7 @@ class TeacherQueryEngine:
         elif entry.mode == "drilldown_patch":
             action, label = PatchSpecAction(patch=entry.patch), "筛选查询"
         elif requested_domain or (domain != "paper" and self.planner.mode == "innoagent"):
-            action = UnsupportedAction(requested_domain=requested_domain or domain, message="当前仅开放论文查询")
+            action = UnsupportedAction(requested_domain=requested_domain or domain, message=UNSUPPORTED_DOMAIN_MESSAGE)
             label = "未开放领域"
         elif question:
             today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
@@ -571,13 +534,13 @@ class TeacherQueryEngine:
             action, label = ClarifyAction(message="请明确查询范围"), "查询范围待确认"
 
         def write(session, user):
-            conversation = _owned(session, user, QueryConversation, conversation_id)
+            conversation = owned_record(session, user, QueryConversation, conversation_id)
             if conversation.status != "active" or conversation.lock_version != version:
                 raise ConcurrencyConflictError("对话已变化，请刷新后重试")
-            current_scope = _scope(session, user)
+            current_scope = query_scope(session, user)
             current = None if isinstance(action, UnsupportedAction) else previous
             if parent_run_id:
-                parent = _owned(session, user, QueryRun, parent_run_id)
+                parent = owned_record(session, user, QueryRun, parent_run_id)
                 current = _stored_view(parent.applied_query, current_scope, parent.scope_digest)
             elif current and current_scope[1] != scope[1]:
                 current = _stored_view(current.model_dump(mode="json", by_alias=True), current_scope, scope[1])
@@ -603,11 +566,11 @@ class TeacherQueryEngine:
                 spec = resolve_subjects(spec, roster(session, current_scope[0]))
             turn_id = uid()
             if spec is not None:
-                result = _record_run(session, user, spec, current_scope, conversation_id=conversation.id,
+                result = record_run(session, user, spec, current_scope, conversation_id=conversation.id,
                                      turn_id=turn_id, parent_run_id=parent_run_id)
             else:
                 status = "unsupported_domain" if isinstance(action, UnsupportedAction) else "clarification_needed"
-                result = _notice(status).model_copy(update={"conversation_id": conversation.id, "turn_id": turn_id})
+                result = query_notice(status).model_copy(update={"conversation_id": conversation.id, "turn_id": turn_id})
             run_ids = [result.query_run_id] if result.query_run_id else []
             resolved = spec if run_ids else None
             raw = resolved.model_dump(mode="json", by_alias=True) if resolved else None
@@ -648,8 +611,8 @@ class TeacherQueryEngine:
     def _active_scope(session, teacher_id, conversation_id, version, digest):
         user = session.get(User, teacher_id)
         ActorContext.from_user(user)
-        conversation = _owned(session, user, QueryConversation, conversation_id)
-        scope = _scope(session, user)
+        conversation = owned_record(session, user, QueryConversation, conversation_id)
+        scope = query_scope(session, user)
         if scope[1] != digest or conversation.lock_version != version or conversation.status != "active":
             raise ConcurrencyConflictError("查询期间对话或指导范围已变化，请重新提问")
         return user, conversation, scope
@@ -722,7 +685,7 @@ class TeacherQueryEngine:
         if grant.clarification_subjects is not None:
             return TeacherQueryEngine._student_clarification(session, user, grant.clarification_subjects)
         message = safe_agent_clarification(text)
-        return ClarificationPrompt(message=message) if message else _notice("clarification_needed").clarification
+        return ClarificationPrompt(message=message) if message else query_notice("clarification_needed").clarification
 
     def _agent_turn(self, actor, conversation_id, record, version, digest, previous, selected, ambiguous, question):
         budget = TurnBudget.from_env()
@@ -759,7 +722,7 @@ class TeacherQueryEngine:
                 results = []
                 for call in calls:
                     try:
-                        result = _record_run(session, user, validate_query_spec(call["spec"]), scope,
+                        result = record_run(session, user, validate_query_spec(call["spec"]), scope,
                                              conversation_id=conversation_id, turn_id=grant.turn_id, run_id=call["id"])
                     except ResourceNotFoundError:
                         raise AgentResultViewChangedError(_RESULT_VIEW_CHANGED) from None
@@ -802,7 +765,7 @@ class TeacherQueryEngine:
     def archive_conversation(self, actor, conversation_id):
         with self.sessions.begin() as session:
             user = _user(session, actor)
-            conversation = _owned(session, user, QueryConversation, conversation_id)
+            conversation = owned_record(session, user, QueryConversation, conversation_id)
             if conversation.status == "active":
                 changed = session.execute(update(QueryConversation).where(QueryConversation.id == conversation.id,
                     QueryConversation.status == "active").values(status="archived", updated_at=now(),
