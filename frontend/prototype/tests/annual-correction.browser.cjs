@@ -1,3 +1,4 @@
+const { openSidebarPage } = require("./open-sidebar-page.cjs");
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
 const { once } = require("node:events");
@@ -126,7 +127,7 @@ async function login(browser, origin, credentials, username) {
 }
 
 async function archiveDetail(page, id) {
-  await page.locator('.nav[data-page="archives"]').click();
+  await openSidebarPage(page, "archives");
   await page.locator(`main [data-action="record:${id}"]`).click();
   const dialog = page.locator("#dialog");
   await expect(dialog.getByText(/有效认定 V[12] ·/)).toBeVisible();
@@ -195,7 +196,7 @@ test(
     const reviewer = people.find(({ role }) => role === "teacher");
     const owner = await read(requester)("/me");
     assert.ok(reviewer);
-    await manager.locator('.nav[data-page="tasks"]').click();
+    await openSidebarPage(manager, "tasks");
     await manager.getByRole("button", { name: "发布培养任务" }).click();
     const publish = manager.locator("#modal-form");
     await publish.locator('[name="title"]').fill(title);
@@ -210,7 +211,7 @@ test(
       201,
     );
 
-    await requester.locator('.nav[data-page="tasks"]').click();
+    await openSidebarPage(requester, "tasks");
     await requester.locator(`[data-action="task:${task.id}"]`).click();
     const { id } = await action(
       requester,
@@ -282,7 +283,7 @@ sys.stdout.buffer.write(output.getvalue())
     );
     await requester.close();
 
-    await manager.locator('.nav[data-page="archives"]').click();
+    await openSidebarPage(manager, "archives");
     await manager
       .locator(`[data-action="handle-correction:${correction.id}"]`)
       .click();
@@ -336,7 +337,7 @@ sys.stdout.buffer.write(output.getvalue())
     assert.deepEqual(opened.effective_archive, archived.effective_archive);
 
     const other = await open("student2");
-    await other.locator('.nav[data-page="archives"]').click();
+    await openSidebarPage(other, "archives");
     await expect(
       other.getByRole("heading", { name: "成果档案" }),
     ).toBeVisible();

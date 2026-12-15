@@ -1,3 +1,4 @@
+const { openSidebarPage } = require("./open-sidebar-page.cjs");
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto");
@@ -329,7 +330,7 @@ async function createTask(student, manager, title) {
 
 async function submit(student, manager, title, files, options = {}) {
   const task = options.task || (await createTask(student, manager, title));
-  await student.locator('.nav[data-page="tasks"]').click();
+  await openSidebarPage(student, "tasks");
   await student.locator(`.task-card [data-action="task:${task.id}"]`).click();
   const { id } = await action(
     student,
@@ -447,7 +448,7 @@ async function rootReviewCount(teacher) {
 }
 
 async function publishCampusAnnual(manager, student, teacher, title) {
-  await manager.locator(".nav[data-page=tasks]").click();
+  await openSidebarPage(manager, "tasks");
   await manager
     .getByRole("button", { name: "发布培养任务", exact: true })
     .click();
@@ -472,7 +473,7 @@ async function publishCampusAnnual(manager, student, teacher, title) {
 
 async function downloadCampusArchive(student, document, fixture, directory) {
   await student.locator("#dialog [data-close]").last().click();
-  await student.locator(".nav[data-page=archives]").click();
+  await openSidebarPage(student, "archives");
   await student.locator(`[data-action="record:${document.id}"]`).click();
   const dialog = student.locator("#dialog");
   await dialog.getByText(/有效认定 V1/).waitFor();
@@ -1484,7 +1485,7 @@ controlledTest(
     const oldJob = await get(student, `/ai-jobs/${document.version.ai_job_id}`);
     assert.equal(oldJob.historical_only, true);
     await student.locator("#dialog [data-close]").last().click();
-    await student.locator('.nav[data-page="archives"]').click();
+    await openSidebarPage(student, "archives");
     await student
       .locator(`.table-wrap [data-action="record:${document.id}"]`)
       .click();

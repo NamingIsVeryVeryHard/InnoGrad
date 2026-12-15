@@ -1,3 +1,4 @@
+const { openSidebarPage } = require("./open-sidebar-page.cjs");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { mkdir, readFile } = require("node:fs/promises");
@@ -139,7 +140,7 @@ async function fill(form, fields) {
 }
 
 async function createAchievement(page, section, action) {
-  await page.locator(`.nav[data-page=${section}]`).click();
+  await openSidebarPage(page, section);
   await page.locator(`[data-action=${action}]`).click();
   const { id } = await write(
     page,
