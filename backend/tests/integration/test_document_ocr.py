@@ -144,3 +144,61 @@ def test_local_scanned_pdf_and_image_roundtrip(tmp_path):
         text = " ".join(b["text"] for b in blocks)
         assert "2026" in text and "32" in text and "60" in text
         assert blocks[0]["page_number"] == 1 and blocks[0]["ocr_confidence"] > 0.85
+
+
+@pytest.mark.parametrize("remote_result", ["complete", "partial", "timeout", "empty"])
+def test_mineru_first_then_rapidocr(tmp_path, monkeypatch, remote_result):
+    import httpx
+    from app.ocr import mineru
+
+    path = tmp_path / "mixed.pdf"
+    mixed_pdf(path)
+    monkeypatch.setenv("MINERU_BASE_URL", "http://mineru.test")
+    requests = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            assert not kwargs["follow_redirects"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, endpoint, files, data, headers):
+            filename, content, media_type = files["files"]
+            requests.append(endpoint)
+            assert content == path.read_bytes()
+            assert media_type == "application/pdf"
+            assert data["return_content_list"] == "true"
+            if remote_result == "timeout":
+                raise httpx.ReadTimeout("simulated timeout")
+            pages = []
+            if remote_result in ("complete", "partial"):
+                pages.append({"page_idx": 0, "text": "MinerU page one"})
+            if remote_result == "complete":
+                pages.append({"page_idx": 1, "text": "MinerU page two"})
+            return httpx.Response(200, request=httpx.Request("POST", endpoint), json={
+                "results": {Path(filename).stem: {"content_list": json.dumps(pages)}},
+            })
+
+    calls = []
+
+    def recognize(path, pages=None, **kwargs):
+        calls.append(pages)
+        return [{"page_number": 2, "text": "Local OCR page two", "confidence": 0.99}]
+
+    monkeypatch.setattr(mineru.httpx, "Client", FakeClient)
+    monkeypatch.setattr(document_ocr, "recognize", recognize)
+    blocks, limits = parse_file(metadata(path), tmp_path)
+    assert requests == ["http://mineru.test/file_parse"]
+    assert not limits
+    assert [block["page_number"] for block in blocks] == [1, 2]
+    if remote_result == "complete":
+        assert not calls
+        assert all(b["parser"] == mineru.PARSER_VERSION for b in blocks)
+    else:
+        assert calls == [[2]]
+        assert blocks[1]["parser"] == document_ocr.OCR_VERSION
+        assert blocks[0]["parser"] == (mineru.PARSER_VERSION if remote_result == "partial" else "native")

@@ -15,6 +15,7 @@ from ..access import active_supervision, can_read, relation, scope_ids
 from ..db import AIJob, Archive, Decision, File, PortraitSnapshot, StudentProfile, Submission, Supervision, User, Version, now
 from ..growth.portraits import FIELDS
 from .contract import (
+    AchievementQuerySpec,
     METRIC_CATALOG, PAPER_STATUS_DATE_FIELD, SUBJECT_FIELDS, BreakdownRow, ClarificationPrompt,
     DisambiguationCandidate, EvidenceFile, EvidenceLinks, EvidenceSource, FieldPointer, ForbiddenRoleError,
     MetricCard, Pagination, PaperQuerySpec, PaperRecordItem, PortraitCounts,
@@ -429,11 +430,14 @@ def _result_evidence(session, user, page_papers, student):
     return sources, _portrait(session, student, papers, sources, annual, pending)
 
 
-def materialize(session: Session, user: User, spec: PaperQuerySpec, *, run_id: str, data_as_of: str,
+def materialize(session: Session, user: User, spec: PaperQuerySpec | AchievementQuerySpec, *, run_id: str, data_as_of: str,
                 scope_recomputed: bool = False) -> ResultEnvelope:
     if not user or not user.enabled or user.role not in ("teacher", "manager"):
         raise ForbiddenRoleError("仅导师或管理教师可查询论文")
     scope = scope_ids(session, user)
+    if isinstance(spec, AchievementQuerySpec):
+        from .achievements import achievement_result
+        return achievement_result(session, user, spec, scope, run_id, data_as_of, scope_recomputed)
     want_portrait = spec.operation == "portrait" or "portrait" in spec.include
     roster = _query_roster(session, scope, spec.filters, want_portrait)
     if want_portrait and len(roster) != 1:

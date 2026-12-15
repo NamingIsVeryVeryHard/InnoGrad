@@ -111,11 +111,11 @@ export function useTeacherConversation(session, open) {
           }
           if (list) {
             const conversations = await request(conversationsPath);
-            const paper = (conversations || []).filter(
-              (item) => item.active_domain === "paper",
+            const available = (conversations || []).filter(
+              (item) => item.active_domain !== "scholarship",
             );
-            setSummaries(paper);
-            scope.selected ??= paper[0]?.id ?? "";
+            setSummaries(available);
+            scope.selected ??= available[0]?.id ?? "";
             setSelectedId(scope.selected);
           }
           if (scope.selected) {

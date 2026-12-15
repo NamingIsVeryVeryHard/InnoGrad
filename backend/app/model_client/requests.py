@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 PROMPT_VERSION = "review-assistant-2"
-PARSER_VERSION = "native-text-local-ocr-3"
+PARSER_VERSION = "mineru-local-ocr-4"
 SEMANTIC_REVIEW_MODES = ("agent", "chat", "innoagent")
 
 

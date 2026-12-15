@@ -923,7 +923,7 @@ async function assertTurnCount(panel, count) {
   const selected = await conversationPicker(panel)
     .locator("option:checked")
     .innerText();
-  assert.match(selected, /论文查询/);
+  assert.match(selected, /成果查询/);
   assert.match(selected, new RegExp(`\\b${count}\\s*轮`));
 }
 
@@ -963,7 +963,7 @@ test("teacher opens the floating popup without a redundant page", async (testCon
   );
   await openAgent();
   await panel
-    .getByRole("heading", { name: "你好，今天想查哪类论文成果？", exact: true })
+    .getByRole("heading", { name: "你好，今天想查哪类成果？", exact: true })
     .waitFor();
   assert.equal(new URL(page.url()).hash, "");
   await page.keyboard.press("Escape");
@@ -1906,7 +1906,7 @@ test("manager starts a separate paper conversation in the root workspace", async
     await openWorkspace(testContext, "manager", "/");
   await openAgent();
   await panel
-    .getByRole("heading", { name: "你好，今天想查哪类论文成果？", exact: true })
+    .getByRole("heading", { name: "你好，今天想查哪类成果？", exact: true })
     .waitFor();
   assert.equal(await conversationPicker(panel).inputValue(), "");
   assert.deepEqual(reads, ["/teacher-agent/conversations"]);

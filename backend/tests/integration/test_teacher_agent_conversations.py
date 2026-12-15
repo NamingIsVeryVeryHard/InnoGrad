@@ -39,7 +39,7 @@ def test_visible_then_revoked_history_and_retries(env):
     title = "演示学生一（student1）的材料"
     created = post(teacher, CONVERSATIONS, {"title": title}, "create")
     assert created.status_code == 201, created.text
-    assert created.json()["title"] == "论文查询"
+    assert created.json()["title"] == "成果查询"
     url = f"{CONVERSATIONS}/{created.json()['id']}"
     overview_request = {"expected_lock_version": 0, "input": {"mode": "structured_spec", "spec": {"domain": "paper"}}}
     overview = post(teacher, url + "/turns", overview_request, "overview")

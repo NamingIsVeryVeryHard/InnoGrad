@@ -4,6 +4,8 @@ from io import BytesIO
 import hashlib
 from pathlib import Path
 import re
+import tempfile
+import time
 from typing import Any
 import xml.etree.ElementTree as ET
 import zipfile
@@ -11,6 +13,7 @@ import zipfile
 from pypdf import PdfReader
 
 from ..ocr import client as document_ocr
+from ..ocr import mineru
 from ..ocr.tesseract import recognize_page
 from .facts import PipelineError
 
@@ -33,24 +36,46 @@ def parse_pdf(
         raise PipelineError("PDF 无法读取") from exc
     if reader.is_encrypted or len(reader.pages) < 1 or len(reader.pages) > 40:
         raise PipelineError("PDF 页数必须为 1—40，且不能加密")
-    pages: list[dict[str, Any]] = []
+    deadline = time.monotonic() + document_ocr.OCR_BUDGET_SECONDS
+    remote = mineru.extract_pages(pdf, "application/pdf", len(reader.pages),
+                                  document_ocr.OCR_BUDGET_SECONDS, force_ocr=force_ocr)
+    native_pages = {}
     for number, page in enumerate(reader.pages, 1):
+        if number in remote:
+            continue
         try:
-            native = (page.extract_text() or "").strip()
+            native_pages[number] = (page.extract_text() or "").strip()
         except Exception:
-            native = ""
-        needs_ocr = force_ocr or len(native) < 40
-        text, method, quality = (
-            native,
-            "native",
-            "accepted" if not needs_ocr else "failed",
-        )
+            native_pages[number] = ""
+    local_pages = [number for number, text in native_pages.items() if force_ocr or len(text) < 40]
+    rapid = {}
+    if local_pages and document_ocr.ocr_available():
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "material.pdf"
+            path.write_bytes(pdf)
+            try:
+                results = document_ocr.recognize(path, local_pages, timeout=max(0, deadline - time.monotonic()))
+                rapid = {page["page_number"]: page for page in results if page["text"].strip()}
+            except document_ocr.DocumentTextError:
+                pass
+    pages: list[dict[str, Any]] = []
+    for number in range(1, len(reader.pages) + 1):
         confidence = None
-        if needs_ocr:
-            recognized = recognize_page(pdf, number)
-            if recognized:
-                text = _UUID_TEXT.sub(lambda match: re.sub(r"\s+", "", match[0]), recognized)
-                method, quality = "tesseract", "review"
+        if number in remote:
+            text, method, quality = remote[number], mineru.PARSER_VERSION, "review"
+        elif number in rapid:
+            text = rapid[number]["text"]
+            confidence = rapid[number]["confidence"]
+            method, quality = document_ocr.OCR_VERSION, "review"
+        else:
+            text, method = native_pages[number], "native"
+            quality = "failed" if number in local_pages else "accepted"
+            if number in local_pages:
+                recognized = recognize_page(pdf, number)
+                if recognized:
+                    text, method, quality = recognized, "tesseract", "review"
+        if method != "native":
+            text = _UUID_TEXT.sub(lambda match: re.sub(r"\s+", "", match[0]), text)
         pages.append(
             {
                 "id": f"{document_id}:p{number}",
@@ -72,12 +97,18 @@ def parse_file(meta, root, ocr_timeout=document_ocr.OCR_BUDGET_SECONDS, progress
     if hashlib.sha256(data).hexdigest() != meta["sha256"]:
         raise ValueError("附件完整性检查失败")
     blocks, limitations = [], []
-    if meta["media_type"] == "application/pdf":
-        reader = PdfReader(Path(root) / meta["storage_key"])
+    media_type = meta["media_type"]
+    deadline = time.monotonic() + ocr_timeout
+    if media_type == "application/pdf":
+        reader = PdfReader(BytesIO(data))
         if reader.is_encrypted or len(reader.pages) > 200:
             return [], ["PDF 加密或超过 200 页解析上限，需人工核对"]
+        remote = mineru.extract_pages(data, media_type, len(reader.pages), ocr_timeout)
         scanned_pages = []
         for number, page in enumerate(reader.pages, 1):
+            if number in remote:
+                blocks.append(_mineru_block(meta["id"], number, remote[number]))
+                continue
             try:
                 text = page.extract_text() or ""
             except Exception:
@@ -99,7 +130,7 @@ def parse_file(meta, root, ocr_timeout=document_ocr.OCR_BUDGET_SECONDS, progress
                 if progress:
                     progress("ocr", file_id=meta["id"], pages=len(scanned_pages))
                 results = document_ocr.recognize(
-                    Path(root) / meta["storage_key"], scanned_pages, timeout=ocr_timeout
+                    Path(root) / meta["storage_key"], scanned_pages, timeout=max(0, deadline - time.monotonic())
                 )
                 by_page = {r["page_number"]: r for r in results}
                 for number in scanned_pages:
@@ -156,12 +187,15 @@ def parse_file(meta, root, ocr_timeout=document_ocr.OCR_BUDGET_SECONDS, progress
                             "text": text,
                         }
                     )
-    elif meta["media_type"] in ("image/png", "image/jpeg"):
+    elif media_type in ("image/png", "image/jpeg"):
+        remote = mineru.extract_pages(data, media_type, 1, ocr_timeout)
+        if 1 in remote:
+            return [_mineru_block(meta["id"], 1, remote[1])], []
         try:
             if progress:
                 progress("ocr", file_id=meta["id"], pages=1)
             result = document_ocr.recognize(
-                Path(root) / meta["storage_key"], timeout=ocr_timeout
+                Path(root) / meta["storage_key"], timeout=max(0, deadline - time.monotonic())
             )[0]
             if len(re.sub(r"\W", "", result["text"])) >= 8:
                 blocks.append(
@@ -186,3 +220,13 @@ def parse_file(meta, root, ocr_timeout=document_ocr.OCR_BUDGET_SECONDS, progress
     if not blocks and not limitations:
         limitations.append("未提取到可用正文，需人工核对")
     return blocks, limitations
+
+
+def _mineru_block(file_id, number, text):
+    return {
+        "file_id": file_id,
+        "page_number": number,
+        "paragraph_id": None,
+        "text": text,
+        "parser": mineru.PARSER_VERSION,
+    }

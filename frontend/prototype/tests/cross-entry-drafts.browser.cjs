@@ -340,6 +340,27 @@ for (const spec of [
       assert.deepEqual(await download.body(), await readFile(attachment));
 
       const teacher = await login(t, "teacher", "/");
+      const panel = teacher.getByRole("dialog", { name: "InnoGrad Agent 对话" });
+      const openChat = () =>
+        teacher.getByRole("button", { name: "打开 Agent 助手" }).click();
+      await openChat();
+      const query = spec.kind === "research_project" ? "查看待审核科研项目" : "查看待审核软著";
+      await panel.getByLabel("你的问题").fill(query);
+      const response = await write(
+        teacher,
+        "/turns",
+        "POST",
+        () => panel.getByRole("button", { name: /发送问题|发送追问/ }).click(),
+        200,
+      );
+      assert.equal(response.result.applied_query.domain, spec.kind);
+      assert.equal(response.result.sources[0].files[0].file_id, fileId);
+      const card = panel.locator(".paper-item").filter({ hasText: spec.fields[spec.name] });
+      await card.waitFor({ timeout: 5000 });
+      await teacher.reload();
+      await openChat();
+      await card.waitFor({ timeout: 5000 });
+      await teacher.keyboard.press("Escape");
       await openFromRoot(teacher, spec.fields[spec.name]);
       await teacher
         .locator("#detail")

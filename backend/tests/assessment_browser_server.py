@@ -9,7 +9,7 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-os.environ.update(AI_MODE="rules", REVIEW_WORKFLOW="manual", TEACHER_AGENT_MODE="rules")
+os.environ.update(MINERU_BASE_URL="", AI_MODE="rules", REVIEW_WORKFLOW="manual", TEACHER_AGENT_MODE="rules")
 for key in ("AI_API_KEY", "AI_BASE_URL", "AI_MODEL"):
     os.environ.pop(key, None)
 

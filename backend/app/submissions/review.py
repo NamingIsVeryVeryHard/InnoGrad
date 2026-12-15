@@ -700,7 +700,7 @@ def analyze(pack, config, root, progress=None):
             if limitations
             else "附件文字提取完成（含本机OCR），识别文字仍需对照原件核验"
             if any("ocr_confidence" in b for b in blocks)
-            else "原生文本解析完成，尚不代表事实核验通过",
+            else "附件文字提取完成，仍需对照原件核验",
             limitations=limitations[:20],
         )
     checks = [readability_check.model_dump()]

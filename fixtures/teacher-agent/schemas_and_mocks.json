@@ -2,6 +2,199 @@
   "schema_version": "teacher-agent-result-1",
   "query_spec_schema": {
     "$defs": {
+      "AchievementQuerySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "operation": {
+            "default": "list",
+            "enum": [
+              "list",
+              "aggregate"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "basis": {
+            "default": "current_effective_archives",
+            "enum": [
+              "current_effective_archives",
+              "submitted_latest"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "time_range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "filters": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "application_status": "#/$defs/ApplicationStatusFilter",
+                  "award_level": "#/$defs/AwardLevelFilter",
+                  "award_name": "#/$defs/AwardNameFilter",
+                  "campaign_year": "#/$defs/CampaignYearFilter",
+                  "degree": "#/$defs/DegreeFilter",
+                  "direction": "#/$defs/DirectionFilter",
+                  "has_doi": "#/$defs/HasDoiFilter",
+                  "journal": "#/$defs/JournalFilter",
+                  "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
+                  "review_status": "#/$defs/ReviewStatusFilter",
+                  "simulation": "#/$defs/SimulationFilter",
+                  "stage": "#/$defs/StageFilter",
+                  "student_id": "#/$defs/StudentIdFilter",
+                  "student_name": "#/$defs/StudentNameFilter",
+                  "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
+                  "title": "#/$defs/TitleFilter",
+                  "year": "#/$defs/YearFilter"
+                },
+                "propertyName": "field"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
+                {
+                  "$ref": "#/$defs/PublicationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ReviewStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentIdFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/YearFilter"
+                },
+                {
+                  "$ref": "#/$defs/DegreeFilter"
+                },
+                {
+                  "$ref": "#/$defs/MajorFilter"
+                },
+                {
+                  "$ref": "#/$defs/DirectionFilter"
+                },
+                {
+                  "$ref": "#/$defs/StageFilter"
+                },
+                {
+                  "$ref": "#/$defs/JournalFilter"
+                },
+                {
+                  "$ref": "#/$defs/TitleFilter"
+                },
+                {
+                  "$ref": "#/$defs/HasDoiFilter"
+                },
+                {
+                  "$ref": "#/$defs/SimulationFilter"
+                },
+                {
+                  "$ref": "#/$defs/CampaignYearFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardLevelFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationStatusFilter"
+                }
+              ]
+            },
+            "maxItems": 16,
+            "title": "Filters",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "title": "AchievementQuerySpec",
+        "type": "object"
+      },
+      "AchievementTimeRange": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "To",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "registration_date",
+              "completion_date",
+              "award_date",
+              "activity_date"
+            ],
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "field"
+        ],
+        "title": "AchievementTimeRange",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -596,6 +789,38 @@
         "title": "PaperTimeRange",
         "type": "object"
       },
+      "ParticipationModeFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "participation_mode",
+            "default": "participation_mode",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "attend",
+              "talk",
+              "poster",
+              "practice_task"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ParticipationModeFilter",
+        "type": "object"
+      },
       "PublicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -644,6 +869,37 @@
           "value"
         ],
         "title": "PublicationStatusFilter",
+        "type": "object"
+      },
+      "RegistrationStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_status",
+            "default": "registration_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "unregistered",
+              "applying",
+              "registered"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationStatusFilter",
         "type": "object"
       },
       "ReviewStatusFilter": {
@@ -1083,6 +1339,38 @@
         "title": "StudentNumberFilter",
         "type": "object"
       },
+      "StudentRoleFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "student_role",
+            "default": "student_role",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "lead",
+              "core_member",
+              "participant",
+              "other"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "StudentRoleFilter",
+        "type": "object"
+      },
       "TitleFilter": {
         "additionalProperties": false,
         "properties": {
@@ -1157,8 +1445,12 @@
     },
     "discriminator": {
       "mapping": {
+        "competition": "#/$defs/AchievementQuerySpec",
+        "exchange": "#/$defs/AchievementQuerySpec",
         "paper": "#/$defs/PaperQuerySpec",
-        "scholarship": "#/$defs/ScholarshipQuerySpec"
+        "research_project": "#/$defs/AchievementQuerySpec",
+        "scholarship": "#/$defs/ScholarshipQuerySpec",
+        "software_copyright": "#/$defs/AchievementQuerySpec"
       },
       "propertyName": "domain"
     },
@@ -1168,11 +1460,316 @@
       },
       {
         "$ref": "#/$defs/ScholarshipQuerySpec"
+      },
+      {
+        "$ref": "#/$defs/AchievementQuerySpec"
       }
     ]
   },
   "result_envelope_schema": {
     "$defs": {
+      "AchievementQuerySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "operation": {
+            "default": "list",
+            "enum": [
+              "list",
+              "aggregate"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "basis": {
+            "default": "current_effective_archives",
+            "enum": [
+              "current_effective_archives",
+              "submitted_latest"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "time_range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "filters": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "application_status": "#/$defs/ApplicationStatusFilter",
+                  "award_level": "#/$defs/AwardLevelFilter",
+                  "award_name": "#/$defs/AwardNameFilter",
+                  "campaign_year": "#/$defs/CampaignYearFilter",
+                  "degree": "#/$defs/DegreeFilter",
+                  "direction": "#/$defs/DirectionFilter",
+                  "has_doi": "#/$defs/HasDoiFilter",
+                  "journal": "#/$defs/JournalFilter",
+                  "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
+                  "review_status": "#/$defs/ReviewStatusFilter",
+                  "simulation": "#/$defs/SimulationFilter",
+                  "stage": "#/$defs/StageFilter",
+                  "student_id": "#/$defs/StudentIdFilter",
+                  "student_name": "#/$defs/StudentNameFilter",
+                  "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
+                  "title": "#/$defs/TitleFilter",
+                  "year": "#/$defs/YearFilter"
+                },
+                "propertyName": "field"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
+                {
+                  "$ref": "#/$defs/PublicationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ReviewStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentIdFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/YearFilter"
+                },
+                {
+                  "$ref": "#/$defs/DegreeFilter"
+                },
+                {
+                  "$ref": "#/$defs/MajorFilter"
+                },
+                {
+                  "$ref": "#/$defs/DirectionFilter"
+                },
+                {
+                  "$ref": "#/$defs/StageFilter"
+                },
+                {
+                  "$ref": "#/$defs/JournalFilter"
+                },
+                {
+                  "$ref": "#/$defs/TitleFilter"
+                },
+                {
+                  "$ref": "#/$defs/HasDoiFilter"
+                },
+                {
+                  "$ref": "#/$defs/SimulationFilter"
+                },
+                {
+                  "$ref": "#/$defs/CampaignYearFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardLevelFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationStatusFilter"
+                }
+              ]
+            },
+            "maxItems": 16,
+            "title": "Filters",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "title": "AchievementQuerySpec",
+        "type": "object"
+      },
+      "AchievementRecordItem": {
+        "additionalProperties": false,
+        "properties": {
+          "item_kind": {
+            "const": "achievement_record",
+            "default": "achievement_record",
+            "title": "Item Kind",
+            "type": "string"
+          },
+          "submission_id": {
+            "title": "Submission Id",
+            "type": "string"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          },
+          "version_number": {
+            "title": "Version Number",
+            "type": "integer"
+          },
+          "archive_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Id"
+          },
+          "student_id": {
+            "title": "Student Id",
+            "type": "string"
+          },
+          "student_name": {
+            "title": "Student Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "date_field": {
+            "title": "Date Field",
+            "type": "string"
+          },
+          "review_status": {
+            "enum": [
+              "pending_review",
+              "returned",
+              "approved",
+              "archived"
+            ],
+            "title": "Review Status",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "links": {
+            "$ref": "#/$defs/EvidenceLinks"
+          }
+        },
+        "required": [
+          "submission_id",
+          "version_id",
+          "version_number",
+          "archive_id",
+          "student_id",
+          "student_name",
+          "title",
+          "date_field",
+          "review_status",
+          "fields",
+          "source_ids",
+          "links"
+        ],
+        "title": "AchievementRecordItem",
+        "type": "object"
+      },
+      "AchievementTimeRange": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "To",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "registration_date",
+              "completion_date",
+              "award_date",
+              "activity_date"
+            ],
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "field"
+        ],
+        "title": "AchievementTimeRange",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -1631,7 +2228,11 @@
             "enum": [
               "paper",
               "annual",
-              "scholarship"
+              "scholarship",
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
             ],
             "title": "Kind",
             "type": "string"
@@ -2552,6 +3153,38 @@
         "title": "PaperTimeRange",
         "type": "object"
       },
+      "ParticipationModeFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "participation_mode",
+            "default": "participation_mode",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "attend",
+              "talk",
+              "poster",
+              "practice_task"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ParticipationModeFilter",
+        "type": "object"
+      },
       "PortraitCounts": {
         "additionalProperties": false,
         "properties": {
@@ -2834,6 +3467,9 @@
                 "$ref": "#/$defs/ScholarshipTimeRange"
               },
               {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -2858,19 +3494,31 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
                   "stage": "#/$defs/StageFilter",
                   "student_id": "#/$defs/StudentIdFilter",
                   "student_name": "#/$defs/StudentNameFilter",
                   "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
                   "title": "#/$defs/TitleFilter",
                   "year": "#/$defs/YearFilter"
                 },
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
                 {
                   "$ref": "#/$defs/PublicationStatusFilter"
                 },
@@ -3073,6 +3721,37 @@
           }
         },
         "title": "QueryPatch",
+        "type": "object"
+      },
+      "RegistrationStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_status",
+            "default": "registration_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "unregistered",
+              "applying",
+              "registered"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationStatusFilter",
         "type": "object"
       },
       "ResultSummary": {
@@ -3769,6 +4448,38 @@
         "title": "StudentPortraitPanel",
         "type": "object"
       },
+      "StudentRoleFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "student_role",
+            "default": "student_role",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "lead",
+              "core_member",
+              "participant",
+              "other"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "StudentRoleFilter",
+        "type": "object"
+      },
       "StudentSummaryItem": {
         "additionalProperties": false,
         "properties": {
@@ -4019,8 +4730,12 @@
           {
             "discriminator": {
               "mapping": {
+                "competition": "#/$defs/AchievementQuerySpec",
+                "exchange": "#/$defs/AchievementQuerySpec",
                 "paper": "#/$defs/PaperQuerySpec",
-                "scholarship": "#/$defs/ScholarshipQuerySpec"
+                "research_project": "#/$defs/AchievementQuerySpec",
+                "scholarship": "#/$defs/ScholarshipQuerySpec",
+                "software_copyright": "#/$defs/AchievementQuerySpec"
               },
               "propertyName": "domain"
             },
@@ -4030,6 +4745,9 @@
               },
               {
                 "$ref": "#/$defs/ScholarshipQuerySpec"
+              },
+              {
+                "$ref": "#/$defs/AchievementQuerySpec"
               }
             ]
           },
@@ -4055,6 +4773,7 @@
         "items": {
           "discriminator": {
             "mapping": {
+              "achievement_record": "#/$defs/AchievementRecordItem",
               "paper_record": "#/$defs/PaperRecordItem",
               "scholarship_record": "#/$defs/ScholarshipRecordItem",
               "student_summary": "#/$defs/StudentSummaryItem"
@@ -4070,6 +4789,9 @@
             },
             {
               "$ref": "#/$defs/ScholarshipRecordItem"
+            },
+            {
+              "$ref": "#/$defs/AchievementRecordItem"
             }
           ]
         },
@@ -4122,6 +4844,199 @@
   },
   "turn_request_schema": {
     "$defs": {
+      "AchievementQuerySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "operation": {
+            "default": "list",
+            "enum": [
+              "list",
+              "aggregate"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "basis": {
+            "default": "current_effective_archives",
+            "enum": [
+              "current_effective_archives",
+              "submitted_latest"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "time_range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "filters": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "application_status": "#/$defs/ApplicationStatusFilter",
+                  "award_level": "#/$defs/AwardLevelFilter",
+                  "award_name": "#/$defs/AwardNameFilter",
+                  "campaign_year": "#/$defs/CampaignYearFilter",
+                  "degree": "#/$defs/DegreeFilter",
+                  "direction": "#/$defs/DirectionFilter",
+                  "has_doi": "#/$defs/HasDoiFilter",
+                  "journal": "#/$defs/JournalFilter",
+                  "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
+                  "review_status": "#/$defs/ReviewStatusFilter",
+                  "simulation": "#/$defs/SimulationFilter",
+                  "stage": "#/$defs/StageFilter",
+                  "student_id": "#/$defs/StudentIdFilter",
+                  "student_name": "#/$defs/StudentNameFilter",
+                  "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
+                  "title": "#/$defs/TitleFilter",
+                  "year": "#/$defs/YearFilter"
+                },
+                "propertyName": "field"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
+                {
+                  "$ref": "#/$defs/PublicationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ReviewStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentIdFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/YearFilter"
+                },
+                {
+                  "$ref": "#/$defs/DegreeFilter"
+                },
+                {
+                  "$ref": "#/$defs/MajorFilter"
+                },
+                {
+                  "$ref": "#/$defs/DirectionFilter"
+                },
+                {
+                  "$ref": "#/$defs/StageFilter"
+                },
+                {
+                  "$ref": "#/$defs/JournalFilter"
+                },
+                {
+                  "$ref": "#/$defs/TitleFilter"
+                },
+                {
+                  "$ref": "#/$defs/HasDoiFilter"
+                },
+                {
+                  "$ref": "#/$defs/SimulationFilter"
+                },
+                {
+                  "$ref": "#/$defs/CampaignYearFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardLevelFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationStatusFilter"
+                }
+              ]
+            },
+            "maxItems": 16,
+            "title": "Filters",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "title": "AchievementQuerySpec",
+        "type": "object"
+      },
+      "AchievementTimeRange": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "To",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "registration_date",
+              "completion_date",
+              "award_date",
+              "activity_date"
+            ],
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "field"
+        ],
+        "title": "AchievementTimeRange",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -4777,6 +5692,38 @@
         "title": "PaperTimeRange",
         "type": "object"
       },
+      "ParticipationModeFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "participation_mode",
+            "default": "participation_mode",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "attend",
+              "talk",
+              "poster",
+              "practice_task"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ParticipationModeFilter",
+        "type": "object"
+      },
       "PublicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -4873,6 +5820,9 @@
                 "$ref": "#/$defs/ScholarshipTimeRange"
               },
               {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -4897,19 +5847,31 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
                   "stage": "#/$defs/StageFilter",
                   "student_id": "#/$defs/StudentIdFilter",
                   "student_name": "#/$defs/StudentNameFilter",
                   "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
                   "title": "#/$defs/TitleFilter",
                   "year": "#/$defs/YearFilter"
                 },
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
                 {
                   "$ref": "#/$defs/PublicationStatusFilter"
                 },
@@ -5112,6 +6074,37 @@
           }
         },
         "title": "QueryPatch",
+        "type": "object"
+      },
+      "RegistrationStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_status",
+            "default": "registration_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "unregistered",
+              "applying",
+              "registered"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationStatusFilter",
         "type": "object"
       },
       "ReviewStatusFilter": {
@@ -5458,8 +6451,12 @@
           "spec": {
             "discriminator": {
               "mapping": {
+                "competition": "#/$defs/AchievementQuerySpec",
+                "exchange": "#/$defs/AchievementQuerySpec",
                 "paper": "#/$defs/PaperQuerySpec",
-                "scholarship": "#/$defs/ScholarshipQuerySpec"
+                "research_project": "#/$defs/AchievementQuerySpec",
+                "scholarship": "#/$defs/ScholarshipQuerySpec",
+                "software_copyright": "#/$defs/AchievementQuerySpec"
               },
               "propertyName": "domain"
             },
@@ -5469,6 +6466,9 @@
               },
               {
                 "$ref": "#/$defs/ScholarshipQuerySpec"
+              },
+              {
+                "$ref": "#/$defs/AchievementQuerySpec"
               }
             ],
             "title": "Spec"
@@ -5591,6 +6591,38 @@
         "title": "StudentNumberFilter",
         "type": "object"
       },
+      "StudentRoleFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "student_role",
+            "default": "student_role",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "lead",
+              "core_member",
+              "participant",
+              "other"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "StudentRoleFilter",
+        "type": "object"
+      },
       "TitleFilter": {
         "additionalProperties": false,
         "properties": {
@@ -5709,6 +6741,308 @@
   },
   "turn_response_schema": {
     "$defs": {
+      "AchievementQuerySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "operation": {
+            "default": "list",
+            "enum": [
+              "list",
+              "aggregate"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "basis": {
+            "default": "current_effective_archives",
+            "enum": [
+              "current_effective_archives",
+              "submitted_latest"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "time_range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "filters": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "application_status": "#/$defs/ApplicationStatusFilter",
+                  "award_level": "#/$defs/AwardLevelFilter",
+                  "award_name": "#/$defs/AwardNameFilter",
+                  "campaign_year": "#/$defs/CampaignYearFilter",
+                  "degree": "#/$defs/DegreeFilter",
+                  "direction": "#/$defs/DirectionFilter",
+                  "has_doi": "#/$defs/HasDoiFilter",
+                  "journal": "#/$defs/JournalFilter",
+                  "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
+                  "review_status": "#/$defs/ReviewStatusFilter",
+                  "simulation": "#/$defs/SimulationFilter",
+                  "stage": "#/$defs/StageFilter",
+                  "student_id": "#/$defs/StudentIdFilter",
+                  "student_name": "#/$defs/StudentNameFilter",
+                  "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
+                  "title": "#/$defs/TitleFilter",
+                  "year": "#/$defs/YearFilter"
+                },
+                "propertyName": "field"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
+                {
+                  "$ref": "#/$defs/PublicationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ReviewStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentIdFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/YearFilter"
+                },
+                {
+                  "$ref": "#/$defs/DegreeFilter"
+                },
+                {
+                  "$ref": "#/$defs/MajorFilter"
+                },
+                {
+                  "$ref": "#/$defs/DirectionFilter"
+                },
+                {
+                  "$ref": "#/$defs/StageFilter"
+                },
+                {
+                  "$ref": "#/$defs/JournalFilter"
+                },
+                {
+                  "$ref": "#/$defs/TitleFilter"
+                },
+                {
+                  "$ref": "#/$defs/HasDoiFilter"
+                },
+                {
+                  "$ref": "#/$defs/SimulationFilter"
+                },
+                {
+                  "$ref": "#/$defs/CampaignYearFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardLevelFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationStatusFilter"
+                }
+              ]
+            },
+            "maxItems": 16,
+            "title": "Filters",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "title": "AchievementQuerySpec",
+        "type": "object"
+      },
+      "AchievementRecordItem": {
+        "additionalProperties": false,
+        "properties": {
+          "item_kind": {
+            "const": "achievement_record",
+            "default": "achievement_record",
+            "title": "Item Kind",
+            "type": "string"
+          },
+          "submission_id": {
+            "title": "Submission Id",
+            "type": "string"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          },
+          "version_number": {
+            "title": "Version Number",
+            "type": "integer"
+          },
+          "archive_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Id"
+          },
+          "student_id": {
+            "title": "Student Id",
+            "type": "string"
+          },
+          "student_name": {
+            "title": "Student Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "date_field": {
+            "title": "Date Field",
+            "type": "string"
+          },
+          "review_status": {
+            "enum": [
+              "pending_review",
+              "returned",
+              "approved",
+              "archived"
+            ],
+            "title": "Review Status",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "links": {
+            "$ref": "#/$defs/EvidenceLinks"
+          }
+        },
+        "required": [
+          "submission_id",
+          "version_id",
+          "version_number",
+          "archive_id",
+          "student_id",
+          "student_name",
+          "title",
+          "date_field",
+          "review_status",
+          "fields",
+          "source_ids",
+          "links"
+        ],
+        "title": "AchievementRecordItem",
+        "type": "object"
+      },
+      "AchievementTimeRange": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "To",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "registration_date",
+              "completion_date",
+              "award_date",
+              "activity_date"
+            ],
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "field"
+        ],
+        "title": "AchievementTimeRange",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -6167,7 +7501,11 @@
             "enum": [
               "paper",
               "annual",
-              "scholarship"
+              "scholarship",
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
             ],
             "title": "Kind",
             "type": "string"
@@ -7088,6 +8426,38 @@
         "title": "PaperTimeRange",
         "type": "object"
       },
+      "ParticipationModeFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "participation_mode",
+            "default": "participation_mode",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "attend",
+              "talk",
+              "poster",
+              "practice_task"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ParticipationModeFilter",
+        "type": "object"
+      },
       "PortraitCounts": {
         "additionalProperties": false,
         "properties": {
@@ -7370,6 +8740,9 @@
                 "$ref": "#/$defs/ScholarshipTimeRange"
               },
               {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -7394,19 +8767,31 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
                   "stage": "#/$defs/StageFilter",
                   "student_id": "#/$defs/StudentIdFilter",
                   "student_name": "#/$defs/StudentNameFilter",
                   "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
                   "title": "#/$defs/TitleFilter",
                   "year": "#/$defs/YearFilter"
                 },
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
                 {
                   "$ref": "#/$defs/PublicationStatusFilter"
                 },
@@ -7611,6 +8996,37 @@
         "title": "QueryPatch",
         "type": "object"
       },
+      "RegistrationStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_status",
+            "default": "registration_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "unregistered",
+              "applying",
+              "registered"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationStatusFilter",
+        "type": "object"
+      },
       "ResultEnvelope": {
         "additionalProperties": false,
         "properties": {
@@ -7672,8 +9088,12 @@
               {
                 "discriminator": {
                   "mapping": {
+                    "competition": "#/$defs/AchievementQuerySpec",
+                    "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
-                    "scholarship": "#/$defs/ScholarshipQuerySpec"
+                    "research_project": "#/$defs/AchievementQuerySpec",
+                    "scholarship": "#/$defs/ScholarshipQuerySpec",
+                    "software_copyright": "#/$defs/AchievementQuerySpec"
                   },
                   "propertyName": "domain"
                 },
@@ -7683,6 +9103,9 @@
                   },
                   {
                     "$ref": "#/$defs/ScholarshipQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/AchievementQuerySpec"
                   }
                 ]
               },
@@ -7708,6 +9131,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "achievement_record": "#/$defs/AchievementRecordItem",
                   "paper_record": "#/$defs/PaperRecordItem",
                   "scholarship_record": "#/$defs/ScholarshipRecordItem",
                   "student_summary": "#/$defs/StudentSummaryItem"
@@ -7723,6 +9147,9 @@
                 },
                 {
                   "$ref": "#/$defs/ScholarshipRecordItem"
+                },
+                {
+                  "$ref": "#/$defs/AchievementRecordItem"
                 }
               ]
             },
@@ -8467,6 +9894,38 @@
         "title": "StudentPortraitPanel",
         "type": "object"
       },
+      "StudentRoleFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "student_role",
+            "default": "student_role",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "lead",
+              "core_member",
+              "participant",
+              "other"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "StudentRoleFilter",
+        "type": "object"
+      },
       "StudentSummaryItem": {
         "additionalProperties": false,
         "properties": {
@@ -8643,8 +10102,12 @@
               {
                 "discriminator": {
                   "mapping": {
+                    "competition": "#/$defs/AchievementQuerySpec",
+                    "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
-                    "scholarship": "#/$defs/ScholarshipQuerySpec"
+                    "research_project": "#/$defs/AchievementQuerySpec",
+                    "scholarship": "#/$defs/ScholarshipQuerySpec",
+                    "software_copyright": "#/$defs/AchievementQuerySpec"
                   },
                   "propertyName": "domain"
                 },
@@ -8654,6 +10117,9 @@
                   },
                   {
                     "$ref": "#/$defs/ScholarshipQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/AchievementQuerySpec"
                   }
                 ]
               },
@@ -8904,6 +10370,308 @@
   },
   "conversation_detail_schema": {
     "$defs": {
+      "AchievementQuerySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "operation": {
+            "default": "list",
+            "enum": [
+              "list",
+              "aggregate"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "basis": {
+            "default": "current_effective_archives",
+            "enum": [
+              "current_effective_archives",
+              "submitted_latest"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "time_range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "filters": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "application_status": "#/$defs/ApplicationStatusFilter",
+                  "award_level": "#/$defs/AwardLevelFilter",
+                  "award_name": "#/$defs/AwardNameFilter",
+                  "campaign_year": "#/$defs/CampaignYearFilter",
+                  "degree": "#/$defs/DegreeFilter",
+                  "direction": "#/$defs/DirectionFilter",
+                  "has_doi": "#/$defs/HasDoiFilter",
+                  "journal": "#/$defs/JournalFilter",
+                  "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
+                  "review_status": "#/$defs/ReviewStatusFilter",
+                  "simulation": "#/$defs/SimulationFilter",
+                  "stage": "#/$defs/StageFilter",
+                  "student_id": "#/$defs/StudentIdFilter",
+                  "student_name": "#/$defs/StudentNameFilter",
+                  "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
+                  "title": "#/$defs/TitleFilter",
+                  "year": "#/$defs/YearFilter"
+                },
+                "propertyName": "field"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
+                {
+                  "$ref": "#/$defs/PublicationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ReviewStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentIdFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/YearFilter"
+                },
+                {
+                  "$ref": "#/$defs/DegreeFilter"
+                },
+                {
+                  "$ref": "#/$defs/MajorFilter"
+                },
+                {
+                  "$ref": "#/$defs/DirectionFilter"
+                },
+                {
+                  "$ref": "#/$defs/StageFilter"
+                },
+                {
+                  "$ref": "#/$defs/JournalFilter"
+                },
+                {
+                  "$ref": "#/$defs/TitleFilter"
+                },
+                {
+                  "$ref": "#/$defs/HasDoiFilter"
+                },
+                {
+                  "$ref": "#/$defs/SimulationFilter"
+                },
+                {
+                  "$ref": "#/$defs/CampaignYearFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardLevelFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationStatusFilter"
+                }
+              ]
+            },
+            "maxItems": 16,
+            "title": "Filters",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "title": "AchievementQuerySpec",
+        "type": "object"
+      },
+      "AchievementRecordItem": {
+        "additionalProperties": false,
+        "properties": {
+          "item_kind": {
+            "const": "achievement_record",
+            "default": "achievement_record",
+            "title": "Item Kind",
+            "type": "string"
+          },
+          "submission_id": {
+            "title": "Submission Id",
+            "type": "string"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          },
+          "version_number": {
+            "title": "Version Number",
+            "type": "integer"
+          },
+          "archive_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Id"
+          },
+          "student_id": {
+            "title": "Student Id",
+            "type": "string"
+          },
+          "student_name": {
+            "title": "Student Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "date_field": {
+            "title": "Date Field",
+            "type": "string"
+          },
+          "review_status": {
+            "enum": [
+              "pending_review",
+              "returned",
+              "approved",
+              "archived"
+            ],
+            "title": "Review Status",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "links": {
+            "$ref": "#/$defs/EvidenceLinks"
+          }
+        },
+        "required": [
+          "submission_id",
+          "version_id",
+          "version_number",
+          "archive_id",
+          "student_id",
+          "student_name",
+          "title",
+          "date_field",
+          "review_status",
+          "fields",
+          "source_ids",
+          "links"
+        ],
+        "title": "AchievementRecordItem",
+        "type": "object"
+      },
+      "AchievementTimeRange": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "To",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "registration_date",
+              "completion_date",
+              "award_date",
+              "activity_date"
+            ],
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "field"
+        ],
+        "title": "AchievementTimeRange",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -9174,7 +10942,11 @@
           "active_domain": {
             "enum": [
               "paper",
-              "scholarship"
+              "scholarship",
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
             ],
             "title": "Active Domain",
             "type": "string"
@@ -9421,7 +11193,11 @@
             "enum": [
               "paper",
               "annual",
-              "scholarship"
+              "scholarship",
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
             ],
             "title": "Kind",
             "type": "string"
@@ -10342,6 +12118,38 @@
         "title": "PaperTimeRange",
         "type": "object"
       },
+      "ParticipationModeFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "participation_mode",
+            "default": "participation_mode",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "attend",
+              "talk",
+              "poster",
+              "practice_task"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ParticipationModeFilter",
+        "type": "object"
+      },
       "PortraitCounts": {
         "additionalProperties": false,
         "properties": {
@@ -10624,6 +12432,9 @@
                 "$ref": "#/$defs/ScholarshipTimeRange"
               },
               {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -10648,19 +12459,31 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
                   "stage": "#/$defs/StageFilter",
                   "student_id": "#/$defs/StudentIdFilter",
                   "student_name": "#/$defs/StudentNameFilter",
                   "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
                   "title": "#/$defs/TitleFilter",
                   "year": "#/$defs/YearFilter"
                 },
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
                 {
                   "$ref": "#/$defs/PublicationStatusFilter"
                 },
@@ -10865,6 +12688,37 @@
         "title": "QueryPatch",
         "type": "object"
       },
+      "RegistrationStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_status",
+            "default": "registration_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "unregistered",
+              "applying",
+              "registered"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationStatusFilter",
+        "type": "object"
+      },
       "ResultEnvelope": {
         "additionalProperties": false,
         "properties": {
@@ -10926,8 +12780,12 @@
               {
                 "discriminator": {
                   "mapping": {
+                    "competition": "#/$defs/AchievementQuerySpec",
+                    "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
-                    "scholarship": "#/$defs/ScholarshipQuerySpec"
+                    "research_project": "#/$defs/AchievementQuerySpec",
+                    "scholarship": "#/$defs/ScholarshipQuerySpec",
+                    "software_copyright": "#/$defs/AchievementQuerySpec"
                   },
                   "propertyName": "domain"
                 },
@@ -10937,6 +12795,9 @@
                   },
                   {
                     "$ref": "#/$defs/ScholarshipQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/AchievementQuerySpec"
                   }
                 ]
               },
@@ -10962,6 +12823,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "achievement_record": "#/$defs/AchievementRecordItem",
                   "paper_record": "#/$defs/PaperRecordItem",
                   "scholarship_record": "#/$defs/ScholarshipRecordItem",
                   "student_summary": "#/$defs/StudentSummaryItem"
@@ -10977,6 +12839,9 @@
                 },
                 {
                   "$ref": "#/$defs/ScholarshipRecordItem"
+                },
+                {
+                  "$ref": "#/$defs/AchievementRecordItem"
                 }
               ]
             },
@@ -11721,6 +13586,38 @@
         "title": "StudentPortraitPanel",
         "type": "object"
       },
+      "StudentRoleFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "student_role",
+            "default": "student_role",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "lead",
+              "core_member",
+              "participant",
+              "other"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "StudentRoleFilter",
+        "type": "object"
+      },
       "StudentSummaryItem": {
         "additionalProperties": false,
         "properties": {
@@ -11897,8 +13794,12 @@
               {
                 "discriminator": {
                   "mapping": {
+                    "competition": "#/$defs/AchievementQuerySpec",
+                    "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
-                    "scholarship": "#/$defs/ScholarshipQuerySpec"
+                    "research_project": "#/$defs/AchievementQuerySpec",
+                    "scholarship": "#/$defs/ScholarshipQuerySpec",
+                    "software_copyright": "#/$defs/AchievementQuerySpec"
                   },
                   "propertyName": "domain"
                 },
@@ -11908,6 +13809,9 @@
                   },
                   {
                     "$ref": "#/$defs/ScholarshipQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/AchievementQuerySpec"
                   }
                 ]
               },
@@ -12057,8 +13961,12 @@
           {
             "discriminator": {
               "mapping": {
+                "competition": "#/$defs/AchievementQuerySpec",
+                "exchange": "#/$defs/AchievementQuerySpec",
                 "paper": "#/$defs/PaperQuerySpec",
-                "scholarship": "#/$defs/ScholarshipQuerySpec"
+                "research_project": "#/$defs/AchievementQuerySpec",
+                "scholarship": "#/$defs/ScholarshipQuerySpec",
+                "software_copyright": "#/$defs/AchievementQuerySpec"
               },
               "propertyName": "domain"
             },
@@ -12068,6 +13976,9 @@
               },
               {
                 "$ref": "#/$defs/ScholarshipQuerySpec"
+              },
+              {
+                "$ref": "#/$defs/AchievementQuerySpec"
               }
             ]
           },
@@ -12112,6 +14023,199 @@
   },
   "planner_output_schema": {
     "$defs": {
+      "AchievementQuerySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "operation": {
+            "default": "list",
+            "enum": [
+              "list",
+              "aggregate"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "basis": {
+            "default": "current_effective_archives",
+            "enum": [
+              "current_effective_archives",
+              "submitted_latest"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "time_range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "filters": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "application_status": "#/$defs/ApplicationStatusFilter",
+                  "award_level": "#/$defs/AwardLevelFilter",
+                  "award_name": "#/$defs/AwardNameFilter",
+                  "campaign_year": "#/$defs/CampaignYearFilter",
+                  "degree": "#/$defs/DegreeFilter",
+                  "direction": "#/$defs/DirectionFilter",
+                  "has_doi": "#/$defs/HasDoiFilter",
+                  "journal": "#/$defs/JournalFilter",
+                  "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
+                  "review_status": "#/$defs/ReviewStatusFilter",
+                  "simulation": "#/$defs/SimulationFilter",
+                  "stage": "#/$defs/StageFilter",
+                  "student_id": "#/$defs/StudentIdFilter",
+                  "student_name": "#/$defs/StudentNameFilter",
+                  "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
+                  "title": "#/$defs/TitleFilter",
+                  "year": "#/$defs/YearFilter"
+                },
+                "propertyName": "field"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
+                {
+                  "$ref": "#/$defs/PublicationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ReviewStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentIdFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/YearFilter"
+                },
+                {
+                  "$ref": "#/$defs/DegreeFilter"
+                },
+                {
+                  "$ref": "#/$defs/MajorFilter"
+                },
+                {
+                  "$ref": "#/$defs/DirectionFilter"
+                },
+                {
+                  "$ref": "#/$defs/StageFilter"
+                },
+                {
+                  "$ref": "#/$defs/JournalFilter"
+                },
+                {
+                  "$ref": "#/$defs/TitleFilter"
+                },
+                {
+                  "$ref": "#/$defs/HasDoiFilter"
+                },
+                {
+                  "$ref": "#/$defs/SimulationFilter"
+                },
+                {
+                  "$ref": "#/$defs/CampaignYearFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardNameFilter"
+                },
+                {
+                  "$ref": "#/$defs/AwardLevelFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationStatusFilter"
+                }
+              ]
+            },
+            "maxItems": 16,
+            "title": "Filters",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "title": "AchievementQuerySpec",
+        "type": "object"
+      },
+      "AchievementTimeRange": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "title": "To",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "registration_date",
+              "completion_date",
+              "award_date",
+              "activity_date"
+            ],
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "field"
+        ],
+        "title": "AchievementTimeRange",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -12758,6 +14862,38 @@
         "title": "PaperTimeRange",
         "type": "object"
       },
+      "ParticipationModeFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "participation_mode",
+            "default": "participation_mode",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "attend",
+              "talk",
+              "poster",
+              "practice_task"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ParticipationModeFilter",
+        "type": "object"
+      },
       "PatchSpecAction": {
         "additionalProperties": false,
         "properties": {
@@ -12873,6 +15009,9 @@
                 "$ref": "#/$defs/ScholarshipTimeRange"
               },
               {
+                "$ref": "#/$defs/AchievementTimeRange"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -12897,19 +15036,31 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
                   "stage": "#/$defs/StageFilter",
                   "student_id": "#/$defs/StudentIdFilter",
                   "student_name": "#/$defs/StudentNameFilter",
                   "student_number": "#/$defs/StudentNumberFilter",
+                  "student_role": "#/$defs/StudentRoleFilter",
                   "title": "#/$defs/TitleFilter",
                   "year": "#/$defs/YearFilter"
                 },
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/StudentRoleFilter"
+                },
+                {
+                  "$ref": "#/$defs/ParticipationModeFilter"
+                },
                 {
                   "$ref": "#/$defs/PublicationStatusFilter"
                 },
@@ -13114,6 +15265,37 @@
         "title": "QueryPatch",
         "type": "object"
       },
+      "RegistrationStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_status",
+            "default": "registration_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "unregistered",
+              "applying",
+              "registered"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationStatusFilter",
+        "type": "object"
+      },
       "ReplaceSpecAction": {
         "additionalProperties": false,
         "properties": {
@@ -13126,8 +15308,12 @@
           "spec": {
             "discriminator": {
               "mapping": {
+                "competition": "#/$defs/AchievementQuerySpec",
+                "exchange": "#/$defs/AchievementQuerySpec",
                 "paper": "#/$defs/PaperQuerySpec",
-                "scholarship": "#/$defs/ScholarshipQuerySpec"
+                "research_project": "#/$defs/AchievementQuerySpec",
+                "scholarship": "#/$defs/ScholarshipQuerySpec",
+                "software_copyright": "#/$defs/AchievementQuerySpec"
               },
               "propertyName": "domain"
             },
@@ -13137,6 +15323,9 @@
               },
               {
                 "$ref": "#/$defs/ScholarshipQuerySpec"
+              },
+              {
+                "$ref": "#/$defs/AchievementQuerySpec"
               }
             ],
             "title": "Spec"
@@ -13583,6 +15772,38 @@
           "value"
         ],
         "title": "StudentNumberFilter",
+        "type": "object"
+      },
+      "StudentRoleFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "student_role",
+            "default": "student_role",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "lead",
+              "core_member",
+              "participant",
+              "other"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "StudentRoleFilter",
         "type": "object"
       },
       "TitleFilter": {
