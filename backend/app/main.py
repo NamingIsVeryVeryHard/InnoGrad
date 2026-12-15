@@ -20,7 +20,7 @@ load_model_settings()
 
 from fastapi import APIRouter
 
-from .access import authenticated, get_session, scope_ids
+from .access import authenticated, get_session, scope_ids, validate_auth_settings
 from .access import router as access_router
 from .assessments.api import router as assessment_router
 from .cultivation import router as cultivation_router
@@ -156,7 +156,7 @@ def audit_logs(user=Depends(authenticated), session=Depends(get_session)):
         .limit(1000)
     ).all()
     return [
-        dict(time=r.created_at, actor=name, action=r.action, object_id=r.object_id)
+        dict(time=r.created_at, actor=name, action=r.action, object_id=r.object_id, result=r.result)
         for r, name in logs
     ]
 
@@ -193,6 +193,7 @@ def health(session=Depends(get_session)):
 
 
 def create_app(database_url=None, storage=None):
+    validate_auth_settings()
     engine, factory = connect(database_url)
 
     @asynccontextmanager

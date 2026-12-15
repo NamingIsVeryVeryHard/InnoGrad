@@ -43,6 +43,14 @@ class LoginSession(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     csrf: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[str] = mapped_column(String(40))
+    last_activity_at: Mapped[str] = mapped_column(String(40))
+
+
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    username_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failure_count: Mapped[int] = mapped_column(Integer)
+    locked_until: Mapped[str | None] = mapped_column(String(40))
 
 
 class Supervision(Base):
@@ -180,10 +188,11 @@ class Outbox(Base):
 class Audit(Base):
     __tablename__ = "audit_logs"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     action: Mapped[str] = mapped_column(String(100))
-    object_id: Mapped[str] = mapped_column(String(36))
+    object_id: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[str] = mapped_column(String(40), default=now)
+    result: Mapped[str | None] = mapped_column(String(20))
 
 
 def connect(url=None):

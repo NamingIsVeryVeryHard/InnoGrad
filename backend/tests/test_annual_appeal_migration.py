@@ -4,7 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from starlette.requests import Request
 
 from app.access import finish, replay
@@ -17,6 +17,8 @@ from app.db import (
     User,
     Version,
     connect,
+    now,
+    uid,
 )
 from app.submissions.api import Appeal
 
@@ -54,6 +56,16 @@ def _review(session, sub, version_id, number, issues):
     sub.current_version_id = version_id
 
 
+def _legacy_appeal_audit(session, actor_id, version_id):
+    session.execute(
+        text(
+            "INSERT INTO audit_logs (id, actor_id, action, object_id, created_at) "
+            "VALUES (:id, :actor, 'annual_review.appealed', :version, :time)"
+        ),
+        {"id": uid(), "actor": actor_id, "version": version_id, "time": now()},
+    )
+
+
 def _appeal(session, student, submission_id, version_id, issue, lock):
     request = Request(
         {
@@ -72,11 +84,7 @@ def _appeal(session, student, submission_id, version_id, issue, lock):
         expected_lock_version=lock,
     )
     _, receipt = replay(session, request, student, body.model_dump())
-    session.add(
-        Audit(
-            actor_id=student.id, action="annual_review.appealed", object_id=version_id
-        )
-    )
+    _legacy_appeal_audit(session, student.id, version_id)
     finish(session, receipt, {"state": "disputed", "lock_version": lock + 1})
 
 
@@ -128,13 +136,7 @@ def test_upgrade_returns_only_current_unappealed_conflicts(tmp_path, monkeypatch
             _review(session, sub, ident, 2, issues)
         _appeal(session, student, "mixed", "mixed", mixed[1], 8)
         _appeal(session, student, "mixed", "mixed", mixed[2], 9)
-        session.add(
-            Audit(
-                actor_id=student.id,
-                object_id="uncertain",
-                action="annual_review.appealed",
-            )
-        )
+        _legacy_appeal_audit(session, student.id, "uncertain")
         session.commit()
 
     command.upgrade(config, "f73c4ad81206")
@@ -151,6 +153,6 @@ def test_upgrade_returns_only_current_unappealed_conflicts(tmp_path, monkeypatch
             "closed": ([automatic], True),
             "old": ([automatic], True),
         }
-        assert len(session.scalars(select(Audit)).all()) == 4
+        assert session.scalar(select(func.count(Audit.id))) == 4
         assert len(session.scalars(select(Idempotency)).all()) == 3
     engine.dispose()
