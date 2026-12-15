@@ -1,3 +1,4 @@
+const { openSidebarPage } = require("./open-sidebar-page.cjs");
 const { before, after, test } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -277,7 +278,7 @@ test(
         });
       }
       await teacher.locator("#dialog [data-close]").first().click();
-      await teacher.locator(`.nav[data-page="${kind}"]`).click();
+      await openSidebarPage(teacher, kind);
       await teacher
         .locator(`[data-action="assessment-results:${task}"]`)
         .click();

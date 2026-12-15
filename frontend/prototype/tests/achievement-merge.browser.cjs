@@ -1,3 +1,4 @@
+const { openSidebarPage } = require("./open-sidebar-page.cjs");
 const { before, after, test } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -156,7 +157,7 @@ test("merged achievements keep campus layout and save all four forms through the
       },
     ];
     for (const spec of cases) {
-      await page.locator(`.sidebar [data-page="${spec.page}"]`).click();
+      await openSidebarPage(page, spec.page);
       await page.locator(`[data-action="${spec.action}"]`).click();
       await page.locator("#modal-form button.primary").click();
       await page.locator("#edit-form").waitFor();

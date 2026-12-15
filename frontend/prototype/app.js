@@ -256,11 +256,21 @@ const student = (s, students = state.students) =>
 const visibleStudents = () => state.students,
   records = () => state.records,
   tasks = () => state.tasks;
-const studentNavLabels = {
-  papers: "我的论文成果",
-  competitions: "我的竞赛与获奖",
-  exchanges: "我的学术交流",
-};
+const navGroups = [
+  {
+    id: "training",
+    label: "培养管理",
+    icon: "task",
+    pages: ["tasks", "midterm", "scholarship"],
+  },
+  {
+    id: "achievements",
+    label: "成果管理",
+    icon: "paper",
+    pages: ["papers", "software", "projects", "competitions", "exchanges", "archives"],
+  },
+];
+const groupFor = (key) => navGroups.find((group) => group.pages.includes(key));
 const pendingCount = () =>
   workbench?.todos.pending.count ??
   records().filter((r) =>
@@ -293,6 +303,63 @@ const navs = [
   ["logs", "history", "操作记录"],
   ["settings", "settings", "系统设置"],
 ];
+function studentNavCounts() {
+  const counts = { training: 0, achievements: 0 };
+  if (role !== "student") return counts;
+  const submitted = new Set();
+  for (const record of records()) {
+    if (record.student !== me.id) continue;
+    const review = record.raw.annual_review;
+    if (record.task && record.status !== "draft") submitted.add(record.task);
+    if (record.status !== "returned" && !review?.can_supplement && review?.state !== "returned") continue;
+    if (isAssessment(record.kind) || record.kind === "annual") counts.training++;
+    else counts.achievements++;
+  }
+  counts.training += tasks().filter(
+    (task) => task.students.includes(me.id) && !submitted.has(task.id) && new Date(task.deadline) >= new Date(),
+  ).length;
+  return counts;
+}
+function sidebar(available, notices) {
+  const previous = document.querySelector(".sidebar nav[data-current]");
+  const counts = studentNavCounts();
+  const badge = (count, label) =>
+    count ? `<span class="count" title="${label}">${count}</span>` : "";
+  function link([key, symbol, label], child = false) {
+    const current = page === key;
+    const count = key === "reviews" ? badge(pendingCount(), "待审核")
+      : key === "alerts" ? badge(notices, "待处理提醒") : "";
+    return `<button class="nav${child ? " nav-child" : ""}${current ? " active" : ""}" data-page="${key}" title="${label}"${current ? ' aria-current="page"' : ""}>
+      ${child ? "" : `<span class="campus-nav-icon">${icon(symbol, 16)}</span>`}
+      <span class="nav-text">${label}</span>${count}</button>`;
+  }
+  const items = available.map((item) => {
+    const key = item[0];
+    if (key === "settings") return "";
+    const group = groupFor(key);
+    if (!group) return link(item);
+    const children = group.pages.map((id) => available.find(([value]) => value === id)).filter(Boolean);
+    if (children[0] !== item) return "";
+    const active = group.pages.includes(page);
+    const expanded = previous?.dataset.current === page
+      ? previous.querySelector(`[data-group="${group.id}"]`)?.open
+      : active;
+    return `<details data-group="${group.id}" ${expanded ? "open" : ""}>
+      <summary class="nav${active ? " group-active" : ""}" title="${group.label}">
+        <span class="campus-nav-icon">${icon(group.icon, 16)}</span>
+        <span class="nav-text">${group.label}</span>
+        ${badge(counts[group.id], group.id === "training" ? "培养待办" : "待补正成果")}
+        <span class="nav-chevron" aria-hidden="true">›</span>
+      </summary>
+      ${children.map((child) => link(child, true)).join("")}
+    </details>`;
+  });
+  return `<nav aria-label="业务服务" data-current="${page}">${items.join("")}</nav>
+    <div class="sidebar-bottom">
+      ${link(available.find(([key]) => key === "settings"))}
+      <button class="online" data-action="logout">${icon("logout", 16)}<span>退出登录</span></button>
+    </div>`;
+}
 async function go(p) {
   $("#dialog").close();
   page = p;
@@ -327,6 +394,7 @@ function render() {
   if (!me) return loginView();
   normalizePage();
   const title = navs.find((n) => n[0] === page)[2];
+  const parent = groupFor(page);
   const available = navs.filter(
     (n) =>
       (role !== "operator" ||
@@ -341,7 +409,7 @@ function render() {
     workbench?.reminder_count ??
     visibleAlerts().filter((a) => a.status === "open").length;
   $("#app").innerHTML =
-    `<div class="shell campus-shell ${menu ? "menu-open" : ""}"><header class="campus-masthead"><button class="campus-menu" data-action="menu" aria-label="展开或收起导航">${icon("menu", 24)}</button><a class="campus-brand" href="#dashboard" data-page="dashboard"><span class="campus-seal">${icon("book", 25)}</span><span><strong>InnoGrad</strong><span class="campus-brand-title">研究生培养管理</span><small>上海智能教育研究院</small></span></a><nav class="campus-topnav" aria-label="主导航"><button data-page="dashboard" class="${page === "dashboard" ? "active" : ""}">我的首页</button>${role !== "operator" ? `<button data-page="portraits" class="${page === "portraits" ? "active" : ""}">学业生涯</button><button data-page="alerts" class="${page === "alerts" ? "active" : ""}">消息中心 ${notices ? `<em>${notices}</em>` : ""}</button><button data-page="tasks" class="${page === "tasks" ? "active" : ""}">培养任务</button>` : ""}</nav><form id="global-search" class="searchbox campus-search">${icon("search", 16)}<input aria-label="全局搜索" name="q" placeholder="搜索学生、任务、成果" autocomplete="off"></form><button class="campus-account" data-page="settings" aria-label="当前账号与系统设置"><span class="avatar">${esc(actor().slice(0, 1))}</span><span>${esc(actor())}<small>${roleName()}</small></span></button></header><div class="mobile-scrim" data-action="menu"></div><aside class="sidebar"><div class="campus-services">${icon("grid", 20)}<span>全部服务</span><span>›</span></div><nav aria-label="业务服务">${available.map((n) => `<button class="nav ${page === n[0] ? "active" : ""}" data-page="${n[0]}" title="${n[2]}"><span class="campus-nav-icon">${icon(n[1], 16)}</span><span class="nav-text">${role === "student" && studentNavLabels[n[0]] ? studentNavLabels[n[0]] : n[2]}</span>${n[0] === "reviews" && pendingCount() ? `<span class="count">${pendingCount()}</span>` : '<span class="nav-chevron">›</span>'}</button>`).join("")}</nav><div class="sidebar-bottom"><div class="campus-institute">上海智能教育研究院<br><small>InnoGrad 培养工作空间</small></div><button class="online" data-action="logout">${icon("logout", 16)}<span>退出登录</span></button></div></aside><div class="main"><header class="topbar"><button class="campus-home-tab" data-page="dashboard">首页</button><div class="campus-current-tab">${title}</div><div class="campus-tab-tools"><button data-action="refresh" aria-label="刷新当前页面">${icon("history", 15)}</button><span>${new Date().toLocaleDateString("zh-CN")}</span></div></header><main class="content">${views[page]()}<footer class="footer"><span>InnoGrad · 上海智能教育研究院</span><span>研究生培养与成长管理 · 服务端数据</span></footer></main></div></div>`;
+    `<div class="shell campus-shell ${menu ? "menu-open" : ""}"><header class="campus-masthead"><button class="campus-menu" data-action="menu" aria-label="展开或收起导航">${icon("menu", 24)}</button><a class="campus-brand" href="#dashboard" data-page="dashboard"><span class="campus-seal">${icon("book", 25)}</span><span><strong>InnoGrad</strong><span class="campus-brand-title">研究生培养管理</span><small>上海智能教育研究院</small></span></a><nav class="campus-topnav" aria-label="主导航"><button data-page="dashboard" class="${page === "dashboard" ? "active" : ""}">我的首页</button>${role !== "operator" ? `<button data-page="portraits" class="${page === "portraits" ? "active" : ""}">学业生涯</button><button data-page="alerts" class="${page === "alerts" ? "active" : ""}">消息中心 ${notices ? `<em>${notices}</em>` : ""}</button><button data-page="tasks" class="${page === "tasks" ? "active" : ""}">培养任务</button>` : ""}</nav><form id="global-search" class="searchbox campus-search">${icon("search", 16)}<input aria-label="全局搜索" name="q" placeholder="搜索学生、任务、成果" autocomplete="off"></form><button class="campus-account" data-page="settings" aria-label="当前账号与系统设置"><span class="avatar">${esc(actor().slice(0, 1))}</span><span>${esc(actor())}<small>${roleName()}</small></span></button></header><div class="mobile-scrim" data-action="menu"></div><aside class="sidebar">${sidebar(available, notices)}</aside><div class="main"><header class="topbar"><nav class="campus-crumbs" aria-label="面包屑"><button class="campus-home-tab" data-page="dashboard">首页</button>${parent ? `<span>${parent.label}</span>` : ""}<span class="campus-current-tab" aria-current="page">${title}</span></nav><div class="campus-tab-tools"><button data-action="refresh" aria-label="刷新当前页面">${icon("history", 15)}</button><span>${new Date().toLocaleDateString("zh-CN")}</span></div></header><main class="content">${views[page]()}<footer class="footer"><span>InnoGrad · 上海智能教育研究院</span><span>研究生培养与成长管理 · 服务端数据</span></footer></main></div></div>`;
   const operations = $("#annual-operations");
   if (operations) {
     operations.append(
@@ -944,6 +1012,15 @@ function parseCSV(text) {
   return rows.map((r) => r.map((v) => v.trim().replace(/^\uFEFF/, "")));
 }
 function bind(root = document) {
+  root.querySelectorAll(".sidebar summary").forEach((summary) => {
+    summary.onclick = (event) => {
+      if (!menu || !window.matchMedia("(min-width: 701px)").matches) return;
+      event.preventDefault();
+      menu = false;
+      document.querySelector(".campus-shell").classList.remove("menu-open");
+      summary.parentElement.open = true;
+    };
+  });
   root.querySelectorAll("[data-page]").forEach(
     (b) =>
       (b.onclick = (e) => {

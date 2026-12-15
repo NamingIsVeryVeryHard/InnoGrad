@@ -1,3 +1,4 @@
+const { openSidebarPage } = require("./open-sidebar-page.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const { chromium } = require("playwright");
@@ -95,7 +96,7 @@ async function main() {
     await dialog.getByText("跟进历史").waitFor();
     await close();
 
-    await page.locator('[data-page="papers"].nav').click();
+    await openSidebarPage(page, "papers");
     const papers = await downloadJson(
       page,
       page.locator('[data-action="export:papers"]'),
@@ -109,7 +110,7 @@ async function main() {
     );
     assert.ok(papers.every((record) => Number(record.id.slice(-4)) < 240));
 
-    await page.locator('[data-page="archives"].nav').click();
+    await openSidebarPage(page, "archives");
     await page
       .getByText(/Benchmark correction outside the first page/)
       .waitFor();
