@@ -1,5 +1,18 @@
 # 阶段交付与验收
 
+## 课程交付索引
+
+[课件第 23 页](https://bettermorn.github.io/IntelligentSWEPractice/courseware/23)列出仓库结构。需求文档沿用[第三周提交](https://github.com/NamingIsVeryVeryHard/InnoGrad/tree/d487e7b/docs)的编号。下表把当时的目标与本轮可核实的交付分开。
+
+| 核对项 | 设计或计划 | 当前证据与限制 |
+| --- | --- | --- |
+| 问题与范围 | [问题定义](../docs/requirements/problem_definition.md)、[功能规格](../docs/requirements/functional_spec.md)、[非功能规格](../docs/requirements/nonfunctional_spec.md) | [工作台](../README.md)覆盖在读学生培养。招生和学位审查仍按需求范围看待。 |
+| 用户故事与交互 | [故事地图](../docs/requirements/user_stories.md)、[原型](../docs/software/prototype/README.md) | [年度报告补证](../docs/年度报告疑点分流验收.md)、[教师论文查询](../docs/software/teacher_visual_acceptance.md) |
+| 技术方案 | [调研与选型](../docs/algorithm/research.md)、[系统架构](../docs/software/architecture.md) | [接口定义](../docs/openapi.json)、[画像算法](../docs/algorithm/graduate_portrait.md) |
+| 过程管理 | [沟通计划](../docs/mgmt/communication_mgmt_plan.md)、[风险计划](../docs/mgmt/risk_mgmt_plan.md) | [迭代复盘](../docs/retrospection/README.md)记录变更依据和待验证事项。 |
+| 质量与发布 | [代码质量](../docs/software/code_quality.md)、[代码评审](../docs/software/code_review.md)、[部署](../docs/software/deployment.md) | [安全审查](../docs/software/code_quality_security_09de277.md)记录检查范围和遗留风险。 |
+| 测试 | [单元测试](../tests/unit/)、[集成测试](../tests/integration/)、[智能体用例](../docs/智能体测试用例表.md) | [教师智能体用户测试](../tests/teacher_agent_demo_user_test.md)区分浏览器观察与教师反馈。 |
+
 ## 第一周：问题定义与协作基础
 
 第一周完成项目问题定义、产品描述、仓库说明和基础协作流程。任务通过 [GitHub Issues](https://github.com/NamingIsVeryVeryHard/InnoGrad/issues) 跟踪。
