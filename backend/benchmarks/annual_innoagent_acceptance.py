@@ -273,7 +273,6 @@ def main():
                 "AI_MODE": "innoagent",
                 "AI_BASE_URL": args.agent_url,
                 "REVIEW_WORKFLOW": "agent",
-                "TEACHER_AGENT_MODE": "rules",
             }
         )
         from fastapi.testclient import TestClient

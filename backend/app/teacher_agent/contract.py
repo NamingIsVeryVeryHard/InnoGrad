@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any, Final, Literal, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
-from pydantic.json_schema import models_json_schema
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_serializer, field_validator, model_validator
 
 
 MCP_SERVER = "innograd_teacher"
@@ -59,7 +58,7 @@ ScholarshipDistinctSubject = Literal["applicant", "application", "award_applicat
 ScholarshipSortField = Literal["submitted_at", "student_name", "year"]
 
 MetricUnit = Literal["条", "人", "份", "项"]
-MetricSubject = Literal["paper_record", "student", "applicant", "application", "award_application"]
+MetricSubject = Literal["achievement_record", "paper_record", "student", "applicant", "application", "award_application"]
 MetricKey = Literal[
     # Slice 1: Paper
     "paper_record_count",
@@ -70,6 +69,10 @@ MetricKey = Literal[
     "paper_accepted_student_count",
     "paper_submitted_record_count",
     "paper_submitted_student_count",
+    "software_copyright_record_count", "software_copyright_student_count",
+    "research_project_record_count", "research_project_student_count",
+    "competition_record_count", "competition_student_count",
+    "exchange_record_count", "exchange_student_count",
     # Slice 2: Scholarship (5 frozen metrics)
     "applicant_count",
     "application_count",
@@ -207,6 +210,17 @@ METRIC_CATALOG: Final[dict[MetricKey, MetricDefinition]] = {
 }
 
 
+for domain, label in (("software_copyright", "软著"), ("research_project", "科研项目"),
+                      ("competition", "竞赛"), ("exchange", "学术交流")):
+    for suffix, subject, unit, description in (
+        ("record_count", "achievement_record", "条", "申报记录数"),
+        ("student_count", "student", "人", "去重学生数"),
+    ):
+        key = f"{domain}_{suffix}"
+        METRIC_CATALOG[key] = MetricDefinition(key=key, domain=domain, label=label + description,
+                                               unit=unit, subject=subject, definition=f"筛选后的{label}{description}。")
+
+
 def _check_op_shape(operator: str, value: Any) -> None:
     if operator == "in":
         if not isinstance(value, list) or not (1 <= len(value) <= 50):
@@ -340,7 +354,7 @@ class JournalFilter(_StrictModel):
 class TitleFilter(_StrictModel):
     field: Literal["title"] = "title"
     operator: Literal["contains"] = "contains"
-    value: str = Field(min_length=1, max_length=200)
+    value: str = Field(min_length=1, max_length=300)
 
 
 class HasDoiFilter(_StrictModel):
@@ -402,7 +416,7 @@ class AwardNameFilter(_StrictModel):
 class AwardLevelFilter(_StrictModel):
     field: Literal["award_level"] = "award_level"
     operator: Literal["eq", "in"] = "eq"
-    value: Annotated[str, Field(min_length=1, max_length=60)] | list[Annotated[str, Field(min_length=1, max_length=60)]]
+    value: Annotated[str, Field(min_length=1, max_length=200)] | list[Annotated[str, Field(min_length=1, max_length=200)]]
 
     @model_validator(mode="after")
     def _shape(self) -> AwardLevelFilter:
@@ -437,6 +451,18 @@ ScholarshipFilter = Annotated[
     Field(discriminator="field"),
 ]
 
+class RegistrationNumberFilter(_StrictModel):
+    field: Literal["registration_number"] = "registration_number"
+    operator: Literal["eq"] = "eq"
+    value: str = Field(min_length=1, max_length=64)
+
+
+class OrganizerFilter(_StrictModel):
+    field: Literal["organizer"] = "organizer"
+    operator: Literal["eq"] = "eq"
+    value: str = Field(min_length=1, max_length=300)
+
+
 class RegistrationStatusFilter(_StrictModel):
     field: Literal["registration_status"] = "registration_status"
     operator: Literal["eq"] = "eq"
@@ -457,7 +483,7 @@ class ParticipationModeFilter(_StrictModel):
 
 QueryFilter = Annotated[
     Union[
-        RegistrationStatusFilter, StudentRoleFilter, ParticipationModeFilter,
+        RegistrationStatusFilter, RegistrationNumberFilter, OrganizerFilter, StudentRoleFilter, ParticipationModeFilter,
         PublicationStatusFilter,
         ReviewStatusFilter,
         StudentIdFilter,
@@ -569,7 +595,26 @@ class PaperQuerySpec(_StrictModel):
         return self
 
 
+class ScholarshipFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+    period: str | None = Field(None, min_length=1, max_length=80, description="申报批次，精确匹配。")
+    task_id: str | None = Field(None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
+    title: str | None = Field(None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
+    keyword: str | None = Field(None, min_length=1, max_length=200, description="申请标题或任务标题包含的关键词。")
+    review_status: VisibleReviewStatus | None = Field(None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
+    degree: StudentDegree | None = Field(None, description="学生学位，显式传 null 查询空白学位。")
+    grade: str | None = Field(None, min_length=1, max_length=30, description="学生入学年级，如 2023级，显式传 null 查询空白年级。")
+    major: str | None = Field(None, min_length=1, max_length=100, description="学生专业，显式传 null 查询空白专业。")
+
+
+ScholarshipGroup = Literal["review_status", "task", "title", "degree", "grade", "major"]
+
+
 class ScholarshipQuerySpec(_StrictModel):
+    source: Literal["reserved", "applications"] = "reserved"
+    application_filters: ScholarshipFilters = Field(default_factory=ScholarshipFilters)
+    application_group: ScholarshipGroup | None = None
     domain: Literal["scholarship"] = "scholarship"
     operation: QueryOperation = "aggregate"
     basis: QueryBasis = "submitted_latest"
@@ -581,6 +626,19 @@ class ScholarshipQuerySpec(_StrictModel):
     sort: ScholarshipSort = Field(default_factory=ScholarshipSort)
     page: int = Field(default=1, ge=1, le=500)
     page_size: int = Field(default=50, ge=1, le=100)
+
+    @field_serializer("application_filters")
+    def _explicit_filters(self, filters: ScholarshipFilters) -> dict[str, str | None]:
+        return filters.model_dump(exclude_unset=True)
+
+    @model_validator(mode="after")
+    def _application_query(self):
+        if self.source == "applications" and (
+            self.basis != "submitted_latest" or self.operation == "portrait" or self.time_range or self.group_by
+            or self.distinct_subject == "award_application" or any(f.field != "student_id" for f in self.filters)
+        ):
+            raise ValueError("Unsupported scholarship application query")
+        return self
 
 
 ACHIEVEMENT_FIELDS = {
@@ -609,7 +667,11 @@ class AchievementQuerySpec(_StrictModel):
         date_field, specific = ACHIEVEMENT_FIELDS[self.domain]
         if self.time_range and self.time_range.field != date_field:
             raise ValueError(f"Use {date_field} for {self.domain}")
-        allowed = SUBJECT_FIELDS | {"degree", "major", "year", "review_status", "title", specific}
+        allowed = {*SUBJECT_FIELDS, "degree", "major", "year", "review_status", "title", specific}
+        if self.domain == "competition":
+            allowed.add("organizer")
+        if self.domain == "software_copyright":
+            allowed.add("registration_number")
         for item in self.filters:
             if item.field not in allowed:
                 raise ValueError(f"Invalid filter for {self.domain}")
@@ -655,19 +717,6 @@ class QueryPatch(_StrictModel):
         if unknown:
             raise ValueError(f"unknown filter fields in remove_filter_fields: {unknown}")
         return list(dict.fromkeys(fields))
-
-
-def export_paper_tool_input_schema() -> dict[str, Any]:
-    models = {"spec": PaperQuerySpec, "patch": QueryPatch}
-    refs, definitions = models_json_schema([(model, "validation") for model in models.values()], by_alias=True)
-    return {
-        "type": "object",
-        "properties": {name: refs[(model, "validation")] for name, model in models.items()},
-        "additionalProperties": False,
-        "minProperties": 1,
-        "maxProperties": 1,
-        **definitions,
-    }
 
 
 class ReplaceSpecAction(_StrictModel):
@@ -898,6 +947,10 @@ class StudentSummaryItem(_StrictModel):
 class ScholarshipRecordItem(_StrictModel):
     item_kind: Literal["scholarship_record"] = "scholarship_record"
     application_id: str
+    title: str | None = None
+    task_id: str | None = None
+    task_title: str | None = None
+    total: float | None = None
     campaign_year: str
     award_names: list[str] = Field(default_factory=list)
     student_id: str

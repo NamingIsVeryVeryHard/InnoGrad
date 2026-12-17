@@ -57,8 +57,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -75,6 +77,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -269,13 +277,13 @@
           "value": {
             "anyOf": [
               {
-                "maxLength": 60,
+                "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
               },
               {
                 "items": {
-                  "maxLength": 60,
+                  "maxLength": 200,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -557,6 +565,34 @@
           "value"
         ],
         "title": "MajorFilter",
+        "type": "object"
+      },
+      "OrganizerFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "organizer",
+            "default": "organizer",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "OrganizerFilter",
         "type": "object"
       },
       "PaperQuerySpec": {
@@ -871,6 +907,34 @@
         "title": "PublicationStatusFilter",
         "type": "object"
       },
+      "RegistrationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_number",
+            "default": "registration_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationNumberFilter",
+        "type": "object"
+      },
       "RegistrationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -953,9 +1017,175 @@
         "title": "ReviewStatusFilter",
         "type": "object"
       },
+      "ScholarshipFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申报批次，精确匹配。",
+            "title": "Period"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "任务 ID，显式传 null 查询未关联任务的申请。",
+            "title": "Task Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。",
+            "title": "Title"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申请标题或任务标题包含的关键词。",
+            "title": "Keyword"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending_review",
+                  "returned",
+                  "approved",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "按申请当前审核状态筛选，省略时查询所有已提交申请。",
+            "title": "Review Status"
+          },
+          "degree": {
+            "anyOf": [
+              {
+                "enum": [
+                  "博士",
+                  "硕士",
+                  "未标注"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生学位，显式传 null 查询空白学位。",
+            "title": "Degree"
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生入学年级，如 2023级，显式传 null 查询空白年级。",
+            "title": "Grade"
+          },
+          "major": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生专业，显式传 null 查询空白专业。",
+            "title": "Major"
+          }
+        },
+        "title": "ScholarshipFilters",
+        "type": "object"
+      },
       "ScholarshipQuerySpec": {
         "additionalProperties": false,
         "properties": {
+          "source": {
+            "default": "reserved",
+            "enum": [
+              "reserved",
+              "applications"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "application_filters": {
+            "$ref": "#/$defs/ScholarshipFilters"
+          },
+          "application_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "review_status",
+                  "task",
+                  "title",
+                  "degree",
+                  "grade",
+                  "major"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Application Group"
+          },
           "domain": {
             "const": "scholarship",
             "default": "scholarship",
@@ -1387,7 +1617,7 @@
             "type": "string"
           },
           "value": {
-            "maxLength": 200,
+            "maxLength": 300,
             "minLength": 1,
             "title": "Value",
             "type": "string"
@@ -1523,8 +1753,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -1541,6 +1773,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -1844,13 +2082,13 @@
           "value": {
             "anyOf": [
               {
-                "maxLength": 60,
+                "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
               },
               {
                 "items": {
-                  "maxLength": 60,
+                  "maxLength": 200,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -2526,6 +2764,14 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "software_copyright_record_count",
+              "software_copyright_student_count",
+              "research_project_record_count",
+              "research_project_student_count",
+              "competition_record_count",
+              "competition_student_count",
+              "exchange_record_count",
+              "exchange_student_count",
               "applicant_count",
               "application_count",
               "award_application_count",
@@ -2556,6 +2802,7 @@
           },
           "subject": {
             "enum": [
+              "achievement_record",
               "paper_record",
               "student",
               "applicant",
@@ -2600,6 +2847,34 @@
           "subject"
         ],
         "title": "MetricCard",
+        "type": "object"
+      },
+      "OrganizerFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "organizer",
+            "default": "organizer",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "OrganizerFilter",
         "type": "object"
       },
       "Pagination": {
@@ -3494,8 +3769,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -3512,6 +3789,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -3723,6 +4006,34 @@
         "title": "QueryPatch",
         "type": "object"
       },
+      "RegistrationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_number",
+            "default": "registration_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationNumberFilter",
+        "type": "object"
+      },
       "RegistrationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -3863,9 +4174,175 @@
         "title": "ReviewStatusFilter",
         "type": "object"
       },
+      "ScholarshipFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申报批次，精确匹配。",
+            "title": "Period"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "任务 ID，显式传 null 查询未关联任务的申请。",
+            "title": "Task Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。",
+            "title": "Title"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申请标题或任务标题包含的关键词。",
+            "title": "Keyword"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending_review",
+                  "returned",
+                  "approved",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "按申请当前审核状态筛选，省略时查询所有已提交申请。",
+            "title": "Review Status"
+          },
+          "degree": {
+            "anyOf": [
+              {
+                "enum": [
+                  "博士",
+                  "硕士",
+                  "未标注"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生学位，显式传 null 查询空白学位。",
+            "title": "Degree"
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生入学年级，如 2023级，显式传 null 查询空白年级。",
+            "title": "Grade"
+          },
+          "major": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生专业，显式传 null 查询空白专业。",
+            "title": "Major"
+          }
+        },
+        "title": "ScholarshipFilters",
+        "type": "object"
+      },
       "ScholarshipQuerySpec": {
         "additionalProperties": false,
         "properties": {
+          "source": {
+            "default": "reserved",
+            "enum": [
+              "reserved",
+              "applications"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "application_filters": {
+            "$ref": "#/$defs/ScholarshipFilters"
+          },
+          "application_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "review_status",
+                  "task",
+                  "title",
+                  "degree",
+                  "grade",
+                  "major"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Application Group"
+          },
           "domain": {
             "const": "scholarship",
             "default": "scholarship",
@@ -4030,6 +4507,54 @@
           "application_id": {
             "title": "Application Id",
             "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Title"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total"
           },
           "campaign_year": {
             "title": "Campaign Year",
@@ -4614,7 +5139,7 @@
             "type": "string"
           },
           "value": {
-            "maxLength": 200,
+            "maxLength": 300,
             "minLength": 1,
             "title": "Value",
             "type": "string"
@@ -4899,8 +5424,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -4917,6 +5444,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -5111,13 +5644,13 @@
           "value": {
             "anyOf": [
               {
-                "maxLength": 60,
+                "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
               },
               {
                 "items": {
-                  "maxLength": 60,
+                  "maxLength": 200,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -5460,6 +5993,34 @@
           "message"
         ],
         "title": "NaturalLanguageTurnInput",
+        "type": "object"
+      },
+      "OrganizerFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "organizer",
+            "default": "organizer",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "OrganizerFilter",
         "type": "object"
       },
       "PaperQuerySpec": {
@@ -5847,8 +6408,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -5865,6 +6428,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -6076,6 +6645,34 @@
         "title": "QueryPatch",
         "type": "object"
       },
+      "RegistrationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_number",
+            "default": "registration_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationNumberFilter",
+        "type": "object"
+      },
       "RegistrationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -6158,9 +6755,175 @@
         "title": "ReviewStatusFilter",
         "type": "object"
       },
+      "ScholarshipFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申报批次，精确匹配。",
+            "title": "Period"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "任务 ID，显式传 null 查询未关联任务的申请。",
+            "title": "Task Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。",
+            "title": "Title"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申请标题或任务标题包含的关键词。",
+            "title": "Keyword"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending_review",
+                  "returned",
+                  "approved",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "按申请当前审核状态筛选，省略时查询所有已提交申请。",
+            "title": "Review Status"
+          },
+          "degree": {
+            "anyOf": [
+              {
+                "enum": [
+                  "博士",
+                  "硕士",
+                  "未标注"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生学位，显式传 null 查询空白学位。",
+            "title": "Degree"
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生入学年级，如 2023级，显式传 null 查询空白年级。",
+            "title": "Grade"
+          },
+          "major": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生专业，显式传 null 查询空白专业。",
+            "title": "Major"
+          }
+        },
+        "title": "ScholarshipFilters",
+        "type": "object"
+      },
       "ScholarshipQuerySpec": {
         "additionalProperties": false,
         "properties": {
+          "source": {
+            "default": "reserved",
+            "enum": [
+              "reserved",
+              "applications"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "application_filters": {
+            "$ref": "#/$defs/ScholarshipFilters"
+          },
+          "application_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "review_status",
+                  "task",
+                  "title",
+                  "degree",
+                  "grade",
+                  "major"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Application Group"
+          },
           "domain": {
             "const": "scholarship",
             "default": "scholarship",
@@ -6639,7 +7402,7 @@
             "type": "string"
           },
           "value": {
-            "maxLength": 200,
+            "maxLength": 300,
             "minLength": 1,
             "title": "Value",
             "type": "string"
@@ -6796,8 +7559,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -6814,6 +7579,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -7117,13 +7888,13 @@
           "value": {
             "anyOf": [
               {
-                "maxLength": 60,
+                "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
               },
               {
                 "items": {
-                  "maxLength": 60,
+                  "maxLength": 200,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -7799,6 +8570,14 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "software_copyright_record_count",
+              "software_copyright_student_count",
+              "research_project_record_count",
+              "research_project_student_count",
+              "competition_record_count",
+              "competition_student_count",
+              "exchange_record_count",
+              "exchange_student_count",
               "applicant_count",
               "application_count",
               "award_application_count",
@@ -7829,6 +8608,7 @@
           },
           "subject": {
             "enum": [
+              "achievement_record",
               "paper_record",
               "student",
               "applicant",
@@ -7873,6 +8653,34 @@
           "subject"
         ],
         "title": "MetricCard",
+        "type": "object"
+      },
+      "OrganizerFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "organizer",
+            "default": "organizer",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "OrganizerFilter",
         "type": "object"
       },
       "Pagination": {
@@ -8767,8 +9575,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -8785,6 +9595,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -8994,6 +9810,34 @@
           }
         },
         "title": "QueryPatch",
+        "type": "object"
+      },
+      "RegistrationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_number",
+            "default": "registration_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationNumberFilter",
         "type": "object"
       },
       "RegistrationStatusFilter": {
@@ -9309,9 +10153,175 @@
         "title": "ReviewStatusFilter",
         "type": "object"
       },
+      "ScholarshipFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申报批次，精确匹配。",
+            "title": "Period"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "任务 ID，显式传 null 查询未关联任务的申请。",
+            "title": "Task Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。",
+            "title": "Title"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申请标题或任务标题包含的关键词。",
+            "title": "Keyword"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending_review",
+                  "returned",
+                  "approved",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "按申请当前审核状态筛选，省略时查询所有已提交申请。",
+            "title": "Review Status"
+          },
+          "degree": {
+            "anyOf": [
+              {
+                "enum": [
+                  "博士",
+                  "硕士",
+                  "未标注"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生学位，显式传 null 查询空白学位。",
+            "title": "Degree"
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生入学年级，如 2023级，显式传 null 查询空白年级。",
+            "title": "Grade"
+          },
+          "major": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生专业，显式传 null 查询空白专业。",
+            "title": "Major"
+          }
+        },
+        "title": "ScholarshipFilters",
+        "type": "object"
+      },
       "ScholarshipQuerySpec": {
         "additionalProperties": false,
         "properties": {
+          "source": {
+            "default": "reserved",
+            "enum": [
+              "reserved",
+              "applications"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "application_filters": {
+            "$ref": "#/$defs/ScholarshipFilters"
+          },
+          "application_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "review_status",
+                  "task",
+                  "title",
+                  "degree",
+                  "grade",
+                  "major"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Application Group"
+          },
           "domain": {
             "const": "scholarship",
             "default": "scholarship",
@@ -9476,6 +10486,54 @@
           "application_id": {
             "title": "Application Id",
             "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Title"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total"
           },
           "campaign_year": {
             "title": "Campaign Year",
@@ -10060,7 +11118,7 @@
             "type": "string"
           },
           "value": {
-            "maxLength": 200,
+            "maxLength": 300,
             "minLength": 1,
             "title": "Value",
             "type": "string"
@@ -10425,8 +11483,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -10443,6 +11503,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -10746,13 +11812,13 @@
           "value": {
             "anyOf": [
               {
-                "maxLength": 60,
+                "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
               },
               {
                 "items": {
-                  "maxLength": 60,
+                  "maxLength": 200,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -11491,6 +12557,14 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "software_copyright_record_count",
+              "software_copyright_student_count",
+              "research_project_record_count",
+              "research_project_student_count",
+              "competition_record_count",
+              "competition_student_count",
+              "exchange_record_count",
+              "exchange_student_count",
               "applicant_count",
               "application_count",
               "award_application_count",
@@ -11521,6 +12595,7 @@
           },
           "subject": {
             "enum": [
+              "achievement_record",
               "paper_record",
               "student",
               "applicant",
@@ -11565,6 +12640,34 @@
           "subject"
         ],
         "title": "MetricCard",
+        "type": "object"
+      },
+      "OrganizerFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "organizer",
+            "default": "organizer",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "OrganizerFilter",
         "type": "object"
       },
       "Pagination": {
@@ -12459,8 +13562,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -12477,6 +13582,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -12686,6 +13797,34 @@
           }
         },
         "title": "QueryPatch",
+        "type": "object"
+      },
+      "RegistrationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_number",
+            "default": "registration_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationNumberFilter",
         "type": "object"
       },
       "RegistrationStatusFilter": {
@@ -13001,9 +14140,175 @@
         "title": "ReviewStatusFilter",
         "type": "object"
       },
+      "ScholarshipFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申报批次，精确匹配。",
+            "title": "Period"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "任务 ID，显式传 null 查询未关联任务的申请。",
+            "title": "Task Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。",
+            "title": "Title"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申请标题或任务标题包含的关键词。",
+            "title": "Keyword"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending_review",
+                  "returned",
+                  "approved",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "按申请当前审核状态筛选，省略时查询所有已提交申请。",
+            "title": "Review Status"
+          },
+          "degree": {
+            "anyOf": [
+              {
+                "enum": [
+                  "博士",
+                  "硕士",
+                  "未标注"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生学位，显式传 null 查询空白学位。",
+            "title": "Degree"
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生入学年级，如 2023级，显式传 null 查询空白年级。",
+            "title": "Grade"
+          },
+          "major": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生专业，显式传 null 查询空白专业。",
+            "title": "Major"
+          }
+        },
+        "title": "ScholarshipFilters",
+        "type": "object"
+      },
       "ScholarshipQuerySpec": {
         "additionalProperties": false,
         "properties": {
+          "source": {
+            "default": "reserved",
+            "enum": [
+              "reserved",
+              "applications"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "application_filters": {
+            "$ref": "#/$defs/ScholarshipFilters"
+          },
+          "application_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "review_status",
+                  "task",
+                  "title",
+                  "degree",
+                  "grade",
+                  "major"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Application Group"
+          },
           "domain": {
             "const": "scholarship",
             "default": "scholarship",
@@ -13168,6 +14473,54 @@
           "application_id": {
             "title": "Application Id",
             "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Title"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total"
           },
           "campaign_year": {
             "title": "Campaign Year",
@@ -13752,7 +15105,7 @@
             "type": "string"
           },
           "value": {
-            "maxLength": 200,
+            "maxLength": 300,
             "minLength": 1,
             "title": "Value",
             "type": "string"
@@ -14078,8 +15431,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -14096,6 +15451,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -14290,13 +15651,13 @@
           "value": {
             "anyOf": [
               {
-                "maxLength": 60,
+                "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
               },
               {
                 "items": {
-                  "maxLength": 60,
+                  "maxLength": 200,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -14630,6 +15991,34 @@
           "value"
         ],
         "title": "MajorFilter",
+        "type": "object"
+      },
+      "OrganizerFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "organizer",
+            "default": "organizer",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "OrganizerFilter",
         "type": "object"
       },
       "PaperQuerySpec": {
@@ -15036,8 +16425,10 @@
                   "has_doi": "#/$defs/HasDoiFilter",
                   "journal": "#/$defs/JournalFilter",
                   "major": "#/$defs/MajorFilter",
+                  "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
+                  "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
                   "review_status": "#/$defs/ReviewStatusFilter",
                   "simulation": "#/$defs/SimulationFilter",
@@ -15054,6 +16445,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/RegistrationNumberFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrganizerFilter"
                 },
                 {
                   "$ref": "#/$defs/StudentRoleFilter"
@@ -15265,6 +16662,34 @@
         "title": "QueryPatch",
         "type": "object"
       },
+      "RegistrationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "registration_number",
+            "default": "registration_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "RegistrationNumberFilter",
+        "type": "object"
+      },
       "RegistrationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -15388,9 +16813,175 @@
         "title": "ReviewStatusFilter",
         "type": "object"
       },
+      "ScholarshipFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申报批次，精确匹配。",
+            "title": "Period"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "任务 ID，显式传 null 查询未关联任务的申请。",
+            "title": "Task Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。",
+            "title": "Title"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "申请标题或任务标题包含的关键词。",
+            "title": "Keyword"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending_review",
+                  "returned",
+                  "approved",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "按申请当前审核状态筛选，省略时查询所有已提交申请。",
+            "title": "Review Status"
+          },
+          "degree": {
+            "anyOf": [
+              {
+                "enum": [
+                  "博士",
+                  "硕士",
+                  "未标注"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生学位，显式传 null 查询空白学位。",
+            "title": "Degree"
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生入学年级，如 2023级，显式传 null 查询空白年级。",
+            "title": "Grade"
+          },
+          "major": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "学生专业，显式传 null 查询空白专业。",
+            "title": "Major"
+          }
+        },
+        "title": "ScholarshipFilters",
+        "type": "object"
+      },
       "ScholarshipQuerySpec": {
         "additionalProperties": false,
         "properties": {
+          "source": {
+            "default": "reserved",
+            "enum": [
+              "reserved",
+              "applications"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "application_filters": {
+            "$ref": "#/$defs/ScholarshipFilters"
+          },
+          "application_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "review_status",
+                  "task",
+                  "title",
+                  "degree",
+                  "grade",
+                  "major"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Application Group"
+          },
           "domain": {
             "const": "scholarship",
             "default": "scholarship",
@@ -15822,7 +17413,7 @@
             "type": "string"
           },
           "value": {
-            "maxLength": 200,
+            "maxLength": 300,
             "minLength": 1,
             "title": "Value",
             "type": "string"
@@ -16039,6 +17630,70 @@
       "unit": "份",
       "subject": "application",
       "definition": "当前状态为待补正（returned）的申请记录数。"
+    },
+    "software_copyright_record_count": {
+      "key": "software_copyright_record_count",
+      "domain": "software_copyright",
+      "label": "软著申报记录数",
+      "unit": "条",
+      "subject": "achievement_record",
+      "definition": "筛选后的软著申报记录数。"
+    },
+    "software_copyright_student_count": {
+      "key": "software_copyright_student_count",
+      "domain": "software_copyright",
+      "label": "软著去重学生数",
+      "unit": "人",
+      "subject": "student",
+      "definition": "筛选后的软著去重学生数。"
+    },
+    "research_project_record_count": {
+      "key": "research_project_record_count",
+      "domain": "research_project",
+      "label": "科研项目申报记录数",
+      "unit": "条",
+      "subject": "achievement_record",
+      "definition": "筛选后的科研项目申报记录数。"
+    },
+    "research_project_student_count": {
+      "key": "research_project_student_count",
+      "domain": "research_project",
+      "label": "科研项目去重学生数",
+      "unit": "人",
+      "subject": "student",
+      "definition": "筛选后的科研项目去重学生数。"
+    },
+    "competition_record_count": {
+      "key": "competition_record_count",
+      "domain": "competition",
+      "label": "竞赛申报记录数",
+      "unit": "条",
+      "subject": "achievement_record",
+      "definition": "筛选后的竞赛申报记录数。"
+    },
+    "competition_student_count": {
+      "key": "competition_student_count",
+      "domain": "competition",
+      "label": "竞赛去重学生数",
+      "unit": "人",
+      "subject": "student",
+      "definition": "筛选后的竞赛去重学生数。"
+    },
+    "exchange_record_count": {
+      "key": "exchange_record_count",
+      "domain": "exchange",
+      "label": "学术交流申报记录数",
+      "unit": "条",
+      "subject": "achievement_record",
+      "definition": "筛选后的学术交流申报记录数。"
+    },
+    "exchange_student_count": {
+      "key": "exchange_student_count",
+      "domain": "exchange",
+      "label": "学术交流去重学生数",
+      "unit": "人",
+      "subject": "student",
+      "definition": "筛选后的学术交流去重学生数。"
     }
   },
   "mocks": {

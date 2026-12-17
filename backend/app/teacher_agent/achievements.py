@@ -10,7 +10,7 @@ from ..submissions.forms import submission_display_title
 from ..db import now
 from ..access import scope_ids
 from .contract import (
-    AchievementRecordItem, EvidenceLinks, EvidenceSource, ResultEnvelope, ResultSummary,
+    METRIC_CATALOG, AchievementQuerySpec, AchievementRecordItem, AchievementTimeRange, MetricCard, EvidenceLinks, EvidenceSource, ResultEnvelope, ResultSummary,
     ISO_DATE_PATTERN, DegreeFilter, MajorFilter, Pagination, ReviewStatusFilter, StudentDegree,
     VisibleReviewStatus, YearFilter,
 )
@@ -131,6 +131,18 @@ ACHIEVEMENT_TOOLS = {
 }
 
 
+def achievement_spec(category, params):
+    bounds = params.date_bounds()
+    values = params.model_dump(exclude={"year", "date_from", "date_to", "page", "page_size"}, exclude_none=True)
+    fields = {"grade": "year", "keyword": "title"}
+    return AchievementQuerySpec(
+        domain=category.kind, page=params.page, page_size=params.page_size,
+        basis="current_effective_archives" if params.review_status in (None, "archived") else "submitted_latest",
+        time_range=AchievementTimeRange(field=category.date_field, date_from=bounds[0], date_to=bounds[1]) if bounds else None,
+        filters=[{"field": fields.get(key, key), "value": value} for key, value in values.items()],
+    )
+
+
 def list_achievements(session, user, category, params, base_url):
     data_as_of = now()
     effective = params.review_status in (None, "archived")
@@ -244,7 +256,12 @@ def achievement_result(session, user, spec, scope, run_id, stamp, recomputed):
         ))
     count = len(matches)
     students = len({row.Submission.student_id for _, row in matches})
+    metrics = []
+    for suffix, value in (("record_count", count), ("student_count", students)):
+        metric = METRIC_CATALOG[f"{spec.domain}_{suffix}"]
+        metrics.append(MetricCard(key=metric.key, label=metric.label, unit=metric.unit, subject=metric.subject, value=value))
     summary = ResultSummary(
+        metrics=metrics,
         headline=f"{category.label}共 {count} 条，涉及 {students} 名学生。",
         data_as_of=stamp, basis=spec.basis, scope_student_count=len(scope), scope_recomputed=recomputed,
         notice=f"按{category.date_label}筛选和排序，按申报记录计数，同一成果的多人申报分别计算。",

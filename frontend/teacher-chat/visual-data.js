@@ -18,15 +18,26 @@ const groupFields = new Set([
 ]);
 
 function mapItem(item, titleCounts) {
-  const dateField = publicationDates[item.publication_status] || "status_date";
-  const date = item[dateField] || item.status_date || item.latest_status_date;
+  const dateField =
+    item.date_field ||
+    (item.application_id
+      ? "submitted_at"
+      : publicationDates[item.publication_status]) ||
+    "status_date";
+  const date =
+    item.fields?.[dateField] ||
+    item[dateField] ||
+    item.status_date ||
+    item.latest_status_date;
   return {
-    statusLabel: formatValue(item.publication_status),
+    statusLabel: formatValue(
+      item.application_status ?? item.publication_status ?? item.review_status,
+    ),
     dateLabel: date ? `${labelFor(dateField)} ${formatDate(date)}` : "",
     submission_date: item.submission_date ?? "",
     acceptance_date: item.acceptance_date ?? "",
     publication_date: item.publication_date ?? "",
-    submissionId: item.submission_id || "",
+    submissionId: item.submission_id || item.application_id || "",
     studentId: item.student_id || "",
     studentName: item.student_name || "未标注学生",
     title: item.title || "",
@@ -93,9 +104,13 @@ export function buildVisualData(results) {
     runs: results.map((result) => {
       const query = result.applied_query ?? {};
       const summary = result.summary ?? {};
-      const items = (result.items ?? []).filter(
-        ({ item_kind }) =>
-          item_kind === "paper_record" || item_kind === "student_summary",
+      const items = (result.items ?? []).filter(({ item_kind }) =>
+        [
+          "paper_record",
+          "student_summary",
+          "achievement_record",
+          "scholarship_record",
+        ].includes(item_kind),
       );
       const titleCounts = new Map();
       for (const { title } of items) {

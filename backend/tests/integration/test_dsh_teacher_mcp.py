@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.db import Audit, LoginSession, QueryRun, User
 from app.access import relation
 from app.seed_scenarios import ident, seed_scenarios
-from app.teacher_agent.dsh_tools import call_tool
+from app.teacher_agent.mcp_tools import call_tool
 from test_teacher_agent_mcp import rpc
 from test_workflow import env
 
@@ -71,7 +71,7 @@ def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env
     cohort.headers["MCP-Protocol-Version"] = handshake.json()["result"]["protocolVersion"]
     discovery = rpc(cohort, "tools/list").json()["result"]["tools"]
     assert {tool["name"] for tool in discovery} == {
-        "summarize_papers", "list_papers", "get_student_portrait", "list_software_copyrights",
+        "query_papers", "summarize_papers", "list_papers", "get_student_portrait", "list_software_copyrights",
         "list_research_projects", "list_competitions", "list_academic_exchanges",
         "summarize_scholarships", "list_scholarships",
     }

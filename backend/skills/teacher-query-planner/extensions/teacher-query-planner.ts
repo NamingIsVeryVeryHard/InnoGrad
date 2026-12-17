@@ -4,8 +4,19 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 const proxyTool = "mcp";
 const server = "innograd_teacher";
-const domainTool = "query_papers";
-const invalidArguments = "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串，并且只含一个 spec 或 patch 对象。";
+const domainTools = new Set([
+	"query_papers",
+	"summarize_papers",
+	"list_papers",
+	"get_student_portrait",
+	"list_software_copyrights",
+	"list_research_projects",
+	"list_competitions",
+	"list_academic_exchanges",
+	"summarize_scholarships",
+	"list_scholarships",
+]);
+const invalidArguments = "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串。";
 
 type Binding = {
 	session: string;
@@ -16,7 +27,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function queryArguments(value: unknown): Record<string, unknown> | undefined {
+function queryArguments(tool: string, value: unknown): Record<string, unknown> | undefined {
 	let decoded = value;
 	if (typeof value === "string") {
 		try {
@@ -25,7 +36,9 @@ function queryArguments(value: unknown): Record<string, unknown> | undefined {
 			return;
 		}
 	}
-	return isRecord(decoded) ? decoded : undefined;
+	if (!isRecord(decoded)) return;
+	if (tool === "query_papers" && (Object.keys(decoded).length !== 1 || !isRecord(decoded.spec))) return;
+	return decoded;
 }
 
 function origin(context: ExtensionContext) {
@@ -86,8 +99,8 @@ export default function (pi: ExtensionAPI) {
 		const input: unknown = event.input;
 		if (event.toolName === proxyTool && binding && binding.session === origin(context)
 			&& isRecord(input) && Object.keys(input).sort().join(",") === "args,server,tool"
-			&& input.server === server && input.tool === domainTool) {
-			const args = queryArguments(input.args);
+			&& input.server === server && typeof input.tool === "string" && domainTools.has(input.tool)) {
+			const args = queryArguments(input.tool, input.args);
 			if (!args) return { block: true, reason: invalidArguments };
 			input.args = args;
 			return;

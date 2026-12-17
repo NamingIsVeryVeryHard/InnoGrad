@@ -21,18 +21,18 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
 from .contract import (
-    UNSUPPORTED_DOMAIN_MESSAGE,
-    AgentResultViewChangedError, ChatReplyAction, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
+    ACHIEVEMENT_FIELDS, AgentResultViewChangedError, ChatReplyAction, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
     ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError, PaperQuerySpec,
-    PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, PublicationStatusFilter,
-    QueryPatch, ReplaceSpecAction, ResourceNotFoundError, ResultEnvelope, RetryableToolInputError,
+    PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError,
+    ReplaceSpecAction, ResourceNotFoundError, ResultEnvelope, RetryableToolInputError,
     TeacherAgentError, TurnBudget, TurnResponse, TurnTimelineItem, UnsupportedAction, apply_patch, validate_query_spec,
 )
-from .planner import PlanRequest, RuleQueryPlanner, achievement_domain, build_planner, requests_only_published, requests_scholarship
+from .planner import PlanRequest, build_planner
+from .mcp_tools import tool_spec
 from .privacy import (
-    SELECTED_STUDENT, agent_clarification_subjects, agent_tool_view, extract_visual_artifact, free_text_filter,
+    SELECTED_STUDENT, agent_clarification_subjects, agent_tool_view, extract_visual_artifact, has_free_text,
     planner_view, prepare_agent_question, prepare_question, render_agent_response, resolve_agent_spec, resolve_subjects,
-    safe_agent_clarification, safe_language, student_ids, subject_filter, with_subject,
+    safe_agent_clarification, student_ids, subject_filter, with_subject,
 )
 from .queries import materialize, roster
 from .query_runs import owned_record, query_notice, query_scope, record_run
@@ -51,7 +51,6 @@ class ActiveTurnGrant:
     call_ids: list[str] = field(default_factory=list)
     tool_failures: int = 0
     clarification_subjects: list[str] | None = None
-    only_published: bool = False
 
     @property
     def query_count(self) -> int:
@@ -201,7 +200,7 @@ def _stored_view(raw, scope, original_digest):
     ids, digest = scope
     if digest == original_digest:
         return spec
-    if any(free_text_filter(item) for item in spec.filters):
+    if has_free_text(spec):
         raise ResourceNotFoundError("查询范围已变更，请重新设置筛选")
     selected = student_ids(spec)
     if selected and not set(selected) <= ids:
@@ -265,17 +264,15 @@ def _timeline(turn, spec=None, *, revoked=False, clarification=None):
 
 def _run_result(session, user, run, scope):
     spec = _stored_view(run.applied_query, scope, run.scope_digest)
-    result = (materialize(session, user, spec, run_id=run.id, data_as_of=now(),
-                          scope_recomputed=scope[1] != run.scope_digest)
-              if spec.domain != "scholarship" else query_notice("unsupported_domain"))
+    result = materialize(session, user, spec, run_id=run.id, data_as_of=now(),
+                         scope_recomputed=scope[1] != run.scope_digest)
     return result.model_copy(update={"conversation_id": run.conversation_id, "turn_id": run.turn_id,
                                      "query_run_id": run.id})
 
 
-_TOOL_ARGUMENTS = "请提供且仅提供 spec 或 patch。"
-_TOOL_RETRIES_EXHAUSTED = "论文查询参数纠错次数已用完"
+_TOOL_RETRIES_EXHAUSTED = "查询参数纠错次数已用完"
 _SELECT_STUDENT = "请选择一位学生查看画像。"
-_RESULT_VIEW_CHANGED = "查询期间论文数据已变化，请重新提问"
+_RESULT_VIEW_CHANGED = "查询期间数据已变化，请重新提问"
 _SAFE_VALIDATION_REASONS = {
     "filtering pending_review/returned requires basis='submitted_latest'",
     "time_range.field='archived_at' requires basis='current_effective_archives'",
@@ -308,29 +305,14 @@ def _tool_validation_message(argument, error):
     return "；".join(dict.fromkeys(messages))
 
 
-def _parse_tool_query(body: dict[str, object], previous, *, only_published: bool) -> tuple[PaperQuerySpec, str | None]:
-    if set(body) not in ({"spec"}, {"patch"}):
-        raise RetryableToolInputError(_TOOL_ARGUMENTS)
-    argument, data = next(iter(body.items()))
+def _parse_tool_query(name, body):
     try:
-        if argument == "spec":
-            spec = PaperQuerySpec.model_validate(data)
-            filters = spec.filters
-        else:
-            patch = QueryPatch.model_validate(data)
-            spec = apply_patch(previous or PaperQuerySpec(), patch)
-            filters = patch.set_filters
-        if only_published and spec.operation != "portrait" and not any(
-            isinstance(item, PublicationStatusFilter) for item in spec.filters
-        ):
-            spec = PaperQuerySpec.model_validate({
-                **spec.model_dump(), "filters": [*spec.filters, PublicationStatusFilter(value="published")],
-            })
+        spec = tool_spec(name, body)
     except ValidationError as error:
-        raise RetryableToolInputError(_tool_validation_message(argument, error)) from None
+        raise RetryableToolInputError(_tool_validation_message(name, error)) from None
     except ValueError:
-        raise RetryableToolInputError("patch 中的筛选条件与当前查询不兼容。") from None
-    explicit_id = next((item.value for item in filters if item.field == "student_id"
+        raise RetryableToolInputError("请检查查询参数和筛选条件。") from None
+    explicit_id = next((item.value for item in spec.filters if item.field == "student_id"
                         and item.operator == "eq" and item.value != SELECTED_STUDENT), None)
     return spec, explicit_id
 
@@ -365,7 +347,11 @@ class TeacherQueryEngine:
 
         def write(session, user):
             visible, digest = query_scope(session, user)
-            safe_title = safe_language(title) if title else None
+            safe_title = None
+            if title:
+                cleaned, selected = prepare_question(title, roster(session, visible))
+                if not selected:
+                    safe_title = cleaned
             conversation = QueryConversation(id=uid(), teacher_id=user.id, title=safe_title or
                                              ("奖学金查询" if domain == "scholarship" else "成果查询"),
                                              active_domain=domain, scope_digest_snapshot=digest,
@@ -495,9 +481,8 @@ class TeacherQueryEngine:
         entry = request.input
         parent_run_id = entry.parent_run_id if entry.mode == "drilldown_patch" else None
         selected, question, ambiguous, domain = [], None, [], "paper"
-        requested_domain = None
         agent_mode = False
-        freeform = getattr(self.planner, "freeform_chat", False) is True
+        freeform = False
         dialogue_history = ()
         with self.sessions() as session:
             user = _user(session, actor)
@@ -522,49 +507,30 @@ class TeacherQueryEngine:
                 if entry.mode == "drilldown_patch":
                     raise
             if entry.mode == "natural_language":
-                if not freeform and requests_scholarship(entry.message):
-                    requested_domain = "scholarship"
+                students = roster(session, scope[0])
+                agent_mode = self.planner.mode == "innoagent"
+                if agent_mode:
+                    question, selected = prepare_agent_question(entry.message, students)
+                    ambiguous = agent_clarification_subjects(entry.message, students)
                 else:
-                    agent_mode = self.planner.mode == "innoagent" and domain != "scholarship"
-                    students = roster(session, scope[0])
-                    if agent_mode and achievement_domain(entry.message, previous):
-                        agent_mode = False
-                    if agent_mode:
-                        question, selected = prepare_agent_question(entry.message, students)
-                    else:
-                        question, selected = prepare_question(entry.message, students, freeform=freeform)
+                    question, selected = prepare_question(entry.message, students)
+                    freeform = getattr(self.planner, "freeform_chat", False) is True
                     if freeform:
                         dialogue_history = tuple(
                             (item["user_message"], item["assistant_message"])
                             for item in conversation.turns_json[-6:]
                             if item.get("assistant_message")
                         )
-                    if agent_mode:
-                        ambiguous = agent_clarification_subjects(entry.message, students)
         if question and agent_mode:
-            if previous and previous.domain != "paper":
-                previous = None
             return self._agent_turn(actor, conversation_id, record, version, scope[1], previous, selected, ambiguous, question)
         trace = {"mode": "direct", "action": "direct"}
         if entry.mode == "structured_spec":
             action, label = ReplaceSpecAction(spec=entry.spec), "结构化查询"
         elif entry.mode == "drilldown_patch":
             action, label = PatchSpecAction(patch=entry.patch), "筛选查询"
-        elif requested_domain or (domain == "scholarship" and self.planner.mode == "innoagent"):
-            action = UnsupportedAction(requested_domain=requested_domain or domain, message=UNSUPPORTED_DOMAIN_MESSAGE)
-            label = "未开放领域"
-        elif (selected and question and self.planner.mode == "chat" and
-              "".join(question.split()).rstrip("。？?") in {
-                  "查看指定学生的画像", "查看指定学生的成长画像", "指定学生的画像", "指定学生的成长画像",
-              }):
-            action = ReplaceSpecAction(spec=PaperQuerySpec(
-                operation="portrait", filters=[subject_filter(selected)], include=["portrait", "sources"],
-            ))
-            label = question
         elif question:
             today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-            planner = RuleQueryPlanner() if self.planner.mode == "innoagent" else self.planner
-            plan = planner.plan(PlanRequest(question, planner_view(previous), today, dialogue_history=dialogue_history))
+            plan = self.planner.plan(PlanRequest(question, planner_view(previous), today, dialogue_history=dialogue_history))
             action, trace, label = plan.output, asdict(plan.trace), question
         else:
             action, label = ClarifyAction(message="请明确查询范围"), "查询范围待确认"
@@ -630,8 +596,8 @@ class TeacherQueryEngine:
                                 lambda session, user, receipt: self._replay_turn(session, user, conversation_id, receipt))
 
     @contextmanager
-    def _grant(self, actor, conversation_id, version, digest, selected, ambiguous, budget, *, only_published):
-        token = secrets.token_urlsafe(32)
+    def _grant(self, actor, conversation_id, version, digest, selected, ambiguous, budget):
+        token = "turn_" + secrets.token_urlsafe(32)
         key = hashlib.sha256(token.encode()).hexdigest()
 
         def issue_token():
@@ -639,7 +605,7 @@ class TeacherQueryEngine:
                 self._active_scope(session, actor.user_id, conversation_id, version, digest)
             self.grants.issue(key, ActiveTurnGrant(
                 actor.user_id, conversation_id, uid(), version, digest, selected, budget,
-                clarification_subjects=ambiguous or None, only_published=only_published,
+                clarification_subjects=ambiguous or None,
             ))
             with self.sessions() as session:
                 self._active_scope(session, actor.user_id, conversation_id, version, digest)
@@ -663,27 +629,20 @@ class TeacherQueryEngine:
     def _grant_scope(self, session, grant):
         return self._active_scope(session, grant.teacher_id, grant.conversation_id, grant.version, grant.scope_digest)
 
-    def query_for_agent(self, token: str, raw: dict[str, object], call_id: str | None):
+    def query_for_agent(self, token: str, raw: dict[str, object], call_id: str | None, name: str):
         key = hashlib.sha256(token.encode()).hexdigest()
         with self.grants.claim(key) as grant, self.sessions() as session:
-            user, conversation, scope = self._grant_scope(session, grant)
+            user, _, scope = self._grant_scope(session, grant)
             if grant.tool_failures > grant.budget.max_tool_retries:
                 raise PlannerInvalidOutputError(_TOOL_RETRIES_EXHAUSTED)
             if not call_id or call_id in grant.call_ids:
-                raise PlannerInvalidOutputError("论文查询调用标识缺失或重复")
+                raise PlannerInvalidOutputError("查询调用标识缺失或重复")
             if grant.query_count >= grant.budget.max_queries:
                 raise ResourceNotFoundError("本轮查询次数已用完")
             grant.call_ids = [*grant.call_ids, call_id]
             try:
-                previous = (validate_query_spec(grant.calls[-1]["spec"]) if grant.calls else
-                            _stored_view(conversation.active_query_spec, scope, conversation.scope_digest_snapshot))
-            except ResourceNotFoundError:
-                previous = None
-            if previous and previous.domain != "paper":
-                previous = None
-            try:
-                spec, explicit_id = _parse_tool_query(raw, previous, only_published=grant.only_published)
-                return self._preview_agent_query(session, user, scope, grant, spec, previous, explicit_id)
+                spec, explicit_id = _parse_tool_query(name, raw)
+                return self._preview_agent_query(session, user, scope, grant, spec, explicit_id)
             except RetryableToolInputError as error:
                 grant.tool_failures += 1
                 failure = error
@@ -692,8 +651,8 @@ class TeacherQueryEngine:
         raise failure
 
     @staticmethod
-    def _preview_agent_query(session, user, scope, grant, spec, previous, explicit_id):
-        selected = grant.selected or student_ids(previous)
+    def _preview_agent_query(session, user, scope, grant, spec, explicit_id):
+        selected = grant.selected
         if SELECTED_STUDENT in student_ids(spec) and not selected:
             raise RetryableToolInputError("student_id 中的 selected-student 必须对应已指定的学生。")
         resolved = resolve_agent_spec(spec, selected, roster(session, scope[0]))
@@ -734,7 +693,8 @@ class TeacherQueryEngine:
 
     def _agent_turn(self, actor, conversation_id, record, version, digest, previous, selected, ambiguous, question):
         budget = TurnBudget.from_env()
-        request = PlanRequest(question, previous, datetime.now(ZoneInfo("Asia/Shanghai")).date(), budget=budget)
+        request = PlanRequest(question, previous, datetime.now(ZoneInfo("Asia/Shanghai")).date(), budget=budget,
+                              enabled_domains=("paper", "scholarship", *ACHIEVEMENT_FIELDS))
         for attempt in range(budget.max_turn_retries + 1):
             try:
                 return self._agent_turn_attempt(actor, conversation_id, record, version, digest, selected, ambiguous, request)
@@ -751,8 +711,7 @@ class TeacherQueryEngine:
                     raise
 
     def _agent_turn_attempt(self, actor, conversation_id, record, version, digest, selected, ambiguous, request):
-        with self._grant(actor, conversation_id, version, digest, selected, ambiguous, request.budget,
-                         only_published=requests_only_published(request.user_message)) as (issue_token, key):
+        with self._grant(actor, conversation_id, version, digest, selected, ambiguous, request.budget) as (issue_token, key):
             try:
                 text = self.planner.analyze(request, issue_token)
             except TimeoutError:
@@ -782,7 +741,7 @@ class TeacherQueryEngine:
                 safe_question, _ = prepare_question(request.user_message, roster(session, scope[0]))
                 turn = StoredTurn(
                     grant.turn_id, conversation.turn_count + 1, "natural_language",
-                    safe_question or "论文分析", raw,
+                    safe_question or "教师查询", raw,
                     {"mode": "innoagent", "query_count": grant.query_count},
                     "succeeded" if results else "clarification_needed",
                     [item.query_run_id for item in results], now(),

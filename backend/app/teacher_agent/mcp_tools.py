@@ -5,14 +5,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy.orm import Session
 
 from ..db import Audit, User, uid
-from .achievements import ACHIEVEMENT_TOOLS, list_achievements
+from .achievements import ACHIEVEMENT_TOOLS, achievement_spec, list_achievements
 from .contract import (
-    ISO_DATE_PATTERN, PaperQuerySpec, PaperTimeRange, PublicationStatus, StudentDegree,
+    ISO_DATE_PATTERN, MCP_QUERY_TOOL, PaperQuerySpec, QuerySpec, PaperTimeRange, PublicationStatus, StudentDegree,
     TeacherAgentError, VisibleReviewStatus,
 )
 from .queries import _roster
 from .query_runs import query_scope, record_run
-from .scholarships import ScholarshipListInput, ScholarshipSummaryInput, query_scholarships
+from .scholarships import ScholarshipListInput, ScholarshipSummaryInput, query_scholarships, scholarship_spec
 
 
 class _Input(BaseModel):
@@ -21,6 +21,10 @@ class _Input(BaseModel):
 
 def _predicates(**fields):
     return [{"field": field, "value": value} for field, value in fields.items() if value is not None]
+
+
+class PaperInput(_Input):
+    spec: PaperQuerySpec
 
 
 class _PaperFilters(_Input):
@@ -63,7 +67,8 @@ class _SummaryInput(_PaperFilters):
     group_by: Literal["publication_status", "review_status", "degree", "grade", "major"] | None = Field(
         None, description="可选的分组维度。每个分组返回可直接执行的 list_papers 下钻参数。")
 
-    def spec(self):
+    @property
+    def spec(self) -> PaperQuerySpec:
         group = "year" if self.group_by == "grade" else self.group_by
         return PaperQuerySpec(**self.query_fields(), operation="aggregate", group_by=[group] if group else [],
                               include=["metrics"])
@@ -74,10 +79,11 @@ class _ListInput(_PaperFilters):
     page: int = Field(1, ge=1, le=500)
     page_size: int = Field(50, ge=1, le=100)
 
-    def spec(self):
+    @property
+    def spec(self) -> PaperQuerySpec:
         return PaperQuerySpec(**self.query_fields(), operation="list", page=self.page, page_size=self.page_size,
                               distinct_subject="student" if self.subject == "student" else "paper_record",
-                              include=["items", "sources"])
+                              include=["metrics", "items", "sources"])
 
 
 class _PortraitInput(_Input):
@@ -91,11 +97,13 @@ class _PortraitInput(_Input):
             raise ValueError("请提供 student_id、student_name 或 student_number 中的一项。")
         return self
 
-    def spec(self):
-        return PaperQuerySpec(operation="portrait", filters=_predicates(**self.model_dump()), include=["portrait"])
+    @property
+    def spec(self) -> PaperQuerySpec:
+        return PaperQuerySpec(operation="portrait", filters=_predicates(**self.model_dump()), include=["metrics", "portrait"])
 
 
 _DEFINITIONS = {
+    MCP_QUERY_TOOL: (PaperInput, "按完整 spec 独立查询论文，支持统计、分组、明细和画像。"),
     "summarize_papers": (_SummaryInput, "统计当前导师范围内的论文申报记录数和去重学生数，可按一个维度分组。"
                          "默认统计有效归档。追问时传入本轮全部筛选条件，包括先前年份和新增条件。"),
     "list_papers": (_ListInput, "分页列出论文申报记录或去重学生。列出「这些论文」时照传上一轮统计的筛选条件，"
@@ -112,10 +120,22 @@ _DEFINITIONS = {
     "list_scholarships": (ScholarshipListInput, "分页列出奖学金申请或去重学生，并提供最新提交版本、核定总分及原件链接。"
                             "追问时传入完整筛选条件，查看指定分组时使用该组的 drilldown.arguments。"),
 }
+TOOL_NAMES = frozenset(_DEFINITIONS)
 TOOLS = [
-    {"name": name, "description": description, "inputSchema": model.model_json_schema()}
+    {"name": name, "description": description,
+     "inputSchema": model.model_json_schema()}
     for name, (model, description) in _DEFINITIONS.items()
 ]
+
+
+def tool_spec(name: str, arguments: dict) -> QuerySpec:
+    model, _ = _DEFINITIONS[name]
+    params = model.model_validate(arguments)
+    if category := ACHIEVEMENT_TOOLS.get(name):
+        return achievement_spec(category, params)
+    if isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
+        return scholarship_spec(params)
+    return params.spec
 
 
 def _summary_row(row, filters):
@@ -137,6 +157,8 @@ def _payload(result, params, base_url):
     summary = result.summary
     data = {"status": result.status, "summary": summary.headline, "data_as_of": summary.data_as_of,
             "basis": summary.basis}
+    if isinstance(params, PaperInput):
+        return result.model_dump(mode="json", by_alias=True, exclude_none=True)
     if isinstance(params, _SummaryInput):
         filters = params.model_dump(exclude={"group_by"}, exclude_none=True)
         return data | {
@@ -181,7 +203,7 @@ def call_tool(session: Session, user: User, name: str, arguments: dict, base_url
             student_ids, _ = query_scope(session, user)
             payload = query_scholarships(session, student_ids, params, base_url)
         else:
-            result = record_run(session, user, params.spec(), query_scope(session, user), run_id=request_id)
+            result = record_run(session, user, params.spec, query_scope(session, user), run_id=request_id)
             payload = None
         if payload is not None:
             session.add(Audit(actor_id=user.id, action=f"teacher_agent.{name}", object_id=request_id))

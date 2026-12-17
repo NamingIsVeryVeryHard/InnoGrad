@@ -45,7 +45,10 @@ def test_visible_then_revoked_history_and_retries(env):
     overview = post(teacher, url + "/turns", overview_request, "overview")
     assert overview.status_code == 200, overview.text
     assert overview.json()["result"]["pagination"]["total"] == 1
-    portrait_request = question("查看演示学生一的画像", 1)
+    portrait_request = {"expected_lock_version": 1, "input": {"mode": "structured_spec", "spec": {
+        "domain": "paper", "operation": "portrait", "include": ["portrait"],
+        "filters": [{"field": "student_name", "value": "演示学生一"}],
+    }}}
     portrait = post(teacher, url + "/turns", portrait_request, "portrait")
     assert portrait.status_code == 200, portrait.text
     assert portrait.json()["result"]["portrait"]["student_id"] == ids["student1"]
@@ -112,7 +115,10 @@ def test_same_key_race_and_conflicting_turns(env):
     teacher = clients["teacher"]
     cid = post(teacher, CONVERSATIONS, {}).json()["id"]
     url = f"{CONVERSATIONS}/{cid}/turns"
-    body = question("今年论文发表情况怎么样？", 0)
+    body = {"expected_lock_version": 0, "input": {"mode": "structured_spec", "spec": {
+        "domain": "paper", "group_by": ["publication_status"],
+        "time_range": {"from": "2026-01-01", "to": "2026-12-31", "field": "status_date"},
+    }}}
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda _: post(teacher, url, body, "same-key"), range(2)))
     assert [response.status_code for response in responses] == [200, 200]
@@ -120,7 +126,9 @@ def test_same_key_race_and_conflicting_turns(env):
     assert responses[0].json()["result"]["applied_query"]["group_by"] == ["publication_status"]
     mismatch = post(teacher, url, question("只看博士", 1), "same-key")
     assert mismatch.status_code == 409
-    body = question("只看博士", 1)
+    body = {"expected_lock_version": 1, "input": {"mode": "drilldown_patch",
+            "parent_run_id": responses[0].json()["result"]["query_run_id"],
+            "patch": {"set_filters": [{"field": "degree", "value": "博士"}]}}}
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda key: post(teacher, url, body, key), ["second", "third"]))
     assert sorted(response.status_code for response in responses) == [200, 409]
@@ -154,7 +162,8 @@ def test_replay_sees_turn_committed_after_conversation_was_loaded(env):
         user = reader.get(User, ids["teacher"])
         cached = reader.get(QueryConversation, cid)
         assert cached.turns_json == []
-        result = post(teacher, f"{CONVERSATIONS}/{cid}/turns", question("今年论文发表情况怎么样？", 0), "overlap")
+        result = post(teacher, f"{CONVERSATIONS}/{cid}/turns", {"expected_lock_version": 0, "input": {
+            "mode": "structured_spec", "spec": {"domain": "paper"}}}, "overlap")
         assert result.status_code == 200
         receipt = reader.scalar(select(Idempotency).where(Idempotency.operation == f"teacher_agent.turn/{cid}"))
         replay = TeacherQueryEngine._replay_turn(reader, user, cid, receipt.response)

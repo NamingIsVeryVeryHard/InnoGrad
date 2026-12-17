@@ -6,17 +6,16 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from app.teacher_agent.mcp_tools import PaperInput
 from app.teacher_agent.contract import (
     PaperQuerySpec,
     PaperTimeRange,
     PlannerConfigError,
     PlannerInvalidOutputError,
     PlannerUnavailableError,
-    PublicationStatusFilter,
     StudentIdFilter,
     StudentNameFilter,
     TurnBudget,
-    export_paper_tool_input_schema,
 )
 from app.teacher_agent.planner import (
     CLARIFY,
@@ -24,7 +23,6 @@ from app.teacher_agent.planner import (
     ChatCompletionQueryPlanner,
     InnoAgentQueryPlanner,
     PlanRequest,
-    RuleQueryPlanner,
     TeacherAgentConfig,
     build_planner,
     teacher_agent_config,
@@ -38,84 +36,55 @@ def request(message, previous_spec=None, enabled_domains=("paper",)):
     return PlanRequest(message, previous_spec, TODAY, enabled_domains)
 
 
-def test_rules_use_selected_student_and_portrait_clears_inherited_grouping():
-    planner = RuleQueryPlanner()
-    previous = PaperQuerySpec(
-        filters=[StudentIdFilter(value="selected-student")],
-        group_by=["publication_status"],
+def chat_plan(turn, output):
+    prompts = []
+
+    def handler(req):
+        messages = json.loads(req.content)["messages"]
+        prompts.append(json.loads(messages[-1]["content"]))
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(output)}}],
+        })
+
+    planner = ChatCompletionQueryPlanner(
+        TeacherAgentConfig("chat", "https://planner.example", "synthetic"),
+        transport=httpx.MockTransport(handler),
     )
-
-    result = planner.plan(request("查看指定学生的画像", previous))
-
-    assert planner.mode == "rules"
-    assert result.trace.mode == "rules"
-    assert result.output.action == "replace"
-    assert result.output.spec.operation == "portrait"
-    assert result.output.spec.group_by == []
-    assert result.output.spec.filters[0].value == "selected-student"
+    result = planner.plan(turn)
+    prompt, = prompts
+    assert prompt["user_message"] == turn.user_message
+    return result, prompt
 
 
-def test_rules_keep_previous_personal_filter_as_sentinel_in_planner_input():
-    planner = RuleQueryPlanner()
+@pytest.mark.parametrize("message,operation", [
+    ("查看指定学生的画像", "portrait"),
+    ("只看已发表的论文名单", "list"),
+])
+def test_chat_redacts_previous_student_and_clears_grouping(message, operation):
     previous = PaperQuerySpec(
         filters=[StudentIdFilter(value="student-actual-id")],
         group_by=["publication_status"],
     )
-
-    result = planner.plan(request("只看已发表的论文名单", previous))
-
-    assert result.output.action == "patch"
-    assert result.output.patch.set_filters[0].value == "published"
-    assert result.output.patch.group_by == []
-
-
-def test_rules_grouping_by_publication_status_does_not_filter_to_published():
-    planner = RuleQueryPlanner()
-
-    result = planner.plan(request("按发表状态分组统计论文"))
-
-    assert result.output.action == "replace"
-    assert result.output.spec.filters == []
-    assert result.output.spec.group_by == ["publication_status"]
+    filters = [{"field": "student_id", "operator": "eq", "value": "selected-student"}]
+    if operation == "list":
+        filters.append({"field": "publication_status", "operator": "eq", "value": "published"})
+    result, prompt = chat_plan(request(message, previous), {
+        "action": "replace", "spec": {"domain": "paper", "operation": operation, "filters": filters},
+    })
+    assert "student-actual-id" not in json.dumps(prompt)
+    assert prompt["previous_spec"]["filters"] == [filters[0]]
+    assert prompt["previous_spec"]["group_by"] == ["publication_status"]
+    assert result.trace.mode == "chat"
+    assert result.output.spec.operation == operation
+    assert result.output.spec.group_by == []
+    assert result.output.spec.model_dump()["filters"] == filters
 
 
-def test_rules_all_publication_statuses_do_not_filter_to_published():
-    planner = RuleQueryPlanner()
-
-    result = planner.plan(request("按发表状态分组统计所有论文"))
-
-    assert result.output.action == "replace"
-    assert result.output.spec.filters == []
-
-
-def test_rules_explicit_published_filter_survives_publication_status_grouping():
-    planner = RuleQueryPlanner()
-
-    result = planner.plan(request("按发表状态分组统计已发表论文"))
-
-    assert result.output.spec.group_by == ["publication_status"]
-    assert result.output.spec.filters[0].value == "published"
-
-
-def test_rules_followup_degree_filter_preserves_publication_status_grouping():
-    planner = RuleQueryPlanner()
-    previous = planner.plan(request("今年论文发表情况")).output.spec
-
-    result = planner.plan(request("只看博士", previous))
-
-    assert result.output.action == "patch"
-    assert result.output.patch.set_filters[0].field == "degree"
-    assert result.output.patch.set_filters[0].value == "博士"
-    assert result.output.patch.time_range is None
-    assert result.output.patch.group_by is None
-
-
-def test_rules_emit_only_fixed_unsupported_and_clarification_sentences():
-    planner = RuleQueryPlanner()
-
-    unsupported = planner.plan(request("查看奖学金申请情况"))
-    clarify = planner.plan(request("帮我看看"))
-
+def test_chat_uses_fixed_unsupported_and_clarification_messages():
+    unsupported, _ = chat_plan(request("查看奖学金申请情况"), {
+        "action": "unsupported", "requested_domain": "scholarship", "message": "模型自定义消息",
+    })
+    clarify, _ = chat_plan(request("帮我看看"), {"action": "clarify", "message": "模型自定义消息"})
     assert unsupported.output.message == "当前对话暂不支持这类查询。"
     assert clarify.output.message == CLARIFY
 
@@ -128,9 +97,10 @@ def test_explicit_modes_do_not_fallback(monkeypatch):
     with pytest.raises(PlannerConfigError):
         build_planner()
 
-    monkeypatch.setenv("TEACHER_AGENT_MODE", "unknown")
-    with pytest.raises(PlannerConfigError):
-        teacher_agent_config()
+    for mode in ("rules", "unknown"):
+        monkeypatch.setenv("TEACHER_AGENT_MODE", mode)
+        with pytest.raises(PlannerConfigError):
+            teacher_agent_config()
 
 
 def test_chat_repair_is_one_turn_and_sanitizes_fixed_text():
@@ -265,9 +235,9 @@ def tool_event(kind, call_id="first", **extra):
     }
 
 
-def mcp_result(*, is_error=False, **structured):
+def mcp_result(*, tool="query_papers", is_error=False, **structured):
     return {"details": {
-        "mode": "call", "server": "innograd_teacher", "tool": "query_papers",
+        "mode": "call", "server": "innograd_teacher", "tool": tool,
         **({"error": "tool_error"} if is_error else {}),
         "mcpResult": {"isError": is_error, "structuredContent": structured},
     }}
@@ -363,10 +333,10 @@ def test_innoagent_prompt_exposes_mcp_domain_fields_and_enums(pi_runtime, issue_
 
     hint, = [value for line in prompts[0].splitlines() if line.startswith("{")
              and "filter_fields" in (value := json.loads(line))]
-    definitions = export_paper_tool_input_schema()["$defs"]
+    definitions = PaperInput.model_json_schema()["$defs"]
     spec = definitions["PaperQuerySpec"]["properties"]
     assert set(hint["spec_fields"]) == spec.keys()
-    assert set(hint["patch_fields"]) == definitions["QueryPatch"]["properties"].keys()
+    assert "patch_fields" not in hint
     assert hint["time_range"] == {
         "from": "YYYY-MM-DD", "to": "YYYY-MM-DD",
         "field": definitions["PaperTimeRange"]["properties"]["field"]["enum"],
@@ -504,6 +474,8 @@ def test_mcp_requires_exact_outer_target(pi_runtime, issue_token, args):
 
 
 @pytest.mark.parametrize("args", [
+    {**PROXY_ARGS, "args": {"patch": {}}},
+    {**PROXY_ARGS, "args": '{"patch":{}}'},
     {**PROXY_ARGS, "args": '{"spec":{},"patch":{}}'},
     {**PROXY_ARGS, "args": '{"spec":{},"extra":{}}'},
     {**PROXY_ARGS, "args": '{"spec":null}'},
@@ -535,8 +507,8 @@ def test_bad_inner_mcp_shape_can_be_repaired_after_success(pi_runtime, issue_tok
     arguments = {**PROXY_ARGS, "args": inner}
     result = {
         "content": [{"type": "text", "text": (
-            f"Failed to call tool: {message}\n\nExpected parameters:\n  spec\n  patch"
-            if message else "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串，并且只含一个 spec 或 patch 对象。"
+            f"Failed to call tool: {message}\n\nExpected parameters:\n  spec"
+            if message else "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串。"
         )}],
         "details": {
             "mode": "call", "error": "call_failed", "server": "innograd_teacher",
@@ -555,10 +527,9 @@ def test_bad_inner_mcp_shape_can_be_repaired_after_success(pi_runtime, issue_tok
     assert create(events).analyze(request("论文"), issue_token) == events[-2]["delta"]
 
 
-@pytest.mark.parametrize("key", ["spec", "patch"])
-def test_mcp_accepts_model_json_encoding_of_query_arguments(pi_runtime, issue_token, key):
+def test_mcp_accepts_model_json_encoding_of_query_arguments(pi_runtime, issue_token):
     create, _, _, _ = pi_runtime
-    arguments = {**PROXY_ARGS, "args": json.dumps({key: {}})}
+    arguments = {**PROXY_ARGS, "args": json.dumps({"spec": {}})}
     events = [
         tool_event("tool_call_end", args=arguments),
         tool_event("tool_start", args=arguments),
@@ -567,6 +538,27 @@ def test_mcp_accepts_model_json_encoding_of_query_arguments(pi_runtime, issue_to
         {"type": "done"},
     ]
     assert create(events).analyze(request("论文"), issue_token) == "结果。"
+
+
+@pytest.mark.parametrize("receipt_tool", ["list_competitions", "query_papers"])
+def test_competition_stream_requires_receipt_for_the_called_tool(pi_runtime, issue_token, receipt_tool):
+    create, _, _, prompts = pi_runtime
+    arguments = {"server": "innograd_teacher", "tool": "list_competitions", "args": {"year": 2026}}
+    events = [
+        tool_event("tool_call_end", args=arguments),
+        tool_event("tool_start", args=arguments),
+        tool_event("tool_end", isError=False, result=mcp_result(tool=receipt_tool, query_run_id="competition-run")),
+        {"type": "text_delta", "delta": "竞赛获奖情况见 [competition-run]。"},
+        {"type": "done"},
+    ]
+    planner = create(events)
+    turn = PlanRequest("列出2026年竞赛获奖情况", None, TODAY)
+    if receipt_tool == "list_competitions":
+        assert planner.analyze(turn, issue_token) == events[-2]["delta"]
+        assert "list_competitions" in prompts[0]
+    else:
+        with pytest.raises(PlannerInvalidOutputError):
+            planner.analyze(turn, issue_token)
 
 
 @pytest.mark.parametrize(("is_error", "result"), [

@@ -142,6 +142,12 @@ def receipt_shape(receipt):
     }
 
 
+def teacher_tool(name):
+    from app.teacher_agent.mcp_tools import TOOL_NAMES
+
+    return isinstance(name, str) and name in TOOL_NAMES
+
+
 def tool_end_shape(event):
     details = obj(event.get("result")).get("details")
     fields = obj(details)
@@ -153,7 +159,7 @@ def tool_end_shape(event):
         "details_type": type(details).__name__,
         "mode_matches": fields.get("mode") == "call",
         "server_matches": fields.get("server") == "innograd_teacher",
-        "tool_matches": fields.get("tool") == "query_papers",
+        "tool_matches": teacher_tool(fields.get("tool")),
         "details_error_present": "error" in fields,
         "details_tool_error": fields.get("error") == "tool_error",
         "details_call_failed": fields.get("error") == "call_failed",
@@ -203,12 +209,12 @@ def validation_shape(check, event, branch, arguments):
     return {"validator": "proxy_args" if part == module["MCP_INVALID_ARGS"] else "pi_tool_schema"}
 
 
-def observe_outcome(check, event, invalid_args):
+def observe_outcome(check, event, invalid_args, *target):
     fields = {"turn_tag": TURN.get(), "invalid_args": invalid_args, **tool_end_shape(event)}
     with LOCK:
         arguments = ARGUMENTS.pop(fields["call_tag"], None)
     try:
-        branch = check(event, invalid_args)
+        branch = check(event, invalid_args, *target)
     except Exception as error:
         frame = error.__traceback__
         while frame and frame.tb_frame.f_code is not check.__code__:
@@ -250,7 +256,7 @@ class PiStream(httpx.AsyncByteStream):
                         with LOCK:
                             ARGUMENTS[tag] = decode(value) if isinstance(value, str) else value
                     emit(f"pi_{kind}", turn_tag=TURN.get(), call_tag=tag,
-                         target_matches=args.get("server") == "innograd_teacher" and args.get("tool") == "query_papers",
+                         target_matches=args.get("server") == "innograd_teacher" and teacher_tool(args.get("tool")),
                          arguments=argument_shape(value))
                 elif kind == "tool_end":
                     emit("pi_tool_end", turn_tag=TURN.get(), **tool_end_shape(event))
@@ -324,7 +330,7 @@ class BoundaryCapture:
                     packet = decode(b"".join(request))
                     request.clear()
                     params = obj(packet.get("params"))
-                    paper_call = packet.get("method") == "tools/call" and params.get("name") == "query_papers"
+                    paper_call = packet.get("method") == "tools/call" and teacher_tool(params.get("name"))
                     if paper_call:
                         tag = call_tag(obj(params.get("_meta")).get("pi-mcp-adapter/toolCallId"))
                         emit("mcp_ingress", call_tag=tag, arguments=argument_shape(params.get("arguments")))

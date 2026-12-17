@@ -34,8 +34,7 @@ def record_run(session, user, spec, scope, *, conversation_id=None, turn_id=None
     if parent_run_id:
         owned_record(session, user, QueryRun, parent_run_id)
     ident, stamp = run_id or uid(), now()
-    result = (materialize(session, user, spec, run_id=ident, data_as_of=stamp)
-              if spec.domain != "scholarship" else query_notice("unsupported_domain"))
+    result = materialize(session, user, spec, run_id=ident, data_as_of=stamp)
     if result.status != "ok":
         return result.model_copy(update={"turn_id": turn_id, "conversation_id": conversation_id, "applied_query": None})
     session.add(QueryRun(id=ident, conversation_id=conversation_id, turn_id=turn_id,

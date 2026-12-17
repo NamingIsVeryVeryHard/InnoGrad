@@ -227,7 +227,7 @@ def test_annual_visual_and_doctoral_followup_bind_current_runs_and_drill_to_publ
     assert "已发表" in annual["analysis"]
 
     doctoral_response = agent.ask(
-        lambda token: answer(tool_result(agent.query(token, patch={"set_filters": [doctoral_filter]})), "博士生发表概览"),
+        lambda token: answer(tool_result(agent.query(token, spec={**annual_query, "filters": [doctoral_filter]})), "博士生发表概览"),
         key="doctoral", version=annual["conversation_lock_version"], message="只看博士生呢？",
     )
     assert doctoral_response.status_code == 200, doctoral_response.text

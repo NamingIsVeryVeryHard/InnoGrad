@@ -5,10 +5,10 @@ import pytest
 
 from app.teacher_agent.contract import (
     BreakdownRow, PaperQuerySpec, PaperTimeRange, PlannerInvalidOutputError, ResourceNotFoundError,
-    ResultEnvelope, RetryableToolInputError, TeacherAgentError,
+    ResultEnvelope, RetryableToolInputError, ScholarshipQuerySpec, TeacherAgentError,
 )
 from app.teacher_agent.privacy import (
-    agent_clarification_subjects, agent_tool_view, prepare_agent_question, prepare_question,
+    agent_clarification_subjects, agent_tool_view, has_free_text, planner_view, prepare_agent_question, prepare_question,
     render_agent_analysis, render_agent_response,
     resolve_agent_spec, student_ids,
 )
@@ -25,10 +25,20 @@ def portrait():
     return ResultEnvelope.model_validate(json.loads(FIXTURES.read_text())["mocks"]["student_portrait_trace"])
 
 
-def test_school_question_preserves_prose_and_legacy_planner_keeps_its_boundary():
+def test_scholarship_context_removes_free_text_and_keeps_explicit_null():
+    spec = ScholarshipQuerySpec(source="applications", application_filters={
+        "title": "学生姓名", "grade": "自定义年级", "degree": None,
+    })
+    assert has_free_text(spec)
+    view = planner_view(spec)
+    assert view.model_dump()["application_filters"] == {"degree": None}
+    assert not has_free_text(view)
+
+
+def test_school_question_preserves_prose_and_chat_redacts_roster_names():
     question = "李四：你觉得投稿前后的研究节奏有什么变化？\n请结合导师反馈。"
     assert prepare_agent_question(f" {question} ", ROSTER) == (question, ["id-a"])
-    assert prepare_question(question, ROSTER) == (None, ["id-a"])
+    assert prepare_question(question, ROSTER) == (question.replace("李四", "指定学生"), ["id-a"])
     assert prepare_question("查看李四的论文", ROSTER) == ("查看指定学生的论文", ["id-a"])
     assert prepare_agent_question(" \t", ROSTER) == (None, [])
 
@@ -105,7 +115,7 @@ def test_sentinel_cannot_discard_other_subject_selectors():
 
 def test_view_is_stable_between_preview_and_materialized_turn(portrait):
     view = agent_tool_view(portrait)
-    assert set(view) == {"query_run_id", "metrics", "breakdown", "items", "portrait"}
+    assert set(view) == {"query_run_id", "metrics", "breakdown", "items", "portrait", "pagination"}
     assert view["portrait"]["student_id"] == portrait.portrait.student_id
     assert view["items"][0]["student_name"] == portrait.items[0].student_name
     assert view["metrics"] == {card.key: card.value for card in portrait.summary.metrics}

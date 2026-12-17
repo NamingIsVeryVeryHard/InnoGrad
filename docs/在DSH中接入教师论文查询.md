@@ -4,7 +4,7 @@
 
 当前接入使用 MCP Streamable HTTP。DSH 只需要 InnoGrad MCP 地址和当前教师的 Bearer token。对话记录由 DSH 保存，InnoGrad 每次查询都会重新校验登录状态和教师权限。
 
-论文查询使用以下三个工具。其余四类成果分别使用对应的列表工具。
+论文查询可用通用工具 `query_papers`，也可用以下三个专用工具。其余四类成果分别使用对应的列表工具。
 
 - `summarize_papers` 用于统计论文记录数、学生数和分组结果。
 - `list_papers` 用于分页列出论文记录或去重学生。
@@ -77,6 +77,7 @@ dsh web --patch ./innograd-mcp.patch.yml
 
 启动后，在 DSH 的 MCP 工具列表中确认出现以下工具。
 
+- `query_papers`
 - `summarize_papers`
 - `list_papers`
 - `get_student_portrait`
@@ -87,7 +88,7 @@ dsh web --patch ./innograd-mcp.patch.yml
 - `summarize_scholarships`
 - `list_scholarships`
 
-如果工具列表中只有 `query_papers`，说明服务端返回了 Pi 的工具清单。检查 DSH 的 patch 配置，确认请求带有当前教师的 Bearer token。
+Pi 与 DSH 共用这份工具清单。Pi 使用单轮授权，DSH 用教师登录凭据。查看清单不代表已获数据权限。每次调用都要提供完整条件。比如 `query_papers` 接收 `{"spec":{"operation":"aggregate","group_by":["degree"]}}`。追问时由智能体决定保留哪些条件，服务端不沿用上一次查询。
 
 ## 验证统计和追问
 
@@ -244,7 +245,7 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 
 | 现象 | 处理 |
 | --- | --- |
-| 工具列表中只有 `query_papers` | 检查 DSH 是否使用 `/api/v1/teacher-agent/mcp`，并确认请求带有当前教师的 Bearer token。 |
+| 工具列表不完整 | 核对后端版本和 `/api/v1/teacher-agent/mcp` 地址，重新加载客户端工具清单。 |
 | 返回 `401` | 重新登录 InnoGrad，更新 `INNOGRAD_TEACHER_TOKEN`，然后重启 DSH。 |
 | 返回 `403` | 确认 token 对应的账号角色是教师或管理教师。 |
 | 追问没有保留年份或学位 | 查看 `tools/call` 的 `arguments`。DSH 每次调用都必须传入完整筛选条件。 |

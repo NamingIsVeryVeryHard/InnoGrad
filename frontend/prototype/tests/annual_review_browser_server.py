@@ -23,7 +23,6 @@ def main():
             AI_BASE_URL=sys.argv[1],
             AI_API_KEY="",
             REVIEW_WORKFLOW="agent",
-            TEACHER_AGENT_MODE="rules",
         )
         import uvicorn
         from sqlalchemy import select

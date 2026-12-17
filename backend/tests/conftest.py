@@ -12,7 +12,10 @@ from app.seed import seed
 def isolate_agent_configuration(monkeypatch):
     monkeypatch.setenv("MINERU_BASE_URL", "")
     monkeypatch.setenv("AI_MODE", "rules")
-    monkeypatch.setenv("TEACHER_AGENT_MODE", "rules")
+    monkeypatch.setenv("TEACHER_AGENT_MODE", "innoagent")
+    monkeypatch.setenv("TEACHER_AGENT_BASE_URL", "")
+    monkeypatch.setenv("TEACHER_AGENT_GRANT_DIR", "")
+    monkeypatch.delenv("TEACHER_AGENT_API_KEY", raising=False)
     monkeypatch.setenv("REVIEW_WORKFLOW", "manual")
     for key in ("AI_API_KEY", "AI_BASE_URL", "AI_MODEL"):
         monkeypatch.delenv(key, raising=False)

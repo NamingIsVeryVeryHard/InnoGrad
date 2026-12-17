@@ -61,7 +61,7 @@ export {`,
   ]]);
   change('dsh-tools', [[
     'checkGuards(exec) {', `checkGuards(exec) {
-      if (!/^(?:mcp__teacher__)?(?:summarize_papers|list_papers|get_student_portrait|list_software_copyrights|list_research_projects|list_competitions|list_academic_exchanges|summarize_scholarships|list_scholarships)$/.test(exec.name)) {
+      if (!/^(?:mcp__teacher__)?(?:query_papers|summarize_papers|list_papers|get_student_portrait|list_software_copyrights|list_research_projects|list_competitions|list_academic_exchanges|summarize_scholarships|list_scholarships)$/.test(exec.name)) {
         return { reason: 'Only InnoGrad teacher queries are available' };
       }`,
   ]]);

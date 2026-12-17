@@ -5,48 +5,14 @@ import unicodedata
 from dataclasses import dataclass
 
 from .contract import (
-    METRIC_CATALOG, SUBJECT_FIELDS, PaperQuerySpec, PlannerInvalidOutputError, ResourceNotFoundError, ResultEnvelope,
-    RetryableToolInputError, StudentIdFilter, TeacherAgentError, VisualArtifact, validate_query_spec,
+    METRIC_CATALOG, SUBJECT_FIELDS, QuerySpec, PlannerInvalidOutputError, ResourceNotFoundError, ResultEnvelope,
+    RetryableToolInputError, ScholarshipQuerySpec, StudentIdFilter, TeacherAgentError, VisualArtifact, validate_query_spec,
 )
 
 
 SELECTED_STUDENT = "selected-student"
-TEXT_FIELDS = {"major", "direction", "stage", "journal", "title", "award_name", "award_level"}
-_WORDS = """
-请问 请帮我 帮忙 帮我 请 给我 帮我看一下 看一下 一下 想知道 想看 麻烦
-我指导的 指导范围内 我带的 我名下的 我们 我 的 中 在 有关 按照 按 以
-今年 去年 本年 上一年 近一年 本月 这个月 上个月 学年 学期 年 月 日 级
-软著 软件著作权 登记 已登记 未登记 申请中 科研项目 项目 负责人 核心成员 参与者 竞赛 比赛 学术交流 交流活动 海报 口头报告 参会 项
-论文 学生 同学 导师 硕士 博士 硕士生 博士生 未标注 研究生 学位 年级 专业 方向 阶段
-发表情况 发表 发表了 已发表 录用 已录用 投稿 已投稿 待审 待审核 待补正 已退回 退回
-已归档 归档 有效 历史 最新 申报 提交 通过 审核 状态 情况 如何 怎么样 怎样
-统计 汇总 概览 多少 几个 几篇 数量 总数 人数 分别 各个 各有 一共 共 记录
-只看 仅看 只要 只 看 查看 查询 查 筛选 过滤 所有 全部 仅 显示 列出 列表 名单
-画像 详细 详情 材料 证据 原件 下钻 打开 继续 再 其中 那些 哪些 哪位 哪个 哪
-指定学生 奖学金 申请 获奖 按状态 分组 分布 排序 升序 降序 分页 下一页
-上一页 第一页 去重 每人 每个 每页 分开 分别 对比 比较 和 与 或者 或 以及 而且
-已经 还没 还没有 没有 包含 只包含 是 我 想 要 看看 能否 可以 吗 呢 吧 了
-把 将 从 到 给 做 个 都 分 成 类 下 跟进 变成 改成 换成 清除 移除 取消
-篇 条 位 人 个 页 名 单 数 教师 论文题目 论文标题 期刊 有无 DOI doi
-""".split()
-_VOCAB = re.compile("|".join(map(re.escape, sorted(set(_WORDS), key=len, reverse=True))))
-_CLARIFICATION_WORDS = set(_WORDS) | set("您 还是 明确 选择 提供 指定 范围 条件 哪一位".split())
-_CLARIFICATION_VOCAB = re.compile("|".join(map(re.escape, sorted(_CLARIFICATION_WORDS, key=len, reverse=True))))
-_YEAR = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}(?=\s*[年级])")
-_PUNCTUATION = re.compile(r"[\s，。！？、；：,.?!：:（）()“”「」『』《》\-—]+")
-
-
-def safe_language(message, *, vocabulary=_VOCAB):
-    parts = []
-    cursor = 0
-    while cursor < len(message):
-        match = (vocabulary.match(message, cursor) or _YEAR.match(message, cursor)
-                 or _PUNCTUATION.match(message, cursor))
-        if match is None:
-            return None
-        parts.append(" " if _PUNCTUATION.fullmatch(match[0]) else match[0])
-        cursor = match.end()
-    return "".join(parts).strip() or None
+TEXT_FIELDS = {"major", "direction", "stage", "journal", "title", "award_name", "award_level",
+               "keyword", "period", "task_id", "registration_number", "organizer"}
 
 
 def _roster_mentions(message, students):
@@ -61,7 +27,7 @@ def _roster_mentions(message, students):
             yield match, matches[match[0]]
 
 
-def prepare_question(message, students, *, freeform=False):
+def prepare_question(message, students):
     parts, selected, cursor = [], set(), 0
     for match, ids in _roster_mentions(message, students):
         parts.extend((message[cursor:match.start()], "指定学生"))
@@ -69,7 +35,7 @@ def prepare_question(message, students, *, freeform=False):
         cursor = match.end()
     parts.append(message[cursor:])
     question = "".join(parts).strip()
-    return (question or None if freeform else safe_language(question)), sorted(selected)
+    return question or None, sorted(selected)
 
 
 def subject_filter(ids):
@@ -130,11 +96,24 @@ def free_text_filter(item):
     return item.field in TEXT_FIELDS
 
 
+def has_free_text(spec):
+    if isinstance(spec, ScholarshipQuerySpec) and any(
+        getattr(spec.application_filters, field) is not None
+        for field in spec.application_filters.model_fields_set & (TEXT_FIELDS | {"grade"})
+    ):
+        return True
+    return any(free_text_filter(item) for item in spec.filters)
+
+
 def planner_view(spec):
     if spec is None:
         return None
     safe = with_subject(spec, [SELECTED_STUDENT]) if student_ids(spec) else spec
     raw = safe.model_dump(by_alias=True)
+    if isinstance(safe, ScholarshipQuerySpec):
+        raw["application_filters"] = safe.application_filters.model_dump(
+            exclude_unset=True, exclude=TEXT_FIELDS | {"grade"},
+        )
     raw["filters"] = [item.model_dump() for item in safe.filters if not free_text_filter(item)]
     return validate_query_spec(raw)
 
@@ -157,13 +136,12 @@ def safe_agent_clarification(text: str) -> str | None:
     if not line or len(line) > 200 or len(line.splitlines()) != 1 or re.search(r"[。！？.!?]", line[:-1]):
         return None
     if line.endswith(("？", "?")) or line.startswith(("请明确", "请选择", "请提供", "请指定")):
-        return line if safe_language(line, vocabulary=_CLARIFICATION_VOCAB) else None
+        if not re.search(r"[<>\[\]{}@/\\]|https?:|\d{6,}", line):
+            return line
     return None
 
 
-def resolve_agent_spec(spec: PaperQuerySpec, selected, visible_students) -> PaperQuerySpec:
-    if not isinstance(spec, PaperQuerySpec):
-        raise PlannerInvalidOutputError("当前工具仅支持论文查询")
+def resolve_agent_spec(spec: QuerySpec, selected, visible_students) -> QuerySpec:
     requested = set(student_ids(spec))
     if SELECTED_STUDENT in requested:
         if not selected:
@@ -191,6 +169,7 @@ def agent_tool_view(result: ResultEnvelope) -> dict:
         "metrics": _metrics(result),
         "breakdown": [row.model_dump(include={"group_key", "record_count", "student_count"})
                       for row in result.summary.breakdown],
+        "pagination": result.pagination.model_dump() if result.pagination else None,
         "items": [item.model_dump(mode="json", by_alias=True) for item in result.items] if detail else [],
         "portrait": result.portrait.model_dump(mode="json", by_alias=True) if detail and result.portrait else None,
     }
@@ -314,10 +293,10 @@ def render_agent_response(text: str, results: list[ResultEnvelope]) -> tuple[str
     if not analysis:
         return None, "本次分析未能核实，请以结果卡为准。"
     cards = [result for result in results if result.status == "ok"]
-    if any(card.applied_query.group_by for card in cards):
+    if any(getattr(card.applied_query, "group_by", None) for card in cards):
         analysis = "\n".join(
             _group_summary(card)
-            if card.applied_query.group_by
+            if getattr(card.applied_query, "group_by", None)
             else f"未分组查询 [{card.query_run_id}]：{card.summary.headline}"
             for card in cards
         )

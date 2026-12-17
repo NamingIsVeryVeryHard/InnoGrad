@@ -159,7 +159,7 @@ export function AgentChat() {
                 <div>
                   <strong>InnoGrad Agent</strong>
                   <small>
-                    {teacherSession ? "论文成果查询" : "你的研究生成长助手"}
+                    {teacherSession ? "学生成果查询" : "你的研究生成长助手"}
                   </small>
                 </div>
                 <button

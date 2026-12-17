@@ -166,7 +166,7 @@ def api_runtime(home, db_path, listener, agent_url, grants, callbacks, *, invali
         if request.method == "POST" and request.url.path == MCP_PATH:
             payload = await request.json()
             if payload.get("method") == "tools/call":
-                callbacks.append(payload.get("params", {}).get("name") == "query_papers")
+                callbacks.append(payload.get("params", {}).get("name") in planner.TOOL_NAMES)
         return await call_next(request)
 
     app.add_middleware(BoundaryCapture, invalid_receipt=invalid_receipt)

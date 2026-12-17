@@ -29,14 +29,14 @@ from .contract import (
 if TYPE_CHECKING:
     from .api import register, router
     from .conversation import ActorContext, TeacherQueryEngine
-    from .planner import ChatCompletionQueryPlanner, InnoAgentQueryPlanner, QueryPlanner, RuleQueryPlanner, build_planner
+    from .planner import ChatCompletionQueryPlanner, InnoAgentQueryPlanner, QueryPlanner, build_planner
 
 __all__ = [
     "ActorContext", "ChatCompletionQueryPlanner", "ConversationDetail", "ConversationSummary",
     "CreateConversationRequest", "DegreeFilter", "DrilldownPatchTurnInput", "InnoAgentQueryPlanner",
     "METRIC_CATALOG", "NaturalLanguageTurnInput", "PaperQuerySpec", "PaperTimeRange",
     "PublicationStatusFilter", "QueryPatch", "QueryPlanner", "QuerySpec", "ResultEnvelope",
-    "ReviewStatusFilter", "RuleQueryPlanner", "ScholarshipQuerySpec", "StructuredSpecTurnInput",
+    "ReviewStatusFilter", "ScholarshipQuerySpec", "StructuredSpecTurnInput",
     "TeacherAgentError", "TeacherQueryEngine", "TurnRequest", "TurnResponse", "apply_patch",
     "build_planner", "export_schemas", "register", "router", "validate_query_spec",
 ]
@@ -51,7 +51,7 @@ def __getattr__(name):
         from . import conversation
         return getattr(conversation, name)
     if name in ("ChatCompletionQueryPlanner", "InnoAgentQueryPlanner", "QueryPlanner",
-                "RuleQueryPlanner", "build_planner"):
+                "build_planner"):
         from . import planner
         return getattr(planner, name)
     raise AttributeError(name)

@@ -1336,6 +1336,60 @@ test("a loose legacy clarification shows one prompt with no cards or links acros
   assert.deepEqual(errors, []);
 });
 
+test("scholarship applications show their review status, score and evidence link", async (t) => {
+  const { panel, openAgent, sendQuestion, errors } = await openWorkspace(
+    t,
+    "teacher",
+    "/prototype/",
+    {
+      turnResponse(reply) {
+        const result = {
+          query_run_id: firstRun,
+          status: "ok",
+          applied_query: {
+            domain: "scholarship",
+            operation: "list",
+            basis: "submitted_latest",
+            filters: [],
+          },
+          summary: { headline: "共 1 份申请。", metrics: [], breakdown: [] },
+          items: [
+            {
+              item_kind: "scholarship_record",
+              application_id: "sub-1",
+              title: "学业奖学金申请",
+              student_id: "stu-1",
+              student_name: "联调学生甲",
+              total: 82,
+              campaign_year: "2026 秋",
+              application_status: "approved",
+              submitted_at: stamp,
+              links: { submission_url: "/api/v1/submissions/sub-1" },
+            },
+          ],
+        };
+        return {
+          ...reply,
+          analysis: null,
+          result,
+          results: [result],
+          turn: { ...reply.turn, resolved_query: result.applied_query },
+        };
+      },
+    },
+  );
+  await openAgent();
+  await sendQuestion("列出奖学金申请");
+  const card = resultCard(panel, firstRun);
+  await card.getByText("学业奖学金申请", { exact: true }).waitFor();
+  await card.getByText("已通过", { exact: true }).waitFor();
+  await card.getByText("材料详情", { exact: true }).waitFor();
+  await card.getByText("材料字段").click();
+  await card.getByText("82", { exact: true }).waitFor();
+  assert.doesNotMatch(await card.innerText(), /论文/);
+  assert.deepEqual(errors, []);
+});
+
 test("a free-form reply renders as text and survives reload", async (testContext) => {
   const replyText = "你好！我可以帮你查论文。";
   const { page, panel, openAgent, sendQuestion, errors } = await openWorkspace(

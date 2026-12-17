@@ -18,6 +18,7 @@ const starterQuestions = [
   "查看科研项目",
   "查看竞赛获奖",
   "查看学术交流",
+  "按审核状态统计奖学金申请",
 ];
 
 function openTarget(type, id) {
@@ -229,7 +230,9 @@ export function TeacherChat({ session, open, onWidthChange }) {
         {available && !turns.length ? (
           <div className="teacher-welcome">
             <h2>你好，今天想查哪类成果？</h2>
-            <p>可以查询论文、软著、科研项目、竞赛获奖和学术交流。</p>
+            <p>
+              可以查询论文、软著、科研项目、竞赛获奖、学术交流和奖学金申请。
+            </p>
             <div className="starter-questions">
               {starterQuestions.map((question) => (
                 <button

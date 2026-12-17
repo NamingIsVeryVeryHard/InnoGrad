@@ -2,11 +2,10 @@ import pytest
 from sqlalchemy import bindparam, text
 
 from app.db import Archive, Decision, QueryRun, StudentProfile, Submission, Supervision, User, Version, now, uid
-from app.teacher_agent.api import _ConfiguredPlanner
 from app.teacher_agent.contract import PAPER_STATUS_DATE_FIELD
-from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
+from test_teacher_agent_conversations import ROOT
 from test_teacher_agent_tools import agent, assert_persisted, clock, tool_result
-from test_workflow import env, post
+from test_workflow import env
 
 
 PUBLISHED = {"field": "publication_status", "operator": "eq", "value": "published"}
@@ -74,14 +73,23 @@ def group(field, value, records, students):
     ("按发表状态统计论文", [], ["publication_status"]),
     ("只看已发表的论文", ["published"], []),
     ("按发表状态分组统计论文", [], ["publication_status"]),
-], ids=["combined-statuses", "implicit-group", "published-only", "explicit-group"])
-def test_configured_rules_publication_status(mixed_papers, message, statuses, group_by):
-    app, clients, ids = mixed_papers
-    teacher = clients["teacher"]
+    ("按发表状态分组统计所有论文", [], ["publication_status"]),
+    ("按发表状态分组统计已发表论文", ["published"], ["publication_status"]),
+], ids=["combined-statuses", "implicit-group", "published-only", "explicit-group", "all-grouped", "published-grouped"])
+def test_mcp_publication_status(mixed_papers, agent, message, statuses, group_by):
+    app, _, ids = mixed_papers
     as_of = now()
-    created = post(teacher, CONVERSATIONS, {})
-    assert created.status_code == 201, created.text
-    response = post(teacher, f"{CONVERSATIONS}/{created.json()['id']}/turns", question(message, 0))
+    expected_filters = []
+    if statuses:
+        expected_filters = [PUBLISHED] if len(statuses) == 1 else [
+            {"field": "publication_status", "operator": "in", "value": statuses},
+        ]
+
+    def analyze(token):
+        tool_result(agent.query(token, spec={"filters": expected_filters, "group_by": group_by}))
+        return ""
+
+    response = agent.ask(analyze, message=message)
     assert response.status_code == 200, response.text
     card, = response.json()["results"]
 
@@ -117,11 +125,6 @@ def test_configured_rules_publication_status(mixed_papers, message, statuses, gr
         })
         counts = {status: (records, students) for status, records, students in rows}
 
-    expected_filters = []
-    if statuses:
-        expected_filters = [PUBLISHED] if len(statuses) == 1 else [
-            {"field": "publication_status", "operator": "in", "value": statuses},
-        ]
     records, students = counts.pop(None)
     expected_metrics = {"paper_record_count": records, "paper_student_count": students}
     for status in ("published", "accepted", "submitted"):
@@ -152,11 +155,11 @@ def test_configured_rules_publication_status(mixed_papers, message, statuses, gr
      "paper_record_count", "篇", [group("degree", "博士", 2, 1), group("degree", "硕士", 1, 1)]),
     ("已发表的论文有多少篇？", {}, "paper_record_count", "篇", []),
 ])
-def test_missing_published_filter_is_applied_before_materializing(mixed_papers, agent, message, spec, metric, unit, breakdown):
+def test_agent_supplies_published_filter(mixed_papers, agent, message, spec, metric, unit, breakdown):
     views = []
 
     def analyze(token):
-        view = tool_result(agent.query(token, spec=spec))
+        view = tool_result(agent.query(token, spec={**spec, "filters": [PUBLISHED]}))
         views.append(view)
         return f"共 {view['metric_refs'][metric]} {unit}。"
 
@@ -181,6 +184,7 @@ def test_missing_published_filter_is_applied_before_materializing(mixed_papers, 
 
 
 @pytest.mark.parametrize(("message", "spec", "records", "students", "breakdown"), [
+    ("学生发表了多少篇论文？", {}, 5, 4, []),
     ("各种发表状态共有多少篇论文？", {}, 5, 4, []),
     ("各种发表状态共涉及多少名学生？", {"distinct_subject": "student"}, 5, 4, []),
     ("按发表状态分组统计论文", {"group_by": ["publication_status"]}, 5, 4,
@@ -213,17 +217,30 @@ def test_publication_controls_keep_the_tool_scope(mixed_papers, agent, message, 
                 students=students, breakdown=breakdown)
 
 
-def test_rules_teacher_dialogue_groups_all_publication_statuses(mixed_papers, agent, monkeypatch):
-    monkeypatch.setattr(_ConfiguredPlanner, "mode", property(lambda self: "rules"))
+def test_mcp_teacher_dialogue_groups_all_publication_statuses(mixed_papers, agent):
+    overview = {"group_by": ["publication_status"], "time_range": {
+        "field": "status_date", "from": "2026-01-01", "to": "2026-12-31",
+    }}
 
-    grouped = agent.ask(lambda _: pytest.fail("rules mode must execute directly"),
-                        message="按发表状态分组统计论文")
-    published = agent.ask(lambda _: pytest.fail("rules mode must execute directly"),
-                          key="published", message="只看已发表的论文", version=1)
+    def group_all(token):
+        tool_result(agent.query(token, spec=overview))
+        return ""
 
+    def doctoral_students(token):
+        tool_result(agent.query(token, spec={**overview, "filters": [{"field": "degree", "value": "博士"}]}))
+        return ""
+
+    def published_only(token):
+        tool_result(agent.query(token, spec={"filters": [PUBLISHED]}))
+        return ""
+
+    grouped = agent.ask(group_all, message="按发表状态分组统计2026年论文")
+    doctoral = agent.ask(doctoral_students, key="doctoral", message="只看博士", version=1)
+    published = agent.ask(published_only, key="published", message="只看已发表的论文", version=2)
+
+    assert grouped.status_code == doctoral.status_code == published.status_code == 200
     grouped_body = grouped.json()
     grouped_card = grouped_body["results"][0]
-    assert grouped.status_code == published.status_code == 200
     assert grouped_card["applied_query"]["filters"] == []
     assert grouped_card["applied_query"]["group_by"] == ["publication_status"]
     grouped_metrics = {item["key"]: item["value"] for item in grouped_card["summary"]["metrics"]}
@@ -238,7 +255,16 @@ def test_rules_teacher_dialogue_groups_all_publication_statuses(mixed_papers, ag
         group("publication_status", "submitted", 1, 1),
     ]
 
+    doctoral_card, = doctoral.json()["results"]
+    assert doctoral_card["applied_query"]["time_range"] == overview["time_range"]
+    assert doctoral_card["applied_query"]["group_by"] == ["publication_status"]
+    assert doctoral_card["applied_query"]["filters"] == [{"field": "degree", "operator": "eq", "value": "博士"}]
+    assert {row["group_key"]["publication_status"]: row["record_count"]
+            for row in doctoral_card["summary"]["breakdown"]} == {"accepted": 1, "published": 2}
+
     published_card = published.json()["results"][0]
+    assert published_card["applied_query"]["group_by"] == []
+    assert published_card["applied_query"]["time_range"] is None
     assert published_card["applied_query"]["filters"] == [PUBLISHED]
     published_metrics = {item["key"]: item["value"] for item in published_card["summary"]["metrics"]}
     assert published_metrics["paper_record_count"] == 3

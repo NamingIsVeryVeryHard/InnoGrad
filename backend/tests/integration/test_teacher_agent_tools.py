@@ -41,8 +41,8 @@ def agent(clock, env, monkeypatch):
         return post(teacher, f"{CONVERSATIONS}/{conversation}/turns",
                     question(message, version), key)
 
-    def query(token, *, call_id=None, request_id=None, **body):
-        params = {"name": "query_papers", "arguments": body}
+    def query(token, *, name="query_papers", call_id=None, request_id=None, **body):
+        params = {"name": name, "arguments": body}
         if call_id is not None:
             params["_meta"] = {"pi-mcp-adapter/toolCallId": call_id}
         return transport.post(f"{ROOT}/mcp", headers={
@@ -73,26 +73,36 @@ def assert_persisted(agent, *, turns, runs):
         assert receipt_count == turns
 
 
-def test_pi_grant_and_teacher_session_cannot_replace_each_other(agent):
-    assert agent.query(agent.teacher.cookies["session"], spec={}).status_code == 404
-
-    def analyze(token):
+def test_shared_catalog_and_separate_authorizations(agent):
+    login = agent.teacher.cookies["session"]
+    def listing(token):
         headers = {"Authorization": f"Bearer {token}"}
-        teacher = agent.teacher
-        listing = rpc(teacher, "tools/list", headers=headers).json()["result"]["tools"]
-        assert [tool["name"] for tool in listing] == ["query_papers"]
-        denied = rpc(teacher, "tools/call", headers=headers, params={"name": "summarize_papers"})
-        assert denied.status_code == 401
-        assert teacher.get("/api/v1/files/unused/download", headers=headers).status_code == 401
-        view = tool_result(agent.query(token, spec={}))
+        return rpc(agent.teacher, "tools/list", headers=headers).json()["result"]["tools"]
+
+    assert tool_result(agent.query(login, spec={}))["status"] == "ok"
+    tokens = []
+    def analyze(token):
+        tokens.append(token)
+        assert listing(token) == listing(login)
+        headers = {"Authorization": f"Bearer {token}"}
+        assert agent.teacher.get("/api/v1/files/unused/download", headers=headers).status_code == 401
+        view = tool_result(agent.query(token, name="summarize_papers"))
+        tool_result(agent.query(token, name="list_competitions", year=2026))
+        tool_result(agent.query(token, name="summarize_scholarships"))
         return f"论文共 {view['metric_refs']['paper_record_count']} 篇。"
 
-    response = agent.ask(analyze)
+    response = agent.ask(analyze, message="帮我对照论文、竞赛和奖学金申请")
     assert response.status_code == 200, response.text
-    assert_persisted(agent, turns=1, runs=1)
+    results = response.json()["results"]
+    assert [r["applied_query"]["domain"] for r in results] == ["paper", "competition", "scholarship"]
+    for result in results:
+        replay = agent.teacher.get(f"{ROOT}/runs/{result['query_run_id']}").json()
+        assert replay["applied_query"] == result["applied_query"]
+    assert agent.query(tokens[0], name="list_competitions").status_code == 404
+    assert_persisted(agent, turns=1, runs=4)
 
 
-def test_tool_input_correction_uses_last_successful_query(agent):
+def test_tool_input_correction_does_not_inherit_last_query(agent):
     def analyze(token):
         first = agent.query(token, spec={"group_by": ["degree"]})
         view = tool_result(first)
@@ -101,7 +111,7 @@ def test_tool_input_correction_uses_last_successful_query(agent):
         assert error["code"] == "RETRYABLE_TOOL_INPUT"
         assert all(candidate in error["message"] for candidate in ("degree", "博士", "硕士"))
         assert "PhD-private" not in failure.text
-        corrected = agent.query(token, patch={"set_filters": [{"field": "degree", "value": "博士"}]})
+        corrected = agent.query(token, spec={"filters": [{"field": "degree", "value": "博士"}]})
         tool_result(corrected)
         return f"论文共 {view['metric_refs']['paper_record_count']} 篇。"
 
@@ -109,7 +119,7 @@ def test_tool_input_correction_uses_last_successful_query(agent):
     assert response.status_code == 200, response.text
     body = response.json()
     assert [result["query_run_id"] for result in body["results"]] == body["turn"]["run_ids"]
-    assert body["result"]["applied_query"]["group_by"] == ["degree"]
+    assert body["result"]["applied_query"]["group_by"] == []
     assert body["result"]["applied_query"]["filters"] == [{"field": "degree", "operator": "eq", "value": "博士"}]
     assert_persisted(agent, turns=1, runs=2)
 
@@ -153,7 +163,7 @@ def test_third_tool_input_failure_discards_previews_and_stops_turn(agent):
         assert agent.query(token, spec={}).status_code == 502
         return "查询已结束"
 
-    assert agent.query("invalid").status_code == 404
+    assert agent.query("turn_invalid").status_code == 404
     response = agent.ask(analyze)
     assert response.status_code == 502
     assert response.json()["code"] == "INVALID_PLANNER_OUTPUT"
@@ -311,7 +321,7 @@ def test_duplicate_name_has_zero_cards_and_only_visible_candidates(agent):
     assert_persisted(agent, turns=2, runs=1)
 
 
-@pytest.mark.parametrize("argument", ["spec", "patch"])
+@pytest.mark.parametrize("argument", ["spec", "get_student_portrait"])
 def test_explicit_scoped_candidate_id_can_be_queried_in_same_turn(agent, argument):
     duplicate_name = "论文" if argument == "spec" else "同名学生"
     with agent.sessions.begin() as session:
@@ -331,12 +341,12 @@ def test_explicit_scoped_candidate_id_can_be_queried_in_same_turn(agent, argumen
             {"field": "student_name", "operator": "eq", "value": duplicate_name},
         ]}))
         assert clarification["code"] == "CLARIFICATION_NEEDED"
-        filters_key = "filters" if argument == "spec" else "set_filters"
-
         def portrait(student_id):
-            return agent.query(token, **{argument: {"operation": "portrait", filters_key: [
+            if argument == "get_student_portrait":
+                return agent.query(token, name=argument, student_id=student_id)
+            return agent.query(token, spec={"operation": "portrait", "filters": [
                 {"field": "student_id", "value": student_id},
-            ]}})
+            ]})
 
         assert portrait(outside_id).status_code == 404
         assert tool_result(portrait(unrelated_id)) == clarification
@@ -382,7 +392,7 @@ def test_clarification_preserves_preceding_successful_query(agent):
         })
         clarification = tool_result(second)
         assert clarification["code"] == "CLARIFICATION_NEEDED"
-        assert tool_result(agent.query(token, patch={"page_size": 10})) == clarification
+        assert tool_result(agent.query(token, spec={"page_size": 10})) == clarification
         return f"论文共 [{run_ids[0]}:paper_record_count] 篇。"
 
     response = agent.ask(analyze)

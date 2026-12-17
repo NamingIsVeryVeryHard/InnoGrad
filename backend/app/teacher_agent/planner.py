@@ -1,7 +1,6 @@
 """Plan teacher queries or analyze scoped results using the dedicated Pi deployment."""
 
 import asyncio
-import calendar
 import json
 import os
 import re
@@ -10,7 +9,7 @@ import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -22,21 +21,20 @@ from uuid import uuid4
 import httpx
 from .contract import (
     MCP_QUERY_TOOL, MCP_SERVER, SUBJECT_FIELDS, UNSUPPORTED_DOMAIN_MESSAGE,
-    ACHIEVEMENT_FIELDS, AchievementQuerySpec, AchievementTimeRange,
-    ChatReplyAction, ClarifyAction, DegreeFilter, DomainName, PaperQuerySpec, PaperTimeRange, PatchSpecAction,
+    ACHIEVEMENT_FIELDS, ChatReplyAction, ClarifyAction, DomainName, PaperQuerySpec, PatchSpecAction,
     PlannerConfigError, PlannerInvalidOutputError, PlannerOutput, PlannerOutputAdapter, PlannerUnavailableError,
-    PublicationStatusFilter, QueryPatch, QuerySpec,
-    ReplaceSpecAction, ReviewStatusFilter, StudentIdFilter, TurnBudget, UnsupportedAction, YearFilter, apply_patch,
-    export_paper_tool_input_schema,
+    QuerySpec,
+    ReplaceSpecAction, TurnBudget, UnsupportedAction, apply_patch,
 )
-from .privacy import SELECTED_STUDENT, planner_view, safe_language, with_subject
+from .mcp_tools import TOOLS, TOOL_NAMES, PaperInput
+from .privacy import SELECTED_STUDENT, planner_view, with_subject
 
 
-PlannerMode = Literal["rules", "innoagent", "chat"]
+PlannerMode = Literal["innoagent", "chat"]
 TOOL_NAME = "mcp"
-MCP_INVALID_ARGS = "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串，并且只含一个 spec 或 patch 对象。"
+MCP_INVALID_ARGS = "TEACHER_QUERY_ARGS_INVALID: args 必须是 JSON 对象或其 JSON 字符串。"
 SKILL_NAME = "teacher-query-planner"
-CLARIFY = "请明确要查询的论文范围、筛选条件或学生。"
+CLARIFY = "请明确查询范围、筛选条件或学生。"
 INVALID = "规划服务未返回有效的查询计划"
 UNAVAILABLE = "规划服务暂时不可用"
 INSTRUCTIONS = (
@@ -106,192 +104,10 @@ def _unsupported(domain):
     return UnsupportedAction(requested_domain=domain, message=UNSUPPORTED_DOMAIN_MESSAGE)
 
 
-_SEARCH_QUOTES = str.maketrans(dict.fromkeys("‘’“”「」『』《》'", '"'))
-_PAPER_SEARCH_TEXT = re.compile(
-    r'(?:论文)?(?:标题|题目|主题)(?:中)?(?:包含|含有|为|是)'
-    r'(?:"[^"]*"|[^，。！？；,.!?;]+?(?=的论文|[，。！？；,.!?;]|并|且|以及|同时|$))'
-    r'|(?:关于|有关)(?:"[^"]*"|[\u4e00-\u9fff]{0,8}奖学金'
-    r'(?:申请|申报|评审|评选|发放|政策|制度|流程|研究)*)(?=的论文)'
-)
-_AWARD_DATA = re.compile(
-    r"(?:学生|同学)的?获奖|论文(?:曾|是否)?获奖"
-    r"|获奖的?(?:学生|同学|论文|名单|人数|记录|情况)"
-)
-
-
-def requests_scholarship(message: str) -> bool:
-    """Recognize common Chinese requests that require scholarship data."""
-    text = "".join(message.split()).rstrip("。！？.!?").translate(_SEARCH_QUOTES)
-    question = _PAPER_SEARCH_TEXT.sub("。", text)
-    if "奖学金" not in question and re.search("竞赛|比赛", question):
-        return False
-    return "奖学金" in question or bool(_AWARD_DATA.search(question))
-
-
-def requests_only_published(message: str) -> bool:
-    return _requests_published(message)
-
-
-def _requests_published(message: str, *, allow_combined_statuses: bool = False) -> bool:
-    text = re.sub(r"[^\S\n]+", "", message).translate(_SEARCH_QUOTES)
-    question = re.sub(r'"[^"]*"', "", _PAPER_SEARCH_TEXT.sub("", text)).strip("。！？.!?；;\n")
-    published = r"已(?:经)?发表|发表[过了]"
-    if allow_combined_statuses:
-        other_status = r"(?<![未没不])(?:已(?:经)?)?(?:录用|投稿)"
-        conjunction = r"(?:和|与|以及|及|、|或者?)"
-        question = re.sub(
-            rf"(?:{other_status}{conjunction})*({published})(?:{conjunction}{other_status})*",
-            r"\1",
-            question,
-        )
-    return bool(re.search(published, question)) and not re.search(
-        r"[。！？!?；;\n]|(?<!\d)\.(?!\d)"
-        r"|发表状态|发表情况|录用|投稿|未发表|未曾|从未|尚未|还未|没有|并未|还没|没发表|不曾|不含|不包括|排除"
-        r"|(?:再|另|同时|并且?)(?:看|列|查|统计|汇总|对比|比较)",
-        question,
-    )
-
-
-def _period(message, today):
-    year_match = re.search(r"((?:19|20)\d{2})年(?!级)", message)
-    if year_match or any(term in message for term in ("今年", "本年", "去年", "上一年")):
-        year = int(year_match[1]) if year_match else today.year - int("去年" in message or "上一年" in message)
-        first, last = date(year, 1, 1), date(year, 12, 31)
-    elif any(term in message for term in ("本月", "这个月", "上个月")):
-        month = today.replace(day=1) - timedelta(days=1) if "上个月" in message else today
-        first, last = month.replace(day=1), month.replace(day=calendar.monthrange(month.year, month.month)[1])
-    else:
-        return None
-    return PaperTimeRange(date_from=first.isoformat(), date_to=last.isoformat())
-
-
 def _previous_view(spec):
     if spec and any(item.field in SUBJECT_FIELDS for item in spec.filters):
         spec = with_subject(spec, [SELECTED_STUDENT])
     return planner_view(spec)
-
-
-_ACHIEVEMENT_TERMS = {
-    "software_copyright": r"软著|软件著作权",
-    "research_project": r"项目",
-    "competition": r"竞赛|比赛|获奖",
-    "exchange": r"学术交流|交流活动",
-}
-
-
-def achievement_domain(message, previous):
-    if "论文" in message or "画像" in message or "奖学金" in message:
-        return None
-    domains = [key for key, pattern in _ACHIEVEMENT_TERMS.items() if re.search(pattern, message)]
-    if domains:
-        return domains[0] if len(domains) == 1 else None
-    if isinstance(previous, AchievementQuerySpec):
-        return previous.domain
-    return None
-
-
-def _rule_action(request):
-    message = "".join(request.user_message.split())
-    previous = _previous_view(request.previous_spec)
-    clarify = ClarifyAction(message=CLARIFY)
-    if requests_scholarship(message):
-        return _unsupported("scholarship")
-    if not safe_language(message) or re.search(r"学期|学年|还没|没有|清除|移除|取消|近一年", message):
-        return clarify
-    selected = "指定学生" in message
-    subject = StudentIdFilter(value=SELECTED_STUDENT)
-    if "画像" in message:
-        if selected or (previous and any(item.field == "student_id" for item in previous.filters)):
-            return ReplaceSpecAction(spec=PaperQuerySpec(
-                operation="portrait", filters=[subject], include=["portrait", "sources"],
-            ))
-        return clarify
-    if previous and re.search(r"(上一页|下一页|第一页)", message):
-        page = 1 if "第一页" in message else previous.page + (1 if "下一页" in message else -1)
-        return PatchSpecAction(patch=QueryPatch(page=max(1, min(page, 500))))
-
-    filters = [subject] if selected else []
-    summary = "发表情况" in message
-    publication_status_grouping = bool(re.search(r"按(?:照)?发表状态|发表状态(?:分组|分布)", message))
-    includes_published = _requests_published(message, allow_combined_statuses=True)
-    if publication_status_grouping:
-        includes_published = includes_published or _requests_published(
-            re.sub(r"按(?:照)?发表状态(?:分组|分布)?", "", message), allow_combined_statuses=True,
-        )
-    for field_type, terms in (
-        (PublicationStatusFilter, (("发表", "published"), ("录用", "accepted"), ("投稿", "submitted"))),
-        (ReviewStatusFilter, (("待审", "pending_review"), ("待补正", "returned"), ("退回", "returned"),
-                              ("已归档", "archived"), ("通过审核", "approved"))),
-        (DegreeFilter, (("硕士", "硕士"), ("博士", "博士"), ("未标注", "未标注"))),
-    ):
-        values = list(dict.fromkeys(value for term, value in terms
-                                    if term in message and not (term == "发表" and not includes_published)))
-        if values:
-            filters.append(field_type(value=values[0]) if len(values) == 1
-                           else field_type(operator="in", value=values))
-    cohort = re.search(r"((?:19|20)\d{2})年?级", message)
-    if cohort:
-        filters.append(YearFilter(value=cohort[1]))
-    changes = {}
-    period = _period(message, request.today)
-    domain = achievement_domain(message, previous)
-    if domain:
-        if any(isinstance(item, PublicationStatusFilter) for item in filters):
-            return clarify
-        date_field, field = ACHIEVEMENT_FIELDS[domain]
-        options = {
-            "registration_status": {"未登记": "unregistered", "已登记": "registered", "申请中": "applying"},
-            "student_role": {"负责人": "lead", "核心成员": "core_member", "参与者": "participant"},
-            "participation_mode": {"海报": "poster", "口头报告": "talk", "参会": "attend"},
-            "award_level": {},
-        }
-        for word, value in options[field].items():
-            if word in message:
-                filters.append({"field": field, "value": value})
-                break
-        if period:
-            changes["time_range"] = AchievementTimeRange(
-                date_from=period.date_from, date_to=period.date_to, field=date_field)
-        if any(isinstance(item, ReviewStatusFilter) and item.requires_submitted_latest() for item in filters):
-            changes["basis"] = "submitted_latest"
-        if previous and previous.domain == domain and not re.search(_ACHIEVEMENT_TERMS[domain], message):
-            if not filters and not changes:
-                return clarify
-            return PatchSpecAction(patch=QueryPatch(set_filters=filters, **changes))
-        return ReplaceSpecAction(spec=AchievementQuerySpec(domain=domain, filters=filters, **changes))
-    if period:
-        changes["time_range"] = period
-    if re.search("名单|列表|列出|哪些", message):
-        changes.update(operation="list", group_by=[])
-    elif summary or re.search("统计|汇总|数量|多少|人数|分组|分布", message):
-        changes["operation"] = "aggregate"
-    if re.search("人数|多少人|几个人|每人|去重", message):
-        changes["distinct_subject"] = "student"
-    for term, field in (("学位", "degree"), ("年级", "year"), ("专业", "major"),
-                        ("阶段", "stage"), ("审核状态", "review_status"), ("(?:发表)?状态", "publication_status")):
-        if re.search(f"按(?:照)?{term}|{term}(?:分组|分布)", message):
-            changes["group_by"] = [field]
-            break
-    if summary and "group_by" not in changes:
-        changes["group_by"] = ["publication_status"]
-    if "最新" in message or any(isinstance(item, ReviewStatusFilter) and item.requires_submitted_latest()
-                                for item in filters):
-        changes["basis"] = "submitted_latest"
-    if previous and previous.domain == "paper" and (not summary or "只看" in message):
-        if changes or filters:
-            return PatchSpecAction(patch=QueryPatch(set_filters=filters, **changes))
-        return clarify
-    if "论文" not in message and not filters:
-        return clarify
-    return ReplaceSpecAction(spec=PaperQuerySpec(filters=filters, **changes))
-
-
-class RuleQueryPlanner:
-    mode = "rules"
-
-    def plan(self, request: PlanRequest) -> PlanResult:
-        start = time.monotonic()
-        return _result(self.mode, start, _rule_action(request))
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,8 +149,6 @@ def validate_endpoint_url(base_url: str, *, allow_internal_http: bool = False) -
 
 def teacher_agent_config() -> tuple[TeacherAgentConfig, str]:
     mode = os.getenv("TEACHER_AGENT_MODE", "innoagent").strip().lower()
-    if mode == "rules":
-        return TeacherAgentConfig("rules"), ""
     if mode not in ("innoagent", "chat"):
         raise PlannerConfigError("未知的教师规划模式")
     review_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
@@ -481,8 +295,6 @@ class ChatCompletionQueryPlanner(_ExternalTransport):
 
     def plan(self, request: PlanRequest) -> PlanResult:
         start = time.monotonic()
-        if not self.freeform_chat and safe_language(request.user_message) is None:
-            return _result(self.mode, start, ClarifyAction(message=CLARIFY))
         request = replace(request, previous_spec=_previous_view(request.previous_spec))
         output, repairs = self._call(self._plan, request)
         return _result(self.mode, start, output, repairs)
@@ -584,10 +396,9 @@ def _reject_json_constant(_value):
 
 @lru_cache(maxsize=1)
 def _compact_domain_schema() -> str:
-    schema = export_paper_tool_input_schema()
+    schema = PaperInput.model_json_schema()
     definitions = schema["$defs"]
     spec = definitions[schema["properties"]["spec"]["$ref"].rsplit("/", 1)[1]]["properties"]
-    patch = definitions[schema["properties"]["patch"]["$ref"].rsplit("/", 1)[1]]["properties"]
     time_range = definitions["PaperTimeRange"]
     filters = {}
     for field, ref in spec["filters"]["items"]["discriminator"]["mapping"].items():
@@ -601,7 +412,6 @@ def _compact_domain_schema() -> str:
         }
     return json.dumps({
         "spec_fields": list(spec),
-        "patch_fields": list(patch),
         "operation": spec["operation"]["enum"],
         "basis": spec["basis"]["enum"],
         "time_range": {
@@ -617,21 +427,23 @@ def _compact_domain_schema() -> str:
 
 def _validate_tool_target(arguments) -> bool:
     if (not isinstance(arguments, dict) or arguments.keys() != {"server", "tool", "args"}
-            or arguments["server"] != MCP_SERVER or arguments["tool"] != MCP_QUERY_TOOL):
-        raise PlannerInvalidOutputError("论文查询工具参数无效")
+            or arguments["server"] != MCP_SERVER or not isinstance(arguments["tool"], str)
+            or arguments["tool"] not in TOOL_NAMES):
+        raise PlannerInvalidOutputError("查询工具参数无效")
     inner = arguments["args"]
     if isinstance(inner, str):
         try:
             inner = json.loads(inner, parse_constant=_reject_json_constant)
         except (ValueError, RecursionError):
             return False
-    return (isinstance(inner, dict) and inner.keys() in ({"spec"}, {"patch"})
-            and isinstance(next(iter(inner.values())), dict))
+    if arguments["tool"] == MCP_QUERY_TOOL:
+        return isinstance(inner, dict) and inner.keys() == {"spec"} and isinstance(inner["spec"], dict)
+    return isinstance(inner, dict)
 
 
 _MCP_SCHEMA_ERROR = re.compile(
     r"data(?: must NOT have (?:(?:more|fewer) than [0-9]+ |additional )properties|"
-    r"/(?:spec|patch)(?:/[A-Za-z0-9_~-]+)* (?:"
+    r"(?:/[A-Za-z0-9_~-]+)* (?:"
     r"must be (?:object|array|string|integer|number|boolean|null|equal to (?:constant|one of the allowed values))|"
     r"must match (?:a schema in (?:anyOf|oneOf)|exactly one schema in oneOf|pattern \"[^\n\"]+\")|"
     r"must have required property '[A-Za-z0-9_]+'|must NOT have additional properties|"
@@ -639,7 +451,7 @@ _MCP_SCHEMA_ERROR = re.compile(
 )
 
 
-def _local_validation_error(event, invalid_args: bool):
+def _local_validation_error(event, invalid_args: bool, tool: str):
     result = event.get("result")
     if not isinstance(result, dict):
         return False
@@ -656,7 +468,7 @@ def _local_validation_error(event, invalid_args: bool):
             return True
         return text.startswith(f'Validation failed for tool "{TOOL_NAME}":\n') and "\n\nReceived arguments:\n" in text
     if (not isinstance(details, dict) or details.get("mode") != "call"
-            or details.get("server") != MCP_SERVER or details.get("tool") != MCP_QUERY_TOOL
+            or details.get("server") != MCP_SERVER or details.get("tool") != tool
             or details.get("error") != "call_failed" or "mcpResult" in details
             or not isinstance(message := details.get("message"), str)):
         return False
@@ -664,22 +476,22 @@ def _local_validation_error(event, invalid_args: bool):
             and all(_MCP_SCHEMA_ERROR.fullmatch(error) for error in message.split(", ")))
 
 
-def _tool_outcome(event, invalid_args: bool) -> Literal["query", "clarification", "retry"]:
+def _tool_outcome(event, invalid_args: bool, tool: str) -> Literal["query", "clarification", "retry"]:
     is_error = event.get("isError")
-    if is_error is True and _local_validation_error(event, invalid_args):
+    if is_error is True and _local_validation_error(event, invalid_args, tool):
         return "retry"
 
     result = event.get("result")
     details = result.get("details") if isinstance(result, dict) else None
     if (not isinstance(details, dict) or details.get("mode") != "call"
-            or details.get("server") != MCP_SERVER or details.get("tool") != MCP_QUERY_TOOL):
-        raise PlannerInvalidOutputError("论文查询工具未成功执行")
+            or details.get("server") != MCP_SERVER or details.get("tool") != tool):
+        raise PlannerInvalidOutputError("查询工具未成功执行")
     receipt = details.get("mcpResult")
     if not isinstance(receipt, dict) or not isinstance(is_error, bool) or receipt.get("isError") is not is_error:
-        raise PlannerInvalidOutputError("论文查询工具未成功执行")
+        raise PlannerInvalidOutputError("查询工具未成功执行")
     structured = receipt.get("structuredContent")
     if not isinstance(structured, dict):
-        raise PlannerInvalidOutputError("论文查询工具缺少有效结果")
+        raise PlannerInvalidOutputError("查询工具缺少有效结果")
     code = structured.get("code")
     if is_error:
         if details.get("error") == "tool_error" and code == "RETRYABLE_TOOL_INPUT":
@@ -690,7 +502,7 @@ def _tool_outcome(event, invalid_args: bool) -> Literal["query", "clarification"
         run_id = structured.get("query_run_id")
         if code is None and isinstance(run_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
             return "query"
-    raise PlannerInvalidOutputError("论文查询工具未成功执行")
+    raise PlannerInvalidOutputError("查询工具未成功执行")
 
 
 class InnoAgentQueryPlanner(_ExternalTransport):
@@ -705,8 +517,11 @@ class InnoAgentQueryPlanner(_ExternalTransport):
         proxy_query = json.dumps(
             {"server": MCP_SERVER, "tool": MCP_QUERY_TOOL, "args": {"spec": {}}}, separators=(",", ":"),
         )
+        flat_tools = [tool for tool in TOOLS if tool["name"] != MCP_QUERY_TOOL]
         prompt = (
-            f"/skill:{SKILL_NAME} 通过 mcp({proxy_query}) 查询论文，args 只包含一个 spec 或 patch 对象。"
+            f"/skill:{SKILL_NAME} 根据问题自主选择 MCP 工具。每次独立传完整条件，论文示例 mcp({proxy_query})。"
+            "需要跨领域比较时分别查询，按 student_id 关联并检查分页。奖学金申请不等于获奖。"
+            f"\n其他工具及参数：{json.dumps(flat_tools, ensure_ascii=False, separators=(',', ':'))}\n"
             f"最多 {budget.max_queries} 次成功查询，"
             f"同一轮最多纠错 {budget.max_tool_retries} 次。用中文直接给出结论，每句都带对应查询的引用。"
             "计数只用工具返回的 metric_refs 完整值，系统会填入数值。省略开场、过程和额外总结。"
@@ -776,6 +591,7 @@ class InnoAgentQueryPlanner(_ExternalTransport):
             finished = set()
             proposed = set()
             invalid_args = set()
+            targets = {}
             successful_queries = 0
             tool_retries = 0
             text = []
@@ -810,8 +626,12 @@ class InnoAgentQueryPlanner(_ExternalTransport):
                     call_id = event.get("toolCallId")
                     if not isinstance(call_id, str) or not call_id:
                         raise PlannerInvalidOutputError("查询调用缺少标识")
-                    if kind in ("tool_call_end", "tool_start") and not _validate_tool_target(event.get("args")):
-                        invalid_args.add(call_id)
+                    if kind in ("tool_call_end", "tool_start"):
+                        args = event.get("args")
+                        if not _validate_tool_target(args):
+                            invalid_args.add(call_id)
+                        if targets.setdefault(call_id, args["tool"]) != args["tool"]:
+                            raise PlannerInvalidOutputError("调用的工具名称发生变化")
                     if kind == "tool_call_end":
                         if call_id in proposed or call_id in started:
                             raise PlannerInvalidOutputError("重复的查询调用")
@@ -820,22 +640,22 @@ class InnoAgentQueryPlanner(_ExternalTransport):
                         if call_id in started:
                             raise PlannerInvalidOutputError("重复的查询调用")
                         if successful_queries + len(started) - len(finished) >= budget.max_queries:
-                            raise PlannerInvalidOutputError("本次论文查询次数超限")
+                            raise PlannerInvalidOutputError("本次查询次数超限")
                         started.add(call_id)
                         text.clear()
                     elif kind in ("tool_update", "tool_end"):
                         if call_id not in started or call_id in finished:
                             raise PlannerInvalidOutputError("查询调用未正确配对")
                         if kind == "tool_end":
-                            outcome = _tool_outcome(event, call_id in invalid_args)
+                            outcome = _tool_outcome(event, call_id in invalid_args, targets[call_id])
                             if call_id in invalid_args and outcome != "retry":
-                                raise PlannerInvalidOutputError("论文查询工具参数无效")
+                                raise PlannerInvalidOutputError("查询工具参数无效")
                             if outcome == "query":
                                 successful_queries += 1
                             elif outcome == "retry":
                                 tool_retries += 1
                                 if tool_retries > budget.max_tool_retries:
-                                    raise PlannerInvalidOutputError("本次论文查询纠错次数超限")
+                                    raise PlannerInvalidOutputError("本次查询纠错次数超限")
                             finished.add(call_id)
                             text.clear()
                 elif kind == "system_event" and event.get("eventType") in ("message_start", "auto_retry_start"):
@@ -848,14 +668,12 @@ class InnoAgentQueryPlanner(_ExternalTransport):
                 elif kind == "done":
                     analysis = "".join(text).strip()
                     if started != finished or not proposed <= finished or not analysis:
-                        raise PlannerInvalidOutputError("论文分析未完成")
+                        raise PlannerInvalidOutputError("查询分析未完成")
                     return analysis
             raise PlannerUnavailableError("规划服务连接提前结束")
 
 
 def build_planner() -> QueryPlanner | InnoAgentQueryPlanner:
     config, api_key = teacher_agent_config()
-    if config.mode == "rules":
-        return RuleQueryPlanner()
     planner = InnoAgentQueryPlanner if config.mode == "innoagent" else ChatCompletionQueryPlanner
     return planner(config, api_key=api_key)

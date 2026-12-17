@@ -3,33 +3,24 @@
 from collections import Counter, defaultdict
 from typing import Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 from sqlalchemy import and_, select
 
 from ..db import AssessmentReview, Decision, Submission, Task, Version, now
-from .contract import METRIC_CATALOG, Pagination, StudentDegree, VisibleReviewStatus, year_aliases
+from .contract import (
+    METRIC_CATALOG, BreakdownRow, EvidenceLinks, EvidenceSource, MetricCard, Pagination, ResultEnvelope,
+    ResultSummary, ScholarshipFilters, ScholarshipGroup, ScholarshipQuerySpec, ScholarshipRecordItem,
+    StudentSummaryItem, VisibleReviewStatus, year_aliases,
+)
 from .queries import _evidence_files, _roster
 
 
-class _ScholarshipFilters(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
-
-    period: str | None = Field(None, min_length=1, max_length=80, description="申报批次，精确匹配。")
-    task_id: str | None = Field(None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
-    title: str | None = Field(None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
-    keyword: str | None = Field(None, min_length=1, max_length=200, description="申请标题或任务标题包含的关键词。")
-    review_status: VisibleReviewStatus | None = Field(None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
-    degree: StudentDegree | None = Field(None, description="学生学位，显式传 null 查询空白学位。")
-    grade: str | None = Field(None, min_length=1, max_length=30, description="学生入学年级，如 2023级，显式传 null 查询空白年级。")
-    major: str | None = Field(None, min_length=1, max_length=100, description="学生专业，显式传 null 查询空白专业。")
-
-
-class ScholarshipSummaryInput(_ScholarshipFilters):
-    group_by: Literal["review_status", "task", "title", "degree", "grade", "major"] | None = Field(
+class ScholarshipSummaryInput(ScholarshipFilters):
+    group_by: ScholarshipGroup | None = Field(
         None, description="可选的分组维度。title 按学生提交的申请标题分组，task 按任务分组。每组返回下钻参数。")
 
 
-class ScholarshipListInput(_ScholarshipFilters):
+class ScholarshipListInput(ScholarshipFilters):
     subject: Literal["application", "student"] = Field(
         "application", description="application 列出申请，student 列出去重学生及其命中的全部申请。")
     page: int = Field(1, ge=1, le=500)
@@ -54,7 +45,8 @@ def _matching_applications(session, student_ids, params):
     roster = {
         student_id: {"student_id": student_id, "student_name": row["student_name"],
                      "student_number": row["student_number"], "degree": row["degree"],
-                     "grade": row["year"], "major": row["major"]}
+                     "grade": row["year"], "major": row["major"],
+                     "direction": row["direction"], "stage": row["stage"]}
         for student_id, row in _roster(session, student_ids, []).items()
     }
     profile_filters = params.model_dump(include=set(_SCHOLARSHIP_PROFILE_FIELDS), exclude_unset=True)
@@ -70,7 +62,8 @@ def _matching_applications(session, student_ids, params):
         select(
             Submission.id.label("submission_id"), Submission.student_id, Submission.task_id,
             Submission.status.label("review_status"), Version.id.label("version_id"),
-            Version.number.label("version_number"), Version.snapshot["form"]["title"].as_string().label("title"),
+            Version.number.label("version_number"), Version.created_at.label("submitted_at"),
+            Version.snapshot["form"]["title"].as_string().label("title"),
             Version.snapshot["file_ids"].label("file_ids"), Task.title.label("task_title"), Task.period,
             AssessmentReview.result["total"].label("total"),
         )
@@ -152,7 +145,7 @@ def _summary(params, roster, applications):
             "metrics": metrics, "breakdown": breakdown}
 
 
-def _listing(session, params, roster, applications, base_url):
+def _listing(session, params, roster, applications, base_url, *, replay=False):
     by_student = params.subject == "student"
     groups = defaultdict(list)
     for row in applications:
@@ -167,8 +160,10 @@ def _listing(session, params, roster, applications, base_url):
     items = []
     for rows in page:
         student = roster[rows[0].student_id]
+        if not replay:
+            student = {k: v for k, v in student.items() if k not in ("direction", "stage")}
         records = [
-            {field: value for field, value in row.items() if field != "file_ids"} | {"files": [
+            {field: value for field, value in row.items() if field != "file_ids" and (replay or field != "submitted_at")} | {"files": [
                 file.model_dump() | {"download_url": base_url + file.download_url}
                 for file_id in file_ids.get(row.submission_id, ())
                 if (file := files.get((row.submission_id, file_id))) is not None
@@ -185,11 +180,80 @@ def _listing(session, params, roster, applications, base_url):
     return {"summary": f"共有 {total} {label}符合查询条件。", "items": items, "pagination": pagination.model_dump()}
 
 
-def query_scholarships(session, student_ids, params, base_url):
+def query_scholarships(session, student_ids, params, base_url, *, listing=None):
     data_as_of = now()
     roster, applications = _matching_applications(session, student_ids, params)
     if isinstance(params, ScholarshipSummaryInput):
         data = _summary(params, roster, applications)
+        if listing is not None:
+            page = _listing(session, listing, roster, applications, base_url, replay=True)
+            data.update(items=page["items"], pagination=page["pagination"])
     else:
         data = _listing(session, params, roster, applications, base_url)
     return {"status": "ok", "basis": "submitted_latest", "data_as_of": data_as_of, **data}
+
+
+def scholarship_spec(params: ScholarshipListInput | ScholarshipSummaryInput) -> ScholarshipQuerySpec:
+    filters = ScholarshipFilters(**params.model_dump(include=set(ScholarshipFilters.model_fields), exclude_unset=True))
+    if isinstance(params, ScholarshipSummaryInput):
+        return ScholarshipQuerySpec(source="applications", application_filters=filters, application_group=params.group_by)
+    return ScholarshipQuerySpec(
+        source="applications", application_filters=filters, operation="list",
+        distinct_subject="applicant" if params.subject == "student" else "application",
+        page=params.page, page_size=params.page_size,
+    )
+
+
+def _result_items(rows):
+    items, sources = [], []
+    for row in rows:
+        student_id = row["student_id"]
+        portrait = f"/api/v1/students/{student_id}/portrait"
+        records = row.get("applications", [row])
+        source_ids = []
+        for record in records:
+            submission_id = record["submission_id"]
+            source_id = record["version_id"]
+            source_ids.append(source_id)
+            sources.append(EvidenceSource(
+                source_id=source_id, kind="scholarship", student_id=student_id, submission_id=submission_id,
+                version_id=source_id, version_number=record["version_number"], files=record["files"],
+                submission_url=f"/api/v1/submissions/{submission_id}", portrait_url=portrait,
+            ))
+        common = {key: row[key] for key in ("student_id", "student_name", "student_number", "degree", "major")}
+        if "applications" in row:
+            items.append(StudentSummaryItem(
+                **common, year=row["grade"], direction=row["direction"], stage=row["stage"],
+                matched_record_count=len(records), status_counts=Counter(r["review_status"] for r in records),
+                source_ids=source_ids, links=EvidenceLinks(portrait_url=portrait),
+            ))
+        else:
+            items.append(ScholarshipRecordItem(
+                **common, application_id=row["submission_id"], campaign_year=row["period"] or "",
+                title=row["title"], task_id=row["task_id"], task_title=row["task_title"], total=row["total"],
+                application_status=row["review_status"], submitted_at=row["submitted_at"], source_ids=source_ids,
+                links=EvidenceLinks(portrait_url=portrait, submission_url=sources[-1].submission_url),
+            ))
+    return items, sources
+
+
+def scholarship_result(session, spec, scope, run_id, stamp, recomputed):
+    student_ids = set(scope)
+    for predicate in spec.filters:
+        student_ids.intersection_update(predicate.value if predicate.operator == "in" else [predicate.value])
+    filters = spec.application_filters.model_dump(exclude_unset=True)
+    params = ScholarshipSummaryInput(**filters, group_by=spec.application_group)
+    listing = ScholarshipListInput(**filters, subject="student" if spec.distinct_subject == "applicant" else "application",
+                                   page=spec.page, page_size=spec.page_size)
+    data = query_scholarships(session, student_ids, params, "", listing=listing)
+    metrics = [MetricCard(key=m["key"], label=m["label"], value=m["value"], unit=m["unit"],
+                          subject=METRIC_CATALOG[m["key"]].subject) for m in data["metrics"]]
+    breakdown = [BreakdownRow(group_key={k: v or "" for k, v in group["group_key"].items()}, label=group["label"],
+                              record_count=group["record_count"], student_count=group["student_count"])
+                 for group in data["breakdown"]]
+    summary = ResultSummary(headline=data["summary"], metrics=metrics, breakdown=breakdown, data_as_of=stamp,
+                            basis=spec.basis, scope_student_count=len(scope), scope_recomputed=recomputed,
+                            notice="按奖学金申请的最新提交版本统计，申请学生按身份去重。")
+    items, sources = _result_items(data["items"])
+    return ResultEnvelope(query_run_id=run_id, applied_query=spec, summary=summary, items=items,
+                          pagination=data["pagination"], sources=sources)

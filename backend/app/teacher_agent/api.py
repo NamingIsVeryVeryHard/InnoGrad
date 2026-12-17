@@ -15,24 +15,21 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ..access import authenticated, find_login, get_session, login_user
 from ..db import User
 from .contract import (
-    MCP_QUERY_TOOL,
     MCP_SERVER,
     ConversationDetail,
     ConversationSummary,
     CreateConversationRequest,
     PlannerConfigError,
     QuerySpec,
-    ResourceNotFoundError,
     ResultEnvelope,
     RetryableToolInputError,
     TeacherAgentError,
     TurnRequest,
     TurnResponse,
-    export_paper_tool_input_schema,
     export_schemas,
 )
 from .conversation import ActorContext, TeacherQueryEngine
-from .dsh_tools import TOOLS as DSH_TOOLS, call_tool
+from .mcp_tools import TOOLS, TOOL_NAMES, call_tool
 from .planner import PlanRequest, PlanResult, QueryPlanner, build_planner, teacher_agent_config
 from .query_runs import query_scope
 
@@ -194,11 +191,6 @@ def replay_run(run_id: str, current: TeacherActor, engine: TeacherEngine) -> Res
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_VERSIONS = {"2025-03-26", "2025-06-18", PROTOCOL_VERSION}
 PI_CALL_ID = "pi-mcp-adapter/toolCallId"
-PAPER_TOOL = {
-    "name": MCP_QUERY_TOOL,
-    "description": "查询论文。传入 spec 发起新查询，或传入 patch 修改上一条查询，每次仅传其中一个。",
-    "inputSchema": export_paper_tool_input_schema(),
-}
 
 
 def _result(request_id, value):
@@ -229,15 +221,11 @@ def _tool_result(data, *, text=None, is_error=False):
     }
 
 
-async def _call_paper_tool(engine, request_id, params, token):
-    if not token:
-        raise ResourceNotFoundError("本轮查询授权无效")
+async def _call_turn_tool(engine, request_id, params, token):
     arguments = params.get("arguments", {})
-    if params.get("name") != PAPER_TOOL["name"] or not isinstance(arguments, dict):
-        return _error(request_id, -32602, "Invalid tool name or arguments")
     try:
         view = await run_in_threadpool(
-            engine.query_for_agent, token, arguments, _call_id(request_id, params.get("_meta")),
+            engine.query_for_agent, token, arguments, _call_id(request_id, params.get("_meta")), params["name"],
         )
     except RetryableToolInputError as error:
         message = str(error)
@@ -251,18 +239,7 @@ async def _call_paper_tool(engine, request_id, params, token):
     return _result(request_id, _tool_result({**view, "metric_refs": references}))
 
 
-def _list_tools(sessions, token):
-    if not token:
-        return [PAPER_TOOL]
-    with sessions() as session:
-        login = find_login(session, token)
-        if login is None:
-            return [PAPER_TOOL]
-        ActorContext.from_user(login_user(session, login))
-        return DSH_TOOLS
-
-
-def _call_dsh_tool(sessions, token, name, arguments, base_url):
+def _call_session_tool(sessions, token, name, arguments, base_url):
     with sessions.begin() as session:
         user = login_user(session, find_login(session, token))
         ActorContext.from_user(user)
@@ -320,15 +297,15 @@ async def handle_mcp(request: Request, engine: TeacherQueryEngine, token: str | 
     if method == "ping":
         return _result(request_id, {})
     if method == "tools/list":
-        tools = await run_in_threadpool(_list_tools, engine.sessions, token)
-        return _result(request_id, {"tools": tools})
+        return _result(request_id, {"tools": TOOLS})
     if method == "tools/call":
-        name = params.get("name")
-        if any(tool["name"] == name for tool in DSH_TOOLS):
-            result = await run_in_threadpool(
-                _call_dsh_tool, engine.sessions, token, name, params.get("arguments", {}),
-                str(request.base_url).rstrip("/"),
-            )
-            return _result(request_id, result)
-        return await _call_paper_tool(engine, request_id, params, token)
+        name, arguments = params.get("name"), params.get("arguments", {})
+        if not isinstance(name, str) or name not in TOOL_NAMES or not isinstance(arguments, dict):
+            return _error(request_id, -32602, "Invalid tool name or arguments")
+        if token and token.startswith("turn_"):
+            return await _call_turn_tool(engine, request_id, params, token)
+        result = await run_in_threadpool(
+            _call_session_tool, engine.sessions, token, name, arguments, str(request.base_url).rstrip("/"),
+        )
+        return _result(request_id, result)
     return _error(request_id, -32601, "Method not found")

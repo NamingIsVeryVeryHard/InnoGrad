@@ -1,4 +1,8 @@
 const fieldLabels = {
+  task_title: "任务名称",
+  campaign_year: "申报批次",
+  submitted_at: "提交日期",
+  total: "核定总分",
   title: "论文标题",
   publication_status: "发表状态",
   submission_date: "投稿日期",
