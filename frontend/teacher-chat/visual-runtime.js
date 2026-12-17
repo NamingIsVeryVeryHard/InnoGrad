@@ -93,7 +93,7 @@ function startGuest(channel, data) {
 
 function startWrapper(channel, guestDocument) {
   const guest = document.createElement("iframe");
-  guest.title = "交互式论文查询结果";
+  guest.title = "交互式查询结果";
   guest.dataset.visualGuest = "";
   guest.sandbox = "allow-scripts";
   guest.referrerPolicy = "no-referrer";

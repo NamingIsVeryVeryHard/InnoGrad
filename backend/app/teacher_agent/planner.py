@@ -24,7 +24,7 @@ from .contract import (
     ACHIEVEMENT_FIELDS, ChatReplyAction, ClarifyAction, DomainName, PaperQuerySpec, PatchSpecAction,
     PlannerConfigError, PlannerInvalidOutputError, PlannerOutput, PlannerOutputAdapter, PlannerUnavailableError,
     QuerySpec,
-    ReplaceSpecAction, TurnBudget, UnsupportedAction, apply_patch,
+    TurnBudget, UnsupportedAction, apply_patch,
 )
 from .mcp_tools import TOOLS, TOOL_NAMES, PaperInput
 from .privacy import SELECTED_STUDENT, planner_view, with_subject
@@ -38,24 +38,19 @@ CLARIFY = "请明确查询范围、筛选条件或学生。"
 INVALID = "规划服务未返回有效的查询计划"
 UNAVAILABLE = "规划服务暂时不可用"
 INSTRUCTIONS = (
-    "2026年是自然年，用time_range，不能用年级过滤。只有2026级、2026年级才用year。两者可同时出现。"
-    "软著用software_copyright、registration_date、registration_status（已登记registered）。"
-    "科研项目用research_project、completion_date、student_role。竞赛获奖用competition、award_date、award_level。"
-    "学术交流用exchange、activity_date、participation_mode。按各自日期筛选，无时间条件则省略time_range。"
-    "以上四类成果仅用domain、operation、basis、time_range、filters、page、page_size。切换类别用replace。"
-    "今年论文发表情况是全年 status_date、按 publication_status 分组、无发表状态筛选。"
-    "明确要求已发表、已录用或已投稿时才筛选。统计用 aggregate，名单用 list。"
-    "追问用 patch 保留原条件；待审和待补正用 submitted_latest。"
-    "博士、硕士用 degree 筛选，值保留中文。并列提出的各项筛选都要保留。"
-    "指定学生仅用 student_id eq selected-student；画像用 portrait 并清空 group_by。"
-    "域未启用用 unsupported，查询意图不明确用 clarify。禁止猜测姓名、学号或其他筛选值。"
+    "根据问题、today 和上下文规划查询。新查询或切换领域用 replace，追问用 patch 保留仍适用的条件。"
+    "只查询 enabled_domains 中的领域，未开放用 unsupported，缺少必要信息用 clarify。不得猜测筛选值。"
+    "统计用 aggregate，明细用 list，论文画像用 portrait 并清空 group_by。"
+    "查询特定学生时仅用 student_id eq selected-student，缺少学生标记时请教师明确选择。"
+    "保留各项筛选。自然年或日期区间用 time_range，整年覆盖全年，入学年级用 year，两者独立。"
+    "论文按状态对应日期用 status_date，按发表日期用 publication_date。状态分组用 group_by，仅在明确限定状态时筛选。"
+    "查询未归档审核状态时用 submitted_latest。奖学金申请用 source=applications、application_filters 和 application_group。"
+    "其他成果的日期和专属筛选字段为"
+    f"{json.dumps(ACHIEVEMENT_FIELDS, separators=(',', ':'))}。"
 )
 DIALOGUE_INSTRUCTIONS = (
-    "你是教师工作台助手，理解自然语言，可以回答问候、一般问题和使用咨询。"
-    "用户要查看系统内论文、软著、项目、竞赛或学术交流数据时，生成查询 action 并遵循上述筛选规则；博士生、硕士生分别对应博士、硕士。"
-    "普通对话用 reply，直接用用户的语言回答。缺少必要的查询条件时用 clarify，具体指出缺少什么。"
-    "reply 不得声称已查询、引用未取得的系统数据或生成名单。"
-    "要求查询某人但没有指定学生标记时，请用 clarify 提示从名单选择学生。"
+    "你是教师工作台助手。系统数据请求用查询计划，普通对话用 reply 并用用户的语言回答。"
+    "reply 不得声称已查询、引用未取得的系统数据或生成名单。澄清时指出缺少的信息。"
 )
 REPAIR = "上一轮缺少唯一有效的结构化计划。请依据原问题和契约重新提交一次。replace 只传 action 和 spec，patch 只传 action 和 patch。"
 
@@ -65,7 +60,7 @@ class PlanRequest:
     user_message: str
     previous_spec: QuerySpec | None
     today: date
-    enabled_domains: tuple[DomainName, ...] = ("paper", *ACHIEVEMENT_FIELDS)
+    enabled_domains: tuple[DomainName, ...] = ("paper", "scholarship", *ACHIEVEMENT_FIELDS)
     budget: TurnBudget = TurnBudget()
     dialogue_history: tuple[tuple[str, str], ...] = ()
 
@@ -125,8 +120,11 @@ class TeacherAgentConfig:
     allow_internal_http: bool = False
     grant_dir: str = ""
     freeform_chat: bool = False
+    trusted_chat: bool = False
 
     def __post_init__(self):
+        if self.mode == "chat" and self.trusted_chat is not True and self.freeform_chat is not True:
+            raise PlannerConfigError("请先确认聊天网关获准接收教师输入，再设置 TEACHER_AGENT_TRUSTED_CHAT=1")
         if self.timeout_seconds is None:
             object.__setattr__(self, "timeout_seconds", 120 if self.mode == "innoagent" else 25)
 
@@ -184,6 +182,7 @@ def teacher_agent_config() -> tuple[TeacherAgentConfig, str]:
         allow_internal_http=allow_http,
         grant_dir=grant_dir,
         freeform_chat=mode == "chat" and os.getenv("TEACHER_AGENT_FREEFORM_CHAT") == "1",
+        trusted_chat=mode == "chat" and os.getenv("TEACHER_AGENT_TRUSTED_CHAT") == "1",
     ), key
 
 
@@ -210,7 +209,7 @@ def _validate(raw, request, *, freeform=False):
     if isinstance(output, ClarifyAction):
         return output if freeform else ClarifyAction(message=CLARIFY)
     if isinstance(output, UnsupportedAction):
-        return _unsupported("scholarship") if output.requested_domain == "scholarship" else ClarifyAction(message=CLARIFY)
+        return _unsupported(output.requested_domain) if output.requested_domain not in request.enabled_domains else ClarifyAction(message=CLARIFY)
     if isinstance(output, PatchSpecAction):
         if request.previous_spec is None:
             raise ValueError("missing previous spec")
@@ -219,33 +218,10 @@ def _validate(raw, request, *, freeform=False):
         spec = output.spec
     if spec.domain not in request.enabled_domains:
         return _unsupported(spec.domain)
-    # A calendar year must not silently become an admission cohort.
-    message = "".join(request.user_message.split())
-    calendar_years = set(re.findall(r"((?:19|20)\d{2})年(?!级)", message))
-    cohorts = set(re.findall(r"((?:19|20)\d{2})年?级", message))
-    new_filters = output.patch.set_filters if isinstance(output, PatchSpecAction) else spec.filters
-    for item in new_filters:
-        if item.field == "year":
-            years = item.value if isinstance(item.value, list) else [item.value]
-            if any(year[:4] in calendar_years - cohorts for year in years):
-                raise ValueError("Calendar year used as cohort")
-    if (len(calendar_years) == 1 and spec.time_range and
-            not re.search(r"月|日|季度|半年|至今|截至|学年|以前|以后|之前|之后|以来|上旬|下旬|年初|年底|年末|至|到", message)):
-        year = next(iter(calendar_years))
-        period = spec.time_range
-        if period.date_from == f"{year}-01-01" and period.date_to == request.today.isoformat():
-            full = period.model_copy(update={"date_to": f"{year}-12-31"})
-            if isinstance(output, ReplaceSpecAction):
-                output = ReplaceSpecAction(spec=spec.model_copy(update={"time_range": full}))
-            elif output.patch.time_range:
-                output = PatchSpecAction(patch=output.patch.model_copy(update={"time_range": full}))
     selectors = [item for item in spec.filters if item.field in SUBJECT_FIELDS]
-    needs_subject = "指定学生" in request.user_message
-    previous_subject = request.previous_spec and any(item.field in SUBJECT_FIELDS for item in request.previous_spec.filters)
-    if selectors or needs_subject:
-        if (not (needs_subject or previous_subject) or len(selectors) != 1 or selectors[0].field != "student_id"
-                or selectors[0].value != SELECTED_STUDENT or selectors[0].operator != "eq"):
-            raise ValueError("invalid local selector")
+    if selectors and (len(selectors) != 1 or selectors[0].field != "student_id"
+                      or selectors[0].value != SELECTED_STUDENT or selectors[0].operator != "eq"):
+        raise ValueError("invalid local selector")
     return output
 
 
@@ -262,6 +238,8 @@ class _ExternalTransport:
     mode: PlannerMode
 
     def __init__(self, config: TeacherAgentConfig, *, api_key="", transport=None):
+        if config.mode != self.mode:
+            raise PlannerConfigError("教师规划模式与服务配置不匹配")
         self.config = config
         self._url = validate_endpoint_url(config.base_url, allow_internal_http=config.allow_internal_http)
         self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -437,7 +415,8 @@ def _validate_tool_target(arguments) -> bool:
         except (ValueError, RecursionError):
             return False
     if arguments["tool"] == MCP_QUERY_TOOL:
-        return isinstance(inner, dict) and inner.keys() == {"spec"} and isinstance(inner["spec"], dict)
+        return (isinstance(inner, dict) and inner.keys() <= {"spec", "all_students"}
+                and isinstance(inner.get("spec"), dict) and isinstance(inner.get("all_students", False), bool))
     return isinstance(inner, dict)
 
 
@@ -519,20 +498,13 @@ class InnoAgentQueryPlanner(_ExternalTransport):
         )
         flat_tools = [tool for tool in TOOLS if tool["name"] != MCP_QUERY_TOOL]
         prompt = (
-            f"/skill:{SKILL_NAME} 根据问题自主选择 MCP 工具。每次独立传完整条件，论文示例 mcp({proxy_query})。"
-            "需要跨领域比较时分别查询，按 student_id 关联并检查分页。奖学金申请不等于获奖。"
-            f"\n其他工具及参数：{json.dumps(flat_tools, ensure_ascii=False, separators=(',', ':'))}\n"
-            f"最多 {budget.max_queries} 次成功查询，"
-            f"同一轮最多纠错 {budget.max_tool_retries} 次。用中文直接给出结论，每句都带对应查询的引用。"
-            "计数只用工具返回的 metric_refs 完整值，系统会填入数值。省略开场、过程和额外总结。"
-            "正文使用带引用的纯文本。成功查询有数据时，主动按技能为当轮问题设计一个响应式、可交互的 visual-html，"
-            "从 window.__INNOGRAD_DATA__.runs 读取实际数据。短标题最多突出一个关键数字。"
-            "首屏先放回答问题的主视图和主要操作，避免重复指标卡，标签清楚，图表关闭入场动画。"
-            "正文、标题和界面使用教师日常用语。写「查看已发表论文」，不要写「下钻」或「可下钻」。"
-            "年度发表概览和博士生追问直接遍历 run.breakdown，逐行渲染原生按钮，直接用已中文化的 row.label"
-            "（如「已发表」）作为可见文字和可访问名称，点击时原样传入 row.drilldownPatch。"
-            "不要按推测的英文状态键预筛选或重建分组。"
-            "论文列表中用「材料详情」按钮打开对应材料。问题不明确时直接询问。"
+            f"/skill:{SKILL_NAME} 按问题选择工具。最多 {budget.max_queries} 次成功查询，最多纠错 {budget.max_tool_retries} 次。"
+            "每次调用独立传完整条件，不继承学生范围。涉及指定学生的每次调用都须明确传入学生选择条件，"
+            "已选学生用 student_id 的值 selected-student。和全体比较时，在全体查询的 args 中另传 all_students=true。"
+            "用带引用的中文纯文本作答，计数照抄 metric_refs。成功且有数据时追加一个交互式 visual-html，"
+            "读取 window.__INNOGRAD_DATA__.runs，遵循技能中的展示和操作约定。"
+            f"\n扁平工具及参数：{json.dumps(flat_tools, ensure_ascii=False, separators=(',', ':'))}"
+            f"\n复杂论文查询的调用结构：mcp({proxy_query})"
             f"\n{MCP_SERVER}/{MCP_QUERY_TOOL} 的参数字段和可选值：\n{_compact_domain_schema()}"
             f"\n默认查询：{defaults}\n{_payload(request)}"
         )

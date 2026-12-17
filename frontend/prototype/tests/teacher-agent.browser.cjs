@@ -540,7 +540,7 @@ async function openWorkspace(
   const summary = () => ({
     id: "c1",
     title: "论文查询",
-    active_domain: "paper",
+    active_domain: turns.at(-1)?.turn.resolved_query?.domain ?? "paper",
     turn_count: turns.length,
     lock_version: turns.length,
     updated_at: stamp,
@@ -1336,58 +1336,420 @@ test("a loose legacy clarification shows one prompt with no cards or links acros
   assert.deepEqual(errors, []);
 });
 
-test("scholarship applications show their review status, score and evidence link", async (t) => {
-  const { panel, openAgent, sendQuestion, errors } = await openWorkspace(
+const applicationFilters = { period: "2026 秋", keyword: "学业", grade: null };
+const applicationPatch = {
+  ...patch,
+  group_by: null,
+  distinct_subject: "application",
+  application_filters: applicationFilters,
+};
+const applicantPatch = { ...applicationPatch, distinct_subject: "applicant" };
+const untitledPatch = {
+  ...applicationPatch,
+  application_filters: { ...applicationFilters, title: null },
+};
+const lateStamp = "2026-11-22T17:30:00+00:00";
+
+function scholarshipResponse(reply) {
+  const index = reply.turn.turn_index;
+  const applicant = index === 2;
+  const student = {
+    student_id: "stu-1",
+    student_name: "联调学生甲",
+    student_number: "001",
+    degree: "master",
+    major: "软件工程",
+    source_ids: ["v-1"],
+    links: { portrait_url: "/api/v1/students/stu-1/portrait" },
+    year: "",
+  };
+  const application = {
+    ...student,
+    item_kind: "scholarship_record",
+    application_id: "sub-1",
+    title: null,
+    task_id: "task-1",
+    task_title: "学业奖学金申请",
+    total: 82,
+    campaign_year: "2026 秋",
+    application_status: "approved",
+    submitted_at: lateStamp,
+    links: {
+      ...student.links,
+      submission_url: "/api/v1/submissions/sub-1",
+    },
+  };
+  const result = {
+    query_run_id: reply.turn.run_id,
+    turn_id: reply.turn.id,
+    status: "ok",
+    applied_query: {
+      domain: "scholarship",
+      source: "applications",
+      operation: index === 1 ? "aggregate" : "list",
+      basis: "submitted_latest",
+      filters: [],
+      application_filters:
+        index === 3 ? untitledPatch.application_filters : applicationFilters,
+      application_group: index === 1 ? "title" : null,
+      distinct_subject: applicant ? "applicant" : "application",
+    },
+    summary: {
+      headline: "共有 1 份符合条件的奖学金申请，涉及 1 名学生。",
+      data_as_of: lateStamp,
+      basis: "submitted_latest",
+      scope_student_count: 1,
+      metrics: [
+        {
+          key: "application_count",
+          label: "申请记录总份数",
+          value: 1,
+          unit: "份",
+          subject: "application",
+          drilldown_patch: applicationPatch,
+        },
+        {
+          key: "applicant_count",
+          label: "申请学生人数",
+          value: 1,
+          unit: "人",
+          subject: "applicant",
+          drilldown_patch: applicantPatch,
+        },
+      ],
+      breakdown:
+        index === 1
+          ? [
+              {
+                group_key: { title: null },
+                label: "未填写",
+                record_count: 1,
+                student_count: 1,
+                tasks: [
+                  {
+                    task_id: application.task_id,
+                    task_title: application.task_title,
+                    record_count: 1,
+                  },
+                ],
+                drilldown_patch: untitledPatch,
+              },
+            ]
+          : [],
+    },
+    items: [
+      applicant
+        ? {
+            ...student,
+            item_kind: "student_summary",
+            direction: "",
+            stage: "",
+            matched_record_count: 1,
+            status_counts: { approved: 1 },
+            applications: [application],
+          }
+        : application,
+    ],
+    pagination: { page: 1, page_size: 50, total: 1, has_more: false },
+    sources: [
+      {
+        source_id: "v-1",
+        kind: "scholarship",
+        student_id: "stu-1",
+        submission_id: "sub-1",
+        version_id: "v-1",
+        version_number: 1,
+        files: [],
+        submission_url: "/api/v1/submissions/sub-1",
+        portrait_url: student.links.portrait_url,
+      },
+    ],
+  };
+  return {
+    ...reply,
+    analysis: null,
+    analysis_notice: null,
+    result,
+    results: [result],
+    turn: { ...reply.turn, resolved_query: result.applied_query },
+  };
+}
+
+test("scholarship follow-ups paginate from the displayed run", async (t) => {
+  const { panel, openAgent, sendQuestion, writes, errors } =
+    await openWorkspace(t, "teacher", "/prototype/", {
+      turnResponse(reply) {
+        const response = scholarshipResponse(reply);
+        const page = reply.turn.turn_index === 2 ? 2 : 1;
+        response.result.pagination = {
+          page,
+          page_size: 1,
+          total: 2,
+          has_more: page === 1,
+        };
+        return response;
+      },
+    });
+  await openAgent();
+  await sendQuestion("查看奖学金申请");
+  await resultCard(panel, firstRun).waitFor();
+  await panel.getByRole("button", { name: "下一页" }).click({ timeout: 3000 });
+  await resultCard(panel, secondRun).waitFor();
+  assertTurnRequest(writes[2], 1, {
+    mode: "drilldown_patch",
+    parent_run_id: firstRun,
+    patch: { page: 2 },
+    label: "下一页",
+  });
+  await panel.getByRole("button", { name: "上一页" }).click();
+  await resultCard(panel, thirdRun).waitFor();
+  assertTurnRequest(writes[3], 2, {
+    mode: "drilldown_patch",
+    parent_run_id: secondRun,
+    patch: { page: 1 },
+    label: "上一页",
+  });
+  assert.deepEqual(errors, []);
+});
+
+test("scholarship filters, scores, Shanghai dates and evidence survive history reload", async (t) => {
+  const { page, panel, openAgent, sendQuestion, errors } = await openWorkspace(
+    t,
+    "teacher",
+    "/prototype/",
+    { turnResponse: scholarshipResponse },
+  );
+  await openAgent();
+  await sendQuestion("按申请标题统计学业奖学金");
+  const card = resultCard(panel, firstRun);
+  await card.getByText("学业奖学金申请", { exact: true }).first().waitFor();
+  await card.getByText("已通过", { exact: true }).waitFor();
+  await card.getByText("材料详情", { exact: true }).first().waitFor();
+  await card.getByText("材料字段").click();
+  await card.getByText("82", { exact: true }).waitFor();
+  assert.doesNotMatch(await card.innerText(), /论文/);
+  assert.equal(
+    await card.locator(".paper-date time").innerText(),
+    "2026年11月23日",
+  );
+  assert.match(await card.locator(".data-as-of").innerText(), /2026-11-23/);
+  await page.reload();
+  await openAgent();
+  await card.waitFor();
+  assert.equal(await conversationPicker(panel).inputValue(), "c1");
+  const chips = await card.getByLabel("当前筛选条件").innerText();
+  for (const text of [
+    "申报批次：2026 秋",
+    "关键词：学业",
+    "年级：未填写",
+    "分组：申请标题",
+  ])
+    assert.ok(chips.includes(text), chips);
+  assert.deepEqual(errors, []);
+});
+
+test("scholarship metrics and missing-title groups send the full application patch", async (t) => {
+  const { panel, openAgent, sendQuestion, writes, errors } =
+    await openWorkspace(t, "teacher", "/prototype/", {
+      turnResponse: scholarshipResponse,
+    });
+  await openAgent();
+  await sendQuestion("按申请标题统计学业奖学金");
+  const card = resultCard(panel, firstRun);
+  await card.getByRole("button", { name: /申请学生人数/ }).click();
+  const applicant = resultCard(panel, secondRun);
+  await applicant.waitFor();
+  assert.match(await applicant.innerText(), /1 份奖学金申请/);
+  await applicant.getByText("学生信息").click();
+  assert.match(await applicant.innerText(), /学业奖学金申请/);
+  assert.match(await applicant.innerText(), /核定总分.*82/);
+  assertTurnRequest(writes[2], 1, {
+    mode: "drilldown_patch",
+    parent_run_id: firstRun,
+    patch: applicantPatch,
+    label: "申请学生人数 1人",
+  });
+  await card.getByRole("button", { name: /未填写 1份/ }).click();
+  await resultCard(panel, thirdRun).waitFor();
+  assertTurnRequest(writes[3], 2, {
+    mode: "drilldown_patch",
+    parent_run_id: firstRun,
+    patch: untitledPatch,
+    label: "未填写 1份",
+  });
+  assert.deepEqual(errors, []);
+});
+
+test("mixed visual sources keep the requested order and require every run", async () => {
+  const { visualRuns } = await import("../../teacher-chat/visual-data.js");
+  const visual = {
+    kind: "html_sandbox",
+    html: "<section></section>",
+    source_run_ids: ["applications", "papers"],
+  };
+  const papers = {
+    status: "ok",
+    query_run_id: "papers",
+    items: [{ item_kind: "paper_record" }],
+  };
+  const applications = {
+    status: "ok",
+    query_run_id: "applications",
+    items: [],
+  };
+  assert.deepEqual(visualRuns(visual, [papers, applications]), [
+    applications,
+    papers,
+  ]);
+  assert.deepEqual(visualRuns(visual, [papers]), []);
+});
+
+test("scholarship sandbox exposes applied filters, applications and applicant summaries", async (t) => {
+  const { panel, openAgent, sendQuestion, writes, errors } =
+    await openWorkspace(t, "teacher", "/prototype/", {
+      turnResponse(reply) {
+        const response = scholarshipResponse(reply);
+        return {
+          ...response,
+          visual: {
+            kind: "html_sandbox",
+            source_run_ids: [response.turn.run_id],
+            html: `<button>申请学生</button><pre></pre><script>
+              const run = window.__INNOGRAD_DATA__.runs[0];
+              document.querySelector("pre").textContent = JSON.stringify(run);
+              document.querySelector("button").onclick = () => window.innograd.drilldown(run.runId, run.metrics[1].drilldownPatch);
+            </script>`,
+          },
+        };
+      },
+    });
+  await openAgent();
+  await sendQuestion("按申请标题统计学业奖学金");
+  const guest = visualGuest(panel.locator(".teacher-turn").first());
+  const run = JSON.parse(await guest.locator("pre").innerText());
+  assert.deepEqual(run.applicationFilters, applicationFilters);
+  assert.equal(run.applicationGroup, "title");
+  assert.ok(run.filters.includes("年级：未填写"));
+  assert.ok(run.filters.includes("分组：申请标题"));
+  assert.deepEqual(run.breakdown[0].group_key, { title: null });
+  assert.deepEqual(run.breakdown[0].tasks, [
+    { taskId: "task-1", taskTitle: "学业奖学金申请", recordCount: 1 },
+  ]);
+  const item = run.items[0];
+  assert.equal(item.taskId, "task-1");
+  assert.equal(item.taskTitle, "学业奖学金申请");
+  assert.equal(item.campaignYear, "2026 秋");
+  assert.equal(item.total, 82);
+  assert.equal(item.dateLabel, "提交日期 2026年11月23日");
+  assert.equal(run.asOfDate, "2026年11月23日");
+  assert.doesNotMatch(
+    await panel.locator("iframe").getAttribute("title"),
+    /论文/,
+  );
+  assert.doesNotMatch(await guest.owner().getAttribute("title"), /论文/);
+  await guest.getByRole("button", { name: "申请学生" }).click();
+  const second = visualGuest(panel.locator(".teacher-turn").nth(1));
+  const summary = JSON.parse(await second.locator("pre").innerText());
+  assert.deepEqual(writes[2].body.input.patch, applicantPatch);
+  assert.equal(summary.items[0].matchedRecordCount, 1);
+  assert.deepEqual(summary.items[0].statusCounts, { approved: 1 });
+  assert.equal(summary.items[0].applications[0].total, 82);
+  assert.deepEqual(errors, []);
+});
+
+test("student choice submits the clarified query without showing internal IDs", async (t) => {
+  const selection = {
+    domain: "scholarship",
+    source: "applications",
+    operation: "aggregate",
+    application_filters: { period: "2026", review_status: "approved" },
+    filters: [
+      { field: "student_id", operator: "eq", value: "selected-student" },
+    ],
+  };
+  const choose = (value) => ({
+    mode: "structured_spec",
+    spec: {
+      ...selection,
+      filters: [{ field: "student_id", operator: "eq", value }],
+    },
+  });
+  const { page, panel, openAgent, sendQuestion, writes, errors } =
+    await openWorkspace(t, "teacher", "/prototype/", {
+      turnResponse(reply) {
+        if (reply.turn.turn_index > 1) return scholarshipResponse(reply);
+        return {
+          ...reply,
+          results: [],
+          result: null,
+          analysis: null,
+          turn: {
+            ...reply.turn,
+            run_id: null,
+            run_ids: [],
+            resolved_query: null,
+            status: "clarification_needed",
+            user_message: "统计指定学生2026年已通过的奖学金申请",
+            clarification: {
+              message: "请选择同名学生。",
+              selection_query: selection,
+              student_candidates: [
+                { student_id: "stu-1", student_name: "示例学生", year: "2024" },
+                { student_id: "stu-2", student_name: "示例学生", year: "2025" },
+              ],
+            },
+          },
+        };
+      },
+    });
+  await openAgent();
+  await sendQuestion("统计示例学生2026年已通过的奖学金申请");
+  await panel.getByRole("button", { name: /示例学生.*2025/ }).click();
+  await resultCard(panel, secondRun).waitFor();
+  assertTurnRequest(writes[2], 1, choose("stu-2"));
+  const bubble = await panel.locator(".bubble.user").last().innerText();
+  assert.match(bubble, /示例学生.*2025/);
+  assert.doesNotMatch(bubble, /student_id|stu-2/);
+  await page.reload();
+  await openAgent();
+  await panel.getByRole("button", { name: /示例学生.*2024/ }).click();
+  await resultCard(panel, thirdRun).waitFor();
+  assertTurnRequest(writes[3], 2, choose("stu-1"));
+  assert.deepEqual(errors, []);
+});
+
+test("achievement keyword filters name the domain instead of papers", async (t) => {
+  const { panel, openAgent, sendQuestion } = await openWorkspace(
     t,
     "teacher",
     "/prototype/",
     {
       turnResponse(reply) {
         const result = {
-          query_run_id: firstRun,
-          status: "ok",
+          ...reply.result,
           applied_query: {
-            domain: "scholarship",
+            domain: "research_project",
             operation: "list",
-            basis: "submitted_latest",
-            filters: [],
+            filters: [{ field: "title", operator: "contains", value: "计算" }],
           },
-          summary: { headline: "共 1 份申请。", metrics: [], breakdown: [] },
-          items: [
-            {
-              item_kind: "scholarship_record",
-              application_id: "sub-1",
-              title: "学业奖学金申请",
-              student_id: "stu-1",
-              student_name: "联调学生甲",
-              total: 82,
-              campaign_year: "2026 秋",
-              application_status: "approved",
-              submitted_at: stamp,
-              links: { submission_url: "/api/v1/submissions/sub-1" },
-            },
-          ],
+          summary: { headline: "没有匹配的科研项目。" },
+          items: [],
+          sources: [],
         };
         return {
           ...reply,
-          analysis: null,
           result,
           results: [result],
+          analysis: null,
           turn: { ...reply.turn, resolved_query: result.applied_query },
         };
       },
     },
   );
   await openAgent();
-  await sendQuestion("列出奖学金申请");
-  const card = resultCard(panel, firstRun);
-  await card.getByText("学业奖学金申请", { exact: true }).waitFor();
-  await card.getByText("已通过", { exact: true }).waitFor();
-  await card.getByText("材料详情", { exact: true }).waitFor();
-  await card.getByText("材料字段").click();
-  await card.getByText("82", { exact: true }).waitFor();
-  assert.doesNotMatch(await card.innerText(), /论文/);
-  assert.deepEqual(errors, []);
+  await sendQuestion("查询名称包含计算的科研项目");
+  const chip = resultCard(panel, firstRun).getByLabel("当前筛选条件");
+  assert.match(await chip.innerText(), /项目或课题名称：计算/);
 });
 
 test("a free-form reply renders as text and survives reload", async (testContext) => {
@@ -1614,6 +1976,9 @@ test("the console portrait button opens the student's workspace portrait", async
   );
   await openAgent();
   await sendQuestion("查看学生画像");
+  await panel
+    .getByRole("button", { name: "查看该生全部论文", exact: true })
+    .waitFor();
   await resultCard(panel, portraitRun)
     .getByRole("button", { name: "查看完整成长画像", exact: true })
     .click();

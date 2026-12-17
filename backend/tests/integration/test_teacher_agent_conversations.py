@@ -219,6 +219,9 @@ def test_structured_ambiguity_keeps_no_run_or_candidate_data_in_history(env):
     }}}
     initial = post(teacher, path + "/turns", body, "ask").json()
     assert initial["results"] == initial["turn"]["run_ids"] == []
+    choice = initial["turn"]["clarification"]["selection_query"]
+    assert choice["operation"] == "portrait"
+    assert choice["filters"] == [{"field": "student_id", "operator": "eq", "value": "selected-student"}]
     assert {item["student_id"] for item in initial["result"]["clarification"]["student_candidates"]} == {
         ids["student1"], ids["student2"],
     }

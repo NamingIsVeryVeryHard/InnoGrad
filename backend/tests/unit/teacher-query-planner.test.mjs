@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import register from "../../skills/teacher-query-planner/extensions/teacher-query-planner.ts";
+const extension = new URL("../../skills/teacher-query-planner/extensions/teacher-query-planner.ts", import.meta.url);
 
 const endpoint = "https://teacher.example/api/v1/teacher-agent/mcp";
 const query = { server: "innograd_teacher", tool: "query_papers", args: { spec: {} } };
@@ -15,6 +15,9 @@ const invalidArguments = {
 async function fixture(testContext) {
 	const directory = await mkdtemp(join(tmpdir(), "teacher-mcp-test-"));
 	testContext.after(() => rm(directory, { recursive: true, force: true }));
+	const standalone = join(directory, "teacher-query-planner.ts");
+	await copyFile(extension, standalone);
+	const { default: register } = await import(standalone);
 	const adapter = join(directory, "adapter.mjs");
 	await writeFile(adapter, `
 		export function registerMcpServer({ pi, name, definition }) {
@@ -122,7 +125,7 @@ test("teacher MCP tool hook denies foreign targets and lets the model repair inn
 	for (const args of [
 		null, [], '{"spec":{"page":NaN}}', '{"spec":', "{}", { year: 2026 },
 		{ patch: {} }, '{"patch":{"set_filters":[]}}', '{"spec":{},"patch":{}}',
-		{ spec: {}, extra: true }, { spec: null }, { spec: [] }, { spec: "{}" },
+		{ spec: {}, extra: true }, { spec: {}, all_students: "true" }, { spec: null }, { spec: [] }, { spec: "{}" },
 	]) {
 		assert.deepEqual(call(session, { ...query, args }), invalidArguments);
 	}
@@ -133,6 +136,7 @@ test("teacher MCP tool hook denies foreign targets and lets the model repair inn
 	const next = { ...query, args: { spec: {} } };
 	assert.equal(call(session, next), undefined);
 	assert.deepEqual(next.args, { spec: {} });
+	assert.equal(call(session, { ...query, args: { spec, all_students: true } }), undefined);
 	await hooks.get("session_shutdown")({}, session);
 	assert.equal(pi.registrations[0].disposed, true);
 });

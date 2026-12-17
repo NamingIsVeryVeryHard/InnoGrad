@@ -5,14 +5,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy.orm import Session
 
 from ..db import Audit, User, uid
-from .achievements import ACHIEVEMENT_TOOLS, achievement_spec, list_achievements
+from .achievements import ACHIEVEMENT_TOOLS, achievement_spec
 from .contract import (
     ISO_DATE_PATTERN, MCP_QUERY_TOOL, PaperQuerySpec, QuerySpec, PaperTimeRange, PublicationStatus, StudentDegree,
-    TeacherAgentError, VisibleReviewStatus,
+    SUBJECT_FIELDS, StudentSelection, TeacherAgentError, VisibleReviewStatus,
 )
-from .queries import _roster
+from .privacy import agent_tool_view, resolve_subjects, student_ids
+from .queries import _roster, roster, student_clarification
 from .query_runs import query_scope, record_run
-from .scholarships import ScholarshipListInput, ScholarshipSummaryInput, query_scholarships, scholarship_spec
+from .scholarships import ScholarshipListInput, ScholarshipSummaryInput, scholarship_payload, scholarship_spec
 
 
 class _Input(BaseModel):
@@ -25,9 +26,16 @@ def _predicates(**fields):
 
 class PaperInput(_Input):
     spec: PaperQuerySpec
+    all_students: bool = Field(False, description="已点名学生时，明确查询整个授权范围作对比。")
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.all_students and any(item.field in SUBJECT_FIELDS for item in self.spec.filters):
+            raise ValueError("全体对比不能同时筛选指定学生")
+        return self
 
 
-class _PaperFilters(_Input):
+class _PaperFilters(StudentSelection, _Input):
     year: int | None = Field(None, ge=1, le=9999, description="整年只传 year，如 2026。按论文当前状态对应的投稿、录用或发表日期筛选。")
     date_from: Annotated[str, Field(pattern=ISO_DATE_PATTERN)] | None = Field(
         None, description="起始日期（含），与 date_to 同传，与 year 互斥。")
@@ -58,7 +66,7 @@ class _PaperFilters(_Input):
         return {
             "time_range": time_range,
             "filters": _predicates(publication_status=self.publication_status, review_status=self.review_status,
-                                   degree=self.degree, major=self.major, year=self.grade, title=self.keyword),
+                                   degree=self.degree, major=self.major, year=self.grade, title=self.keyword, **self.selection()),
             "basis": "current_effective_archives" if self.review_status in (None, "archived") else "submitted_latest",
         }
 
@@ -104,19 +112,14 @@ class _PortraitInput(_Input):
 
 _DEFINITIONS = {
     MCP_QUERY_TOOL: (PaperInput, "按完整 spec 独立查询论文，支持统计、分组、明细和画像。"),
-    "summarize_papers": (_SummaryInput, "统计当前导师范围内的论文申报记录数和去重学生数，可按一个维度分组。"
-                         "默认统计有效归档。追问时传入本轮全部筛选条件，包括先前年份和新增条件。"),
-    "list_papers": (_ListInput, "分页列出论文申报记录或去重学生。列出「这些论文」时照传上一轮统计的筛选条件，"
-                    "包括年份和学位。仅在教师选定某个分组时使用该组的 drilldown.arguments。"
+    "summarize_papers": (_SummaryInput, "统计筛选后的论文申报记录数和去重学生数，可按一个维度分组。"),
+    "list_papers": (_ListInput, "分页列出论文申报记录或去重学生。查看指定分组时使用该组的 drilldown.arguments。"
                     "items 中的 student_id 可查画像，files 中的 download_url 指向原件。"),
-    "get_student_portrait": (_PortraitInput, "按教师提供的姓名、学号或学生 ID 查询成长画像。"
-                             "回答画像问题时附上 portrait.portrait_url 的 Markdown 链接，原件链接仅用于下载附件。"
-                             "匹配多人时请教师根据 candidates 中的学号区分，再查询所选学生。"),
+    "get_student_portrait": (_PortraitInput, "按姓名、学号或学生 ID 查询成长画像。匹配多人时请教师从候选人中选择。"),
     **{name: (category.model, category.description) for name, category in ACHIEVEMENT_TOOLS.items()},
     "summarize_scholarships": (ScholarshipSummaryInput, "统计当前导师范围内已提交的奖学金申请份数和去重学生数。"
                                 "按一个维度分组时，每组提供可直接执行的 list_scholarships 下钻参数。"
-                                "按申请标题分组时，逐组从 breakdown[].tasks 读取所属任务和对应份数，"
-                                "同一标题可能对应多项任务。不要按上一轮任务分组的顺序或计数推断归属。"),
+                                "按申请标题分组时，breakdown[].tasks 列出该标题所属的各项任务和对应份数。"),
     "list_scholarships": (ScholarshipListInput, "分页列出奖学金申请或去重学生，并提供最新提交版本、核定总分及原件链接。"
                             "追问时传入完整筛选条件，查看指定分组时使用该组的 drilldown.arguments。"),
 }
@@ -128,9 +131,13 @@ TOOLS = [
 ]
 
 
-def tool_spec(name: str, arguments: dict) -> QuerySpec:
+def parse_tool(name: str, arguments: dict):
     model, _ = _DEFINITIONS[name]
     params = model.model_validate(arguments)
+    return params, _spec(name, params)
+
+
+def _spec(name, params) -> QuerySpec:
     if category := ACHIEVEMENT_TOOLS.get(name):
         return achievement_spec(category, params)
     if isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
@@ -159,17 +166,21 @@ def _payload(result, params, base_url):
             "basis": summary.basis}
     if isinstance(params, PaperInput):
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
+        return scholarship_payload(result, params, base_url)
     if isinstance(params, _SummaryInput):
-        filters = params.model_dump(exclude={"group_by"}, exclude_none=True)
+        filters = params.model_dump(exclude={"group_by"}, exclude_defaults=True)
         return data | {
             "metrics": [_summary_row(card, filters) for card in summary.metrics],
             "breakdown": [_summary_row(row, filters) for row in summary.breakdown],
         }
-    if isinstance(params, _ListInput):
+    if isinstance(params, StudentSelection):
         sources = {source.source_id: source for source in result.sources}
         items = []
         for item in result.items:
             row = item.model_dump(exclude={"source_ids", "links", "year"}, exclude_none=True)
+            if item.item_kind == "achievement_record":
+                row.update(row.pop("fields"))
             row["grade"] = item.year
             row["files"] = [file.model_dump() | {"download_url": base_url + file.download_url}
                             for source_id in item.source_ids for file in sources[source_id].files]
@@ -191,33 +202,48 @@ def _payload(result, params, base_url):
     }
 
 
+def turn_tool_view(result, params):
+    view = agent_tool_view(result)
+    if isinstance(params, PaperInput):
+        return view
+    payload = _payload(result, params, "")
+    if "metrics" in payload:
+        view["breakdown"] = payload["breakdown"]
+        view["drilldowns"] = {row["key"]: row["drilldown"] for row in payload["metrics"] if "drilldown" in row}
+    if "items" in payload:
+        view["items"] = payload["items"]
+    if "portrait" in payload:
+        view["portrait"] = payload["portrait"]
+    return view
+
+
 def call_tool(session: Session, user: User, name: str, arguments: dict, base_url: str) -> dict:
     """The caller owns the transaction and catches input/domain errors inside it."""
     request_id = uid()
     try:
-        model, _ = _DEFINITIONS[name]
-        params = model.model_validate(arguments)
-        if category := ACHIEVEMENT_TOOLS.get(name):
-            payload = list_achievements(session, user, category, params, base_url)
-        elif isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
-            student_ids, _ = query_scope(session, user)
-            payload = query_scholarships(session, student_ids, params, base_url)
+        params, original = parse_tool(name, arguments)
+        scope = query_scope(session, user)
+        spec = original
+        if any(item.field in SUBJECT_FIELDS for item in original.filters):
+            spec = resolve_subjects(original, roster(session, scope[0]))
+        selected = student_ids(spec)
+        if len(selected) > 1 and any(f.field in ("student_number", "student_name") for f in original.filters):
+            clarification = student_clarification(session, selected)
         else:
-            result = record_run(session, user, params.spec, query_scope(session, user), run_id=request_id)
-            payload = None
-        if payload is not None:
-            session.add(Audit(actor_id=user.id, action=f"teacher_agent.{name}", object_id=request_id))
-            return payload
+            result = record_run(session, user, spec, scope, run_id=request_id)
+            clarification = result.clarification
     except (ValidationError, TeacherAgentError):
         session.add(Audit(actor_id=user.id, action="teacher_agent.query.error", object_id=request_id))
         raise
-    if result.clarification:
+    if clarification:
         session.add(Audit(actor_id=user.id, action="teacher_agent.query.clarification", object_id=request_id))
-        matches = result.clarification.student_candidates
-        roster = _roster(session, [entry.student_id for entry in matches], [])
+        matches = clarification.student_candidates
+        students = _roster(session, [entry.student_id for entry in matches], [])
         candidates = [
-            entry.model_dump(exclude={"year"}) | {"grade": entry.year, "student_number": roster[entry.student_id]["student_number"]}
-            for entry in matches if entry.student_id in roster
+            entry.model_dump(exclude={"year"}) | {"grade": entry.year, "student_number": students[entry.student_id]["student_number"]}
+            for entry in matches if entry.student_id in students
         ]
-        return {"status": result.status, "summary": result.clarification.message, "candidates": candidates}
+        return {"status": "clarification_needed", "summary": clarification.message, "candidates": candidates}
+    if result.applied_query.domain != "paper":
+        session.add(Audit(actor_id=user.id, action=f"teacher_agent.{name}", object_id=request_id))
     return _payload(result, params, base_url)

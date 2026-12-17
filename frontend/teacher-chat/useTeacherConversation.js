@@ -110,12 +110,9 @@ export function useTeacherConversation(session, open) {
             setDraft("");
           }
           if (list) {
-            const conversations = await request(conversationsPath);
-            const available = (conversations || []).filter(
-              (item) => item.active_domain !== "scholarship",
-            );
-            setSummaries(available);
-            scope.selected ??= available[0]?.id ?? "";
+            const conversations = (await request(conversationsPath)) ?? [];
+            setSummaries(conversations);
+            scope.selected ??= conversations[0]?.id ?? "";
             setSelectedId(scope.selected);
           }
           if (scope.selected) {
@@ -172,10 +169,14 @@ export function useTeacherConversation(session, open) {
     !activity &&
     (selectedId === "" || history.conversation?.id === selectedId);
 
-  const submit = (input) => {
+  const submit = (input, displayLabel) => {
     const text = typeof input === "string" ? input.trim() : "";
-    if (!available || (!text && input?.mode !== "drilldown_patch")) return;
-    const displayText = text || input.label || "查看筛选结果";
+    if (
+      !available ||
+      (!text && !["drilldown_patch", "structured_spec"].includes(input?.mode))
+    )
+      return;
+    const displayText = displayLabel || text || input.label || "查看筛选结果";
     const payload = text ? { mode: "natural_language", message: text } : input;
     void run("submitting", "", async (scope, request, signal) => {
       let active = history.conversation;
@@ -269,7 +270,7 @@ export function useTeacherConversation(session, open) {
           ? revokedTurn(reply.turn)
           : {
               ...reply.turn,
-              user_message: displayText,
+              displayText,
               analysis: reply.analysis ?? reply.turn.analysis,
               analysisNotice: reply.analysis_notice,
               visual: reply.visual ?? null,

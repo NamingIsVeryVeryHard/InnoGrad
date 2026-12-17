@@ -204,8 +204,11 @@ def test_scholarship_revocation_hides_applications_files_and_counts(app_env):
             result = call(teacher, SUMMARY, {"task_id": key, "group_by": "task"})
             assert result["breakdown"] == [] and [m["value"] for m in result["metrics"]] == [0, 0]
         for tool, args in [(SUMMARY, {"group_by": "unknown"}), (LIST, {"page_size": 101}),
-                           (LIST, {"page": "1"}), (SUMMARY, {"student_id": ids["student2"]})]:
+                           (LIST, {"page": "1"}), (SUMMARY, {"student_id": ids["student2"], "all_students": True})]:
             assert call(teacher, tool, args, is_error=True)["code"] == "INVALID_ARGUMENTS"
+        denied = call(teacher, SUMMARY, {"student_id": ids["student2"]}, is_error=True)
+        assert denied["code"] == "NOT_FOUND"
+        assert denied == call(teacher, SUMMARY, {"student_id": "nonexistent"}, is_error=True)
     with app.state.sessions() as session:
         actions = set(session.scalars(select(Audit.action).where(Audit.actor_id == ids["teacher"])))
         assert {f"teacher_agent.{LIST}", f"teacher_agent.{SUMMARY}", "teacher_agent.query.error"} <= actions

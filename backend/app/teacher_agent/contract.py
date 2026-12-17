@@ -27,6 +27,8 @@ QueryBasis = Literal["current_effective_archives", "submitted_latest"]
 PublicationStatus = Literal["submitted", "accepted", "published"]
 VisibleReviewStatus = Literal["pending_review", "returned", "approved", "archived"]
 StudentDegree = Literal["博士", "硕士", "未标注"]
+PUBLICATION_LABELS = {"submitted": "已投稿", "accepted": "已录用", "published": "已发表"}
+REVIEW_LABELS = {"pending_review": "待审核", "returned": "已退回", "approved": "已通过", "archived": "已归档"}
 ReviewActorType = Literal["human", "agent", "simulation"]
 
 PaperExplicitDateField = Literal["submission_date", "acceptance_date", "publication_date"]
@@ -264,7 +266,23 @@ class ReviewStatusFilter(_StrictModel):
 
     def requires_submitted_latest(self) -> bool:
         statuses = self.value if isinstance(self.value, list) else [self.value]
-        return any(status in ("pending_review", "returned") for status in statuses)
+        return any(status != "archived" for status in statuses)
+
+
+class StudentSelection(_StrictModel):
+    student_id: str | None = Field(None, min_length=1, max_length=64, description="学生 ID，精确匹配。")
+    student_name: str | None = Field(None, min_length=1, max_length=100, description="学生姓名，同名时请确认身份。")
+    student_number: str | None = Field(None, min_length=1, max_length=100, description="学号，精确匹配。")
+    all_students: bool = Field(False, strict=True, description="已点名学生时，明确查询整个授权范围作对比。")
+
+    @model_validator(mode="after")
+    def _one_scope(self):
+        if len(self.selection()) + self.all_students > 1:
+            raise ValueError("只能指定一种学生筛选条件")
+        return self
+
+    def selection(self):
+        return self.model_dump(include=SUBJECT_FIELDS, exclude_none=True)
 
 
 class StudentIdFilter(_StrictModel):
@@ -580,7 +598,7 @@ class PaperQuerySpec(_StrictModel):
             if flt.field in SUBJECT_FIELDS:
                 has_student_selector = True
             if isinstance(flt, ReviewStatusFilter) and flt.requires_submitted_latest() and self.basis == "current_effective_archives":
-                raise ValueError("filtering pending_review/returned requires basis='submitted_latest'")
+                raise ValueError("Unarchived records require submitted_latest")
         if self.time_range and self.time_range.field == "archived_at" and self.basis != "current_effective_archives":
             raise ValueError("time_range.field='archived_at' requires basis='current_effective_archives'")
         if len(set(self.group_by)) != len(self.group_by):
@@ -598,11 +616,14 @@ class PaperQuerySpec(_StrictModel):
 class ScholarshipFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
-    period: str | None = Field(None, min_length=1, max_length=80, description="申报批次，精确匹配。")
+    period: str | None = Field(None, min_length=1, max_length=80, exclude_if=lambda value: value is None,
+                               description="申报批次，精确匹配。")
     task_id: str | None = Field(None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
     title: str | None = Field(None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
-    keyword: str | None = Field(None, min_length=1, max_length=200, description="申请标题或任务标题包含的关键词。")
-    review_status: VisibleReviewStatus | None = Field(None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
+    keyword: str | None = Field(None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
+                                description="申请标题或任务标题包含的关键词。")
+    review_status: VisibleReviewStatus | None = Field(
+        None, exclude_if=lambda value: value is None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
     degree: StudentDegree | None = Field(None, description="学生学位，显式传 null 查询空白学位。")
     grade: str | None = Field(None, min_length=1, max_length=30, description="学生入学年级，如 2023级，显式传 null 查询空白年级。")
     major: str | None = Field(None, min_length=1, max_length=100, description="学生专业，显式传 null 查询空白专业。")
@@ -635,7 +656,8 @@ class ScholarshipQuerySpec(_StrictModel):
     def _application_query(self):
         if self.source == "applications" and (
             self.basis != "submitted_latest" or self.operation == "portrait" or self.time_range or self.group_by
-            or self.distinct_subject == "award_application" or any(f.field != "student_id" for f in self.filters)
+            or self.distinct_subject == "award_application" or any(f.field not in SUBJECT_FIELDS for f in self.filters)
+            or "portrait" in self.include or len(set(self.include)) != len(self.include)
         ):
             raise ValueError("Unsupported scholarship application query")
         return self
@@ -701,6 +723,10 @@ class QueryPatch(_StrictModel):
     time_range: PaperTimeRange | ScholarshipTimeRange | AchievementTimeRange | None = None
     clear_time_range: bool = False
     set_filters: list[QueryFilter] = Field(default_factory=list, max_length=16)
+    application_filters: dict[str, str | None] | None = Field(
+        None, exclude_if=lambda filters: filters is None,
+        description="整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
+    )
     remove_filter_fields: list[str] = Field(default_factory=list, max_length=16)
     group_by: list[PaperGroupByField | ScholarshipGroupByField] | None = None
     distinct_subject: PaperDistinctSubject | ScholarshipDistinctSubject | None = None
@@ -764,8 +790,6 @@ def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
 
     original_filters = {predicate.field: predicate for predicate in previous.filters}
     filters = original_filters.copy()
-    if isinstance(previous, AchievementQuerySpec):
-        allowed = ALL_FILTER_FIELDS
     for field in patch.remove_filter_fields:
         filters.pop(field, None)
     for predicate in patch.set_filters:
@@ -777,6 +801,12 @@ def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
         exclude_none=True,
         exclude_unset=True,
     )
+    if patch.application_filters is not None:
+        if not isinstance(previous, ScholarshipQuerySpec) or previous.source != "applications":
+            raise ValueError("application_filters requires a scholarship application query")
+        changes["application_filters"] = patch.application_filters
+    if isinstance(previous, ScholarshipQuerySpec) and previous.source == "applications" and patch.operation == "list":
+        changes["application_group"] = None
     if patch.clear_time_range:
         changes["time_range"] = None
     review_status = filters.get("review_status")
@@ -796,6 +826,9 @@ def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
         data["page"] = patch.page
     result = validate_query_spec(data)
     if patch.page is None and patch.reset_page and previous.page != 1:
+        if ("application_filters" in changes and result.application_filters.model_fields_set
+                != previous.application_filters.model_fields_set):
+            return result.model_copy(update={"page": 1})
         if filters != original_filters or any(getattr(result, field) != getattr(previous, field) for field in changes):
             return result.model_copy(update={"page": 1})
     return result
@@ -866,8 +899,15 @@ class MetricCard(_StrictModel):
     drilldown_patch: QueryPatch | None = None
 
 
+class ScholarshipTaskCount(_StrictModel):
+    task_id: str | None
+    task_title: str | None
+    record_count: int = Field(ge=1)
+
+
 class BreakdownRow(_StrictModel):
-    group_key: dict[str, str]
+    group_key: dict[str, str | None]
+    tasks: list[ScholarshipTaskCount] = Field(default_factory=list, exclude_if=lambda tasks: not tasks)
     label: str
     record_count: int = Field(ge=0)
     student_count: int = Field(ge=0)
@@ -938,6 +978,7 @@ class StudentSummaryItem(_StrictModel):
     direction: str
     stage: str
     matched_record_count: int = Field(ge=1)
+    applications: list[ScholarshipRecordItem] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     status_counts: dict[str, int] = Field(default_factory=dict)
     latest_status_date: str | None = Field(default=None, pattern=ISO_DATE_PATTERN)
     source_ids: list[str] = Field(min_length=1)
@@ -952,6 +993,7 @@ class ScholarshipRecordItem(_StrictModel):
     task_title: str | None = None
     total: float | None = None
     campaign_year: str
+    year: str = ""
     award_names: list[str] = Field(default_factory=list)
     student_id: str
     student_name: str
@@ -972,6 +1014,9 @@ class AchievementRecordItem(_StrictModel):
     archive_id: str | None
     student_id: str
     student_name: str
+    degree: str = ""
+    major: str = ""
+    year: str = ""
     title: str
     date_field: str
     review_status: VisibleReviewStatus
@@ -1063,6 +1108,7 @@ class ClarificationPrompt(_StrictModel):
     message: str
     suggestions: list[str] = Field(default_factory=list)
     student_candidates: list[DisambiguationCandidate] = Field(default_factory=list)
+    selection_query: QuerySpec | None = Field(None, exclude_if=lambda value: value is None)
 
 
 class ResultEnvelope(_StrictModel):

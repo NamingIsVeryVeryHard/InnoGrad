@@ -1,6 +1,7 @@
 """Teacher query conversations, recorded results, and per-turn grants."""
 
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -21,20 +22,20 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
 from .contract import (
-    ACHIEVEMENT_FIELDS, AgentResultViewChangedError, ChatReplyAction, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
-    ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError, PaperQuerySpec,
-    PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError,
+    SUBJECT_FIELDS, AgentResultViewChangedError, ChatReplyAction, ClarificationPrompt, ClarifyAction, ConcurrencyConflictError,
+    ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError,
+    PatchSpecAction, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, QuerySpec,
     ReplaceSpecAction, ResourceNotFoundError, ResultEnvelope, RetryableToolInputError,
     TeacherAgentError, TurnBudget, TurnResponse, TurnTimelineItem, UnsupportedAction, apply_patch, validate_query_spec,
 )
 from .planner import PlanRequest, build_planner
-from .mcp_tools import tool_spec
+from .mcp_tools import parse_tool, turn_tool_view
 from .privacy import (
-    SELECTED_STUDENT, agent_clarification_subjects, agent_tool_view, extract_visual_artifact, has_free_text,
+    SELECTED_STUDENT, agent_clarification_subjects, extract_visual_artifact, has_free_text,
     planner_view, prepare_agent_question, prepare_question, render_agent_response, resolve_agent_spec, resolve_subjects,
-    safe_agent_clarification, student_ids, subject_filter, with_subject,
+    safe_agent_clarification, student_ids, with_subject,
 )
-from .queries import materialize, roster
+from .queries import materialize, roster, student_clarification
 from .query_runs import owned_record, query_notice, query_scope, record_run
 
 
@@ -51,6 +52,7 @@ class ActiveTurnGrant:
     call_ids: list[str] = field(default_factory=list)
     tool_failures: int = 0
     clarification_subjects: list[str] | None = None
+    selection_query: QuerySpec | None = None
 
     @property
     def query_count(self) -> int:
@@ -196,7 +198,10 @@ def _view_digest(view):
 def _stored_view(raw, scope, original_digest):
     if raw is None:
         return None
-    spec = validate_query_spec(raw)
+    try:
+        spec = validate_query_spec(raw)
+    except ValidationError as error:
+        raise ResourceNotFoundError("历史查询条件已失效，请重新设置筛选") from error
     ids, digest = scope
     if digest == original_digest:
         return spec
@@ -237,6 +242,9 @@ def _notice(status, message=None):
     return query_notice(status)
 
 
+_CANDIDATE_KEY = os.getenv("TEACHER_AGENT_CANDIDATE_KEY", "").encode() or secrets.token_bytes(32)
+
+
 @dataclass(frozen=True)
 class StoredTurn:
     id: str
@@ -250,6 +258,26 @@ class StoredTurn:
     created_at: str
     assistant_message: str | None = None
     clarification_message: str | None = None
+    candidate_tokens: list[str] | None = None
+    selection_query: dict | None = None
+
+    def candidate_token(self, student_id):
+        return hmac.new(_CANDIDATE_KEY, f"{self.id}:{student_id}".encode(), hashlib.sha256).hexdigest()
+
+
+def _stored_notice(session, turn, scope):
+    if turn.candidate_tokens:
+        tokens = set(turn.candidate_tokens)
+        visible = {student for student in scope[0] if turn.candidate_token(student) in tokens}
+        if visible:
+            prompt = student_clarification(session, visible)
+            if turn.selection_query:
+                prompt = prompt.model_copy(update={"selection_query": validate_query_spec(turn.selection_query)})
+            return ResultEnvelope(status="clarification_needed", clarification=prompt)
+        return query_notice("clarification_needed")
+    if not turn.run_ids:
+        return _notice(turn.status, turn.clarification_message)
+    return None
 
 
 def _timeline(turn, spec=None, *, revoked=False, clarification=None):
@@ -271,10 +299,9 @@ def _run_result(session, user, run, scope):
 
 
 _TOOL_RETRIES_EXHAUSTED = "查询参数纠错次数已用完"
-_SELECT_STUDENT = "请选择一位学生查看画像。"
 _RESULT_VIEW_CHANGED = "查询期间数据已变化，请重新提问"
 _SAFE_VALIDATION_REASONS = {
-    "filtering pending_review/returned requires basis='submitted_latest'",
+    "Unarchived records require submitted_latest",
     "time_range.field='archived_at' requires basis='current_effective_archives'",
     "operation='portrait' requires a student_id, student_name, or student_number filter",
     "operation='portrait' does not support group_by",
@@ -307,14 +334,14 @@ def _tool_validation_message(argument, error):
 
 def _parse_tool_query(name, body):
     try:
-        spec = tool_spec(name, body)
+        params, spec = parse_tool(name, body)
     except ValidationError as error:
         raise RetryableToolInputError(_tool_validation_message(name, error)) from None
     except ValueError:
         raise RetryableToolInputError("请检查查询参数和筛选条件。") from None
     explicit_id = next((item.value for item in spec.filters if item.field == "student_id"
                         and item.operator == "eq" and item.value != SELECTED_STUDENT), None)
-    return spec, explicit_id
+    return params, spec, explicit_id
 
 
 class TeacherQueryEngine:
@@ -387,10 +414,11 @@ class TeacherQueryEngine:
                     turn, runs = self._turn_with_runs(turn, runs_by_id)
                     specs = [_stored_view(item.applied_query, scope, item.scope_digest) for item in runs]
                     spec = specs[-1] if specs else None
-                    clarification = _notice(turn.status, turn.clarification_message).clarification if not runs else None
+                    notice = _stored_notice(session, turn, scope)
+                    clarification = notice.clarification if notice else None
                     if index == len(rows) - 1:
                         results = [_run_result(session, user, item, scope) for item in runs]
-                        latest = results[-1] if results else _notice(turn.status, turn.clarification_message).model_copy(
+                        latest = results[-1] if results else notice.model_copy(
                             update={"conversation_id": conversation.id, "turn_id": turn.id},
                         )
                     turns.append(_timeline(turn, spec, clarification=clarification))
@@ -452,9 +480,9 @@ class TeacherQueryEngine:
         )
         scope = query_scope(session, user)
         results = [_run_result(session, user, item, scope) for item in runs]
-        result = (results[-1] if results else
-                  _notice(turn.status, turn.clarification_message).model_copy(update={"conversation_id": conversation.id, "turn_id": turn.id}))
-        timeline = _timeline(turn, result.applied_query, clarification=result.clarification)
+        notice = _stored_notice(session, turn, scope)
+        result = results[-1] if results else notice.model_copy(update={"conversation_id": conversation.id, "turn_id": turn.id})
+        timeline = _timeline(turn, result.applied_query, clarification=notice.clarification if notice else result.clarification)
         return TurnResponse(conversation_id=conversation.id, conversation_lock_version=conversation.lock_version,
                             turn=timeline, result=result, results=results)
 
@@ -462,7 +490,8 @@ class TeacherQueryEngine:
     def _append_turn(session, conversation, version, scope, turn, *, active_query=None):
         values = dict(lock_version=version + 1, turn_count=turn.turn_index, updated_at=turn.created_at,
                       turns_json=[*conversation.turns_json, {key: value for key, value in asdict(turn).items()
-                                                            if key not in ("assistant_message", "clarification_message")
+                                                            if key not in ("assistant_message", "clarification_message",
+                                                                           "candidate_tokens", "selection_query")
                                                             or value is not None}])
         if active_query is not None:
             values.update(active_query_spec=active_query, active_domain=active_query["domain"], scope_digest_snapshot=scope[1],
@@ -480,7 +509,7 @@ class TeacherQueryEngine:
                                  request.model_dump(mode="json", by_alias=True))
         entry = request.input
         parent_run_id = entry.parent_run_id if entry.mode == "drilldown_patch" else None
-        selected, question, ambiguous, domain = [], None, [], "paper"
+        selected, question, ambiguous = [], None, []
         agent_mode = False
         freeform = False
         dialogue_history = ()
@@ -490,7 +519,7 @@ class TeacherQueryEngine:
             receipt = _receipt(session, record)
             if receipt:
                 return self._replay_turn(session, user, conversation_id, receipt.response)
-            version, domain = conversation.lock_version, conversation.active_domain
+            version = conversation.lock_version
             if conversation.status != "active" or request.expected_lock_version not in (None, version):
                 raise ConcurrencyConflictError("对话已变化，请刷新后重试")
             scope = query_scope(session, user)
@@ -550,10 +579,10 @@ class TeacherQueryEngine:
             if isinstance(action, ReplaceSpecAction):
                 spec = action.spec
             elif isinstance(action, PatchSpecAction):
-                if current is None and domain != "paper":
-                    raise TeacherAgentError("请先选择要筛选的论文查询")
+                if current is None:
+                    raise TeacherAgentError("请先选择要筛选的查询结果")
                 try:
-                    spec = apply_patch(current or PaperQuerySpec(), action.patch)
+                    spec = apply_patch(current, action.patch)
                 except (ValidationError, ValueError) as error:
                     raise TeacherAgentError("筛选条件与当前查询不兼容") from error
             if spec is not None:
@@ -576,6 +605,9 @@ class TeacherQueryEngine:
                 status = "unsupported_domain" if isinstance(action, UnsupportedAction) else "clarification_needed"
                 message = action.message if freeform and isinstance(action, ClarifyAction) else None
                 result = _notice(status, message).model_copy(update={"conversation_id": conversation.id, "turn_id": turn_id})
+            if result.clarification and result.clarification.student_candidates and spec:
+                prompt = result.clarification.model_copy(update={"selection_query": with_subject(spec, [SELECTED_STUDENT])})
+                result = result.model_copy(update={"clarification": prompt})
             run_ids = [result.query_run_id] if result.query_run_id else []
             resolved = spec if run_ids else None
             raw = resolved.model_dump(mode="json", by_alias=True) if resolved else None
@@ -586,7 +618,7 @@ class TeacherQueryEngine:
                                   result.clarification.message if freeform and result.clarification else None
                               ))
             self._append_turn(session, conversation, version, current_scope, turn,
-                              active_query=raw if resolved and resolved.domain != "scholarship" else None)
+                              active_query=raw)
             timeline = _timeline(turn, resolved, clarification=result.clarification)
             response = TurnResponse(conversation_id=conversation.id, conversation_lock_version=version + 1,
                                     turn=timeline, result=result, results=[result] if run_ids else [])
@@ -641,8 +673,13 @@ class TeacherQueryEngine:
                 raise ResourceNotFoundError("本轮查询次数已用完")
             grant.call_ids = [*grant.call_ids, call_id]
             try:
-                spec, explicit_id = _parse_tool_query(name, raw)
-                return self._preview_agent_query(session, user, scope, grant, spec, explicit_id)
+                params, spec, explicit_id = _parse_tool_query(name, raw)
+                if (grant.selected and not grant.clarification_subjects and not getattr(params, "all_students", False)
+                        and not any(item.field in SUBJECT_FIELDS for item in spec.filters)):
+                    raise RetryableToolInputError(
+                        "问题已点名学生。请指定学生筛选条件，或在明确比较全体时传 all_students=true。"
+                    )
+                return self._preview_agent_query(session, user, scope, grant, params, spec, explicit_id)
             except RetryableToolInputError as error:
                 grant.tool_failures += 1
                 failure = error
@@ -651,7 +688,7 @@ class TeacherQueryEngine:
         raise failure
 
     @staticmethod
-    def _preview_agent_query(session, user, scope, grant, spec, explicit_id):
+    def _preview_agent_query(session, user, scope, grant, params, spec, explicit_id):
         selected = grant.selected
         if SELECTED_STUDENT in student_ids(spec) and not selected:
             raise RetryableToolInputError("student_id 中的 selected-student 必须对应已指定的学生。")
@@ -663,38 +700,32 @@ class TeacherQueryEngine:
         ):
             pending = grant.clarification_subjects = subjects
         if pending is not None and (explicit_id not in pending or subjects != [explicit_id]):
-            clarification = TeacherQueryEngine._student_clarification(session, user, pending)
+            if grant.selection_query is None:
+                grant.selection_query = with_subject(spec, [SELECTED_STUDENT])
+            clarification = student_clarification(session, pending)
             return {"clarification": clarification.model_dump(mode="json")}
         run_id = uid()
         result = materialize(session, user, resolved, run_id=run_id, data_as_of=now())
         if result.clarification:
             grant.clarification_subjects = [candidate.student_id for candidate in result.clarification.student_candidates]
+            grant.selection_query = with_subject(spec, [SELECTED_STUDENT])
             return {"clarification": result.clarification.model_dump(mode="json")}
-        view = agent_tool_view(result)
+        grant.selection_query = None
+        view = turn_tool_view(result, params)
         grant.calls = [*grant.calls, {"spec": resolved.model_dump(mode="json", by_alias=True), "id": run_id,
-                                      "view_digest": _view_digest(view)}]
+                                      "params": params, "view_digest": _view_digest(view)}]
         return view
 
     @staticmethod
-    def _student_clarification(session, user, subjects):
-        if subjects and len(subjects) <= 50:
-            spec = PaperQuerySpec(operation="portrait", filters=[subject_filter(subjects)])
-            result = materialize(session, user, spec, run_id=uid(), data_as_of=now())
-            if result.clarification:
-                return result.clarification
-        return ClarificationPrompt(message=_SELECT_STUDENT)
-
-    @staticmethod
-    def _agent_clarification(session, user, grant, text):
+    def _agent_clarification(session, grant, text):
         if grant.clarification_subjects is not None:
-            return TeacherQueryEngine._student_clarification(session, user, grant.clarification_subjects)
+            return student_clarification(session, grant.clarification_subjects)
         message = safe_agent_clarification(text)
         return ClarificationPrompt(message=message) if message else query_notice("clarification_needed").clarification
 
     def _agent_turn(self, actor, conversation_id, record, version, digest, previous, selected, ambiguous, question):
         budget = TurnBudget.from_env()
-        request = PlanRequest(question, previous, datetime.now(ZoneInfo("Asia/Shanghai")).date(), budget=budget,
-                              enabled_domains=("paper", "scholarship", *ACHIEVEMENT_FIELDS))
+        request = PlanRequest(question, previous, datetime.now(ZoneInfo("Asia/Shanghai")).date(), budget=budget)
         for attempt in range(budget.max_turn_retries + 1):
             try:
                 return self._agent_turn_attempt(actor, conversation_id, record, version, digest, selected, ambiguous, request)
@@ -730,7 +761,7 @@ class TeacherQueryEngine:
                                              conversation_id=conversation_id, turn_id=grant.turn_id, run_id=call["id"])
                     except ResourceNotFoundError:
                         raise AgentResultViewChangedError(_RESULT_VIEW_CHANGED) from None
-                    if result.status != "ok" or _view_digest(agent_tool_view(result)) != call["view_digest"]:
+                    if result.status != "ok" or _view_digest(turn_tool_view(result, call["params"])) != call["view_digest"]:
                         raise AgentResultViewChangedError(_RESULT_VIEW_CHANGED)
                     results.append(result)
                 extracted = extract_visual_artifact(text, results)
@@ -748,7 +779,14 @@ class TeacherQueryEngine:
                 )
                 clarification = None
                 if not results or grant.clarification_subjects is not None:
-                    clarification = self._agent_clarification(session, user, grant, extracted.prose)
+                    clarification = self._agent_clarification(session, grant, extracted.prose)
+                    if not results or grant.selection_query:
+                        clarification = clarification.model_copy(update={"selection_query": grant.selection_query})
+                        message, _ = prepare_question(clarification.message, roster(session, scope[0]))
+                        tokens = [turn.candidate_token(c.student_id) for c in clarification.student_candidates]
+                        selection = grant.selection_query.model_dump(mode="json", by_alias=True) if grant.selection_query else None
+                        turn = replace(turn, clarification_message=message, candidate_tokens=tokens or None,
+                                       selection_query=selection)
                 self._append_turn(session, conversation, version, scope, turn, active_query=raw)
                 final = (results[-1] if results else ResultEnvelope(
                     status="clarification_needed", clarification=clarification,

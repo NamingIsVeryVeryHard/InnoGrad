@@ -59,7 +59,9 @@ def test_streamable_http_negotiation_and_static_discovery(mcp):
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["spec"]
     assert schema["properties"]["spec"]["$ref"] == "#/$defs/PaperQuerySpec"
-    assert set(schema["properties"]) == {"spec"}
+    assert set(schema["properties"]) == {"spec", "all_students"}
+    assert schema["properties"]["all_students"]["type"] == "boolean"
+    assert schema["properties"]["all_students"]["default"] is False
     declared = schema["$defs"]["PaperQuerySpec"]
     assert declared["properties"] == PaperQuerySpec.model_json_schema()["properties"]
     assert declared["additionalProperties"] is False

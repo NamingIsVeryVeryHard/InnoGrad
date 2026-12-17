@@ -107,6 +107,7 @@ def test_patch_pagination_depends_on_semantic_change(delta, page):
 
 @pytest.mark.parametrize("predicate", [
     {"field": "review_status", "value": "returned"},
+    {"field": "review_status", "value": "approved"},
     {"field": "review_status", "operator": "in", "value": ["approved", "pending_review"]},
 ])
 def test_only_implicit_basis_upgrades(predicate):

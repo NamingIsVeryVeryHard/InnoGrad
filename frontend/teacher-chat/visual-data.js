@@ -1,4 +1,9 @@
-import { formatDate, formatValue, labelFor } from "./field-labels.js";
+import {
+  applicationFilterLabels,
+  formatDate,
+  formatValue,
+  labelFor,
+} from "./field-labels.js";
 
 const publicationDates = {
   submitted: "submission_date",
@@ -15,6 +20,9 @@ const groupFields = new Set([
   "award_name",
   "award_level",
   "application_status",
+  "task_id",
+  "title",
+  "grade",
 ]);
 
 function mapItem(item, titleCounts) {
@@ -40,7 +48,20 @@ function mapItem(item, titleCounts) {
     submissionId: item.submission_id || item.application_id || "",
     studentId: item.student_id || "",
     studentName: item.student_name || "未标注学生",
-    title: item.title || "",
+    title: item.title || item.task_title || "",
+    ...(item.item_kind === "scholarship_record" && {
+      taskId: item.task_id,
+      taskTitle: item.task_title,
+      campaignYear: item.campaign_year,
+      total: item.total,
+    }),
+    ...(item.item_kind === "student_summary" && {
+      matchedRecordCount: item.matched_record_count,
+      statusCounts: item.status_counts,
+      applications: item.applications?.map((application) =>
+        mapItem(application, titleCounts),
+      ),
+    }),
     versionNumber: item.version_number ?? null,
     degree: formatValue(item.degree),
     major: item.major || "",
@@ -87,15 +108,7 @@ export function visualRuns(visual, results) {
       .filter((result) => result.status === "ok")
       .map((result) => [result.query_run_id, result]),
   );
-  const sources = [...new Set(visual.source_run_ids)]
-    .map((id) => byId.get(id))
-    .sort((left, right) => {
-      const paperRecordCount = (result) =>
-        (result.items ?? []).filter(
-          ({ item_kind }) => item_kind === "paper_record",
-        ).length;
-      return paperRecordCount(right) - paperRecordCount(left);
-    });
+  const sources = [...new Set(visual.source_run_ids)].map((id) => byId.get(id));
   return sources.every(Boolean) ? sources : [];
 }
 
@@ -118,14 +131,24 @@ export function buildVisualData(results) {
       }
       return {
         runId: result.query_run_id,
-        title: summary.headline || labelFor(query.operation || "paper"),
+        domain: query.domain,
+        title: summary.headline || labelFor(query.operation) || "查询结果",
         headline: summary.headline || "",
         basisLabel: formatValue(summary.basis || query.basis),
         asOfDate: summary.data_as_of ? formatDate(summary.data_as_of) : "",
         scopeStudentCount: summary.scope_student_count ?? 0,
-        filters: (query.filters ?? []).map(
-          (filter) => `${labelFor(filter.field)}：${formatValue(filter.value)}`,
-        ),
+        filters: [
+          ...(query.filters ?? []).map(
+            (filter) =>
+              `${labelFor(filter.field, query.domain)}：${formatValue(filter.value)}`,
+          ),
+          ...applicationFilterLabels(query),
+        ],
+        ...(query.domain === "scholarship" && {
+          applicationFilters: query.application_filters ?? {},
+          applicationGroup: query.application_group ?? null,
+          distinctSubject: query.distinct_subject,
+        }),
         metrics: (summary.metrics ?? []).map((metric) => ({
           key: metric.key,
           label: metric.label,
@@ -138,9 +161,15 @@ export function buildVisualData(results) {
           group_key: Object.fromEntries(
             Object.entries(row.group_key ?? {}).filter(
               ([field, value]) =>
-                groupFields.has(field) && typeof value === "string",
+                groupFields.has(field) &&
+                (typeof value === "string" || value === null),
             ),
           ),
+          tasks: row.tasks?.map((task) => ({
+            taskId: task.task_id,
+            taskTitle: task.task_title,
+            recordCount: task.record_count,
+          })),
           recordCount: row.record_count,
           studentCount: row.student_count,
           drilldownPatch: row.drilldown_patch ?? null,

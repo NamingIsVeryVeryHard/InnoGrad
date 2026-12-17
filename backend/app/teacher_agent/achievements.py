@@ -4,20 +4,17 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from ..submissions.forms import submission_display_title
-from ..db import now
-from ..access import scope_ids
 from .contract import (
     METRIC_CATALOG, AchievementQuerySpec, AchievementRecordItem, AchievementTimeRange, MetricCard, EvidenceLinks, EvidenceSource, ResultEnvelope, ResultSummary,
-    ISO_DATE_PATTERN, DegreeFilter, MajorFilter, Pagination, ReviewStatusFilter, StudentDegree,
-    VisibleReviewStatus, YearFilter,
+    ISO_DATE_PATTERN, Pagination, StudentDegree, StudentSelection, VisibleReviewStatus,
 )
-from .queries import _evidence_files, _form_date, _matches, _query_roster, _roster, _versions
+from .queries import _evidence_files, _form_date, _matches, _query_roster, _versions
 
 
-class _AchievementListInput(BaseModel):
+class _AchievementListInput(StudentSelection):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     year: int | None = Field(None, ge=1, le=9999, description="按成果日期筛选自然年，如 2026。")
@@ -85,11 +82,10 @@ class _Category:
     fields: tuple[str, ...]
     count_fields: tuple[str, ...] = ()
     names_fields: tuple[str, ...] = ()
-    query_guidance: str = ""
 
     @property
     def description(self):
-        return f"分页列出当前导师范围内的{self.label}申报。默认查询有效归档，按{self.date_label}筛选日期。{self.query_guidance}"
+        return f"分页列出当前导师范围内的{self.label}申报。默认查询有效归档，按{self.date_label}筛选日期。"
 
     def project(self, form):
         fields = {key: form[key] for key in (*self.fields, "title") if isinstance(form.get(key), str)}
@@ -119,9 +115,6 @@ ACHIEVEMENT_TOOLS = {
         _CompetitionListInput, "competition", "竞赛与获奖", "award_date", "获奖日期",
         ("competition_name", "organizer", "award_level", "my_role", "proof_mode", "publicity_url"),
         count_fields=("team_size",),
-        query_guidance="教师指定奖项时，在首次查询就传入完整 award_level，并同时传入年份等其余条件。"
-                       "例如「2026 年国家级一等奖」传 year=2026、award_level=国家级一等奖。"
-                       "按指定奖项查询为空时直接报告零条，不扩大到全年或其他奖项。",
     ),
     "list_academic_exchanges": _Category(
         _ExchangeListInput, "exchange", "学术交流", "activity_date", "活动开始日期",
@@ -133,7 +126,7 @@ ACHIEVEMENT_TOOLS = {
 
 def achievement_spec(category, params):
     bounds = params.date_bounds()
-    values = params.model_dump(exclude={"year", "date_from", "date_to", "page", "page_size"}, exclude_none=True)
+    values = params.model_dump(exclude={"year", "date_from", "date_to", "page", "page_size", "all_students"}, exclude_none=True)
     fields = {"grade": "year", "keyword": "title"}
     return AchievementQuerySpec(
         domain=category.kind, page=params.page, page_size=params.page_size,
@@ -141,62 +134,6 @@ def achievement_spec(category, params):
         time_range=AchievementTimeRange(field=category.date_field, date_from=bounds[0], date_to=bounds[1]) if bounds else None,
         filters=[{"field": fields.get(key, key), "value": value} for key, value in values.items()],
     )
-
-
-def list_achievements(session, user, category, params, base_url):
-    data_as_of = now()
-    effective = params.review_status in (None, "archived")
-    basis = "current_effective_archives" if effective else "submitted_latest"
-    review = ReviewStatusFilter(value=params.review_status) if params.review_status is not None else None
-    roster_filters = [filter_type(value=value) for filter_type, value in (
-        (DegreeFilter, params.degree), (YearFilter, params.grade), (MajorFilter, params.major),
-    ) if value is not None]
-    roster = _roster(session, scope_ids(session, user), roster_filters)
-    specific_fields = type(params).model_fields.keys() - _AchievementListInput.model_fields.keys()
-    filters = params.model_dump(include=specific_fields, exclude_none=True)
-    keyword = params.keyword.casefold() if params.keyword else None
-    bounds = params.date_bounds()
-    matches = _search(session, user, category, roster, basis, review, keyword, bounds,
-                      lambda form: all(form.get(key) == value for key, value in filters.items()))
-    start = (params.page - 1) * params.page_size
-    end = start + params.page_size
-    page = matches[start:end]
-    file_ids_by_submission = {
-        row.Submission.id: tuple(dict.fromkeys(row.file_ids))
-        for _, row in page if isinstance(row.file_ids, list)
-    }
-    files = _evidence_files(session, file_ids_by_submission)
-    items = []
-    for fields, row in page:
-        sub = row.Submission
-        student = roster[sub.student_id]
-        items.append({
-            **fields,
-            "submission_id": sub.id,
-            "version_id": row.version_id,
-            "archive_id": row.archive_id,
-            "student_id": sub.student_id,
-            "student_name": student["student_name"],
-            "degree": student["degree"],
-            "grade": student["year"],
-            "major": student["major"],
-            "review_status": "archived" if effective else sub.status,
-            "files": [
-                file.model_dump() | {"download_url": base_url + file.download_url}
-                for file_id in file_ids_by_submission.get(sub.id, ())
-                if (file := files.get((sub.id, file_id))) is not None
-            ],
-        })
-    label = "当前有效归档" if effective else "最新提交版本"
-    pagination = Pagination(page=params.page, page_size=params.page_size, total=len(matches), has_more=end < len(matches))
-    return {
-        "status": "ok",
-        "summary": f"{label}中有 {len(matches)} 条符合条件的{category.label}申报记录。",
-        "data_as_of": data_as_of,
-        "basis": basis,
-        "items": items,
-        "pagination": pagination.model_dump(),
-    }
 
 
 def _search(session, user, category, roster, basis, review, keyword, bounds, matches_form):
@@ -241,6 +178,8 @@ def achievement_result(session, user, spec, scope, run_id, stamp, recomputed):
                               portrait_url=f"/api/v1/students/{sub.student_id}/portrait")
         items.append(AchievementRecordItem(
             student_id=sub.student_id, student_name=roster[sub.student_id]["student_name"],
+            degree=roster[sub.student_id]["degree"], major=roster[sub.student_id]["major"],
+            year=roster[sub.student_id]["year"],
             submission_id=sub.id, version_id=row.version_id, version_number=row.number,
             archive_id=row.archive_id, review_status="archived" if effective else sub.status,
             title=fields.pop("title"), fields=fields, date_field=category.date_field,

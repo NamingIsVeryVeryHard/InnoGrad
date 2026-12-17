@@ -1,6 +1,12 @@
 import React, { useEffect, useRef } from "react";
 import { renderMarkdown } from "../chat-markdown.js";
-import { formatDate, formatValue, labelFor } from "./field-labels.js";
+import {
+  applicationFilterLabels,
+  calendarDate,
+  formatDate,
+  formatValue,
+  labelFor,
+} from "./field-labels.js";
 
 const publicationDates = {
   submitted: "submission_date",
@@ -45,7 +51,7 @@ function rangeText(range) {
   return `${formatDate(range.from)}至${formatDate(range.to)}`;
 }
 
-export function titleFromQuery(query, fallback = "论文查询") {
+export function titleFromQuery(query, fallback = "查询结果") {
   const filters = query?.filters ?? [];
   const period = rangeText(query?.time_range);
   const parts = period ? [period] : [];
@@ -58,8 +64,15 @@ export function titleFromQuery(query, fallback = "论文查询") {
       parts.push(filterValue(filter));
     }
     if (filter.field === "student_name")
-      parts.push(`${filterValue(filter)}的论文`);
+      parts.push(
+        `${filterValue(filter)}的${query.domain === "paper" ? "论文" : labelFor(query.domain) || "查询结果"}`,
+      );
   }
+  if (query?.domain === "scholarship")
+    parts.push(
+      query.distinct_subject === "applicant" ? "申请学生" : "奖学金申请",
+      ...applicationFilterLabels(query),
+    );
   return parts.join(" · ") || fallback;
 }
 
@@ -140,7 +153,9 @@ function SafeLink({ type, url, expectedId, children, onOpen }) {
 function FilterChips({ query, basis, names, onDrilldown }) {
   const filters = query?.filters ?? [];
   const period = rangeText(query?.time_range);
-  if (!filters.length && !period && !basis) return null;
+  const applicationLabels = applicationFilterLabels(query);
+  if (!filters.length && !applicationLabels.length && !period && !basis)
+    return null;
   return (
     <div className="filter-chips" aria-label="当前筛选条件">
       {period ? (
@@ -159,7 +174,8 @@ function FilterChips({ query, basis, names, onDrilldown }) {
         const selected = Array.isArray(filter.value)
           ? filter.value
           : [filter.value];
-        const label = field === "student_id" ? "学生" : labelFor(field);
+        const label =
+          field === "student_id" ? "学生" : labelFor(field, query.domain);
         const value =
           field === "student_id"
             ? selected.map((id) => names.get(id) || "指定学生").join("、")
@@ -188,6 +204,11 @@ function FilterChips({ query, basis, names, onDrilldown }) {
           </button>
         );
       })}
+      {applicationLabels.map((label) => (
+        <span className="filter-chip" key={label}>
+          {label}
+        </span>
+      ))}
       {basis ? <span className="basis-chip">{formatValue(basis)}</span> : null}
     </div>
   );
@@ -262,7 +283,7 @@ function publicationBreakdown(result, query) {
   });
 }
 
-function Breakdown({ rows, onDrilldown }) {
+function Breakdown({ rows, onDrilldown, unit }) {
   const visible = rows
     .filter((row) => row.record_count > 0)
     .map((row) => ({
@@ -278,7 +299,7 @@ function Breakdown({ rows, onDrilldown }) {
             key={row.label}
             className="breakdown-segment"
             style={{ flex: `${row.record_count} 1 0` }}
-            title={`${row.displayLabel} ${row.record_count}条`}
+            title={`${row.displayLabel} ${row.record_count}${unit}`}
           />
         ))}
       </div>
@@ -292,11 +313,12 @@ function Breakdown({ rows, onDrilldown }) {
             onClick={() =>
               onDrilldown(
                 row.drilldown_patch,
-                `${row.displayLabel} ${row.record_count}条`,
+                `${row.displayLabel} ${row.record_count}${unit}`,
               )
             }
           >
-            {row.displayLabel} {row.record_count}条 · {row.student_count}人
+            {row.displayLabel} {row.record_count}
+            {unit} · {row.student_count}人
           </button>
         ))}
       </div>
@@ -337,11 +359,14 @@ function PaperItem({ item, duplicate, onOpen, scholarship }) {
   );
   const statusCounts = Object.entries(item.status_counts ?? {})
     .filter(([, count]) => count > 0)
-    .map(([status, count]) => `${formatValue(status)} ${count}条`);
+    .map(
+      ([status, count]) =>
+        `${formatValue(status)} ${count}${scholarship ? "份" : "条"}`,
+    );
   const fields = isStudent
     ? ["student_number", "year", "degree", "major", "direction", "stage"]
     : scholarship
-      ? ["task_title", "campaign_year", "total"]
+      ? ["task_id", "task_title", "campaign_year", "total"]
       : [
           "submission_date",
           "acceptance_date",
@@ -414,10 +439,28 @@ function PaperItem({ item, duplicate, onOpen, scholarship }) {
           成长画像
         </SafeLink>
       </div>
-      {details.some(([, value]) => value != null && value !== "") ? (
+      {item.applications?.length ||
+      details.some(([, value]) => value != null && value !== "") ? (
         <details>
           <summary>{isStudent ? "学生信息" : "材料字段"}</summary>
           <MaterialFields fields={details} />
+          {item.applications?.map((application) => (
+            <p key={application.application_id}>
+              {application.title || application.task_title || "奖学金申请"} ·{" "}
+              {formatValue(application.application_status)}
+              {application.total != null
+                ? ` · 核定总分 ${application.total}`
+                : ""}{" "}
+              <SafeLink
+                type="submission"
+                url={application.links?.submission_url}
+                expectedId={application.application_id}
+                onOpen={onOpen}
+              >
+                材料详情
+              </SafeLink>
+            </p>
+          ))}
         </details>
       ) : null}
     </article>
@@ -652,6 +695,7 @@ function singleStudentName(result) {
 export function ResultCard({
   result,
   query,
+  userMessage,
   onDrilldown,
   onAction,
   onOpen,
@@ -690,7 +734,11 @@ export function ResultCard({
         ? `${portrait.student_name}的成长画像`
         : titleFromQuery(
             specification,
-            student ? `${student}的论文` : "论文查询",
+            specification?.domain === "paper"
+              ? student
+                ? `${student}的论文`
+                : "论文查询"
+              : "查询结果",
           );
   const recordCount = summary.metrics?.find(
     ({ key }) => key === "paper_record_count",
@@ -715,11 +763,15 @@ export function ResultCard({
       {summary.data_as_of ? (
         <p className="data-as-of">
           <time dateTime={summary.data_as_of}>
-            截至 {summary.data_as_of.slice(0, 10)}
+            截至 {calendarDate(summary.data_as_of)}
           </time>
         </p>
       ) : null}
-      <Clarification prompt={result.clarification} onAction={onAction} />
+      <Clarification
+        prompt={result.clarification}
+        userMessage={userMessage}
+        onAction={onAction}
+      />
       {(showAnalysis || achievement || scholarship) && conclusion ? (
         <div className="agent-analysis">
           <p>{conclusion}</p>
@@ -732,6 +784,7 @@ export function ResultCard({
       />
       <Breakdown
         rows={publicationBreakdown(result, specification)}
+        unit={scholarship ? "份" : "条"}
         onDrilldown={onDrilldown}
       />
       {!portrait || specification?.operation !== "portrait" ? (
@@ -752,7 +805,7 @@ export function ResultCard({
   );
 }
 
-export function Clarification({ prompt, onAction }) {
+export function Clarification({ prompt, userMessage = "", onAction }) {
   if (!prompt) return null;
   const suggestions = [...new Set(prompt.suggestions ?? [])];
   const candidates = (prompt.student_candidates ?? []).filter(
@@ -782,18 +835,25 @@ export function Clarification({ prompt, onAction }) {
               .filter(Boolean)
               .map(formatValue)
               .join(" · ");
-            const subject = prompt.message?.includes("画像")
-              ? "成长画像"
-              : "论文";
+            const query = prompt.selection_query;
+            const action = query
+              ? {
+                  mode: "structured_spec",
+                  spec: {
+                    ...query,
+                    filters: query.filters.map((filter) =>
+                      filter.field === "student_id"
+                        ? { ...filter, value: candidate.student_id }
+                        : filter,
+                    ),
+                  },
+                }
+              : `${userMessage}（选定 student_id=${candidate.student_id}）`;
             return (
               <button
                 type="button"
                 key={candidate.student_id}
-                onClick={() =>
-                  onAction(
-                    `查看${label}的${subject}（学生编号：${candidate.student_id}）`,
-                  )
-                }
+                onClick={() => onAction(action, `选择${label}`)}
               >
                 {label}
               </button>
@@ -805,14 +865,12 @@ export function Clarification({ prompt, onAction }) {
   );
 }
 
-export function Followups({ result, onAction }) {
-  const query = appliedQuery(result);
-  if (query?.domain !== "paper" || result.clarification) return null;
+function paperFollowups(result, query) {
   const questions = [];
   const student = result.portrait?.student_name || singleStudentName(result);
   if (student) {
     questions.push([
-      "查看该生全部成果",
+      "查看该生全部论文",
       `查看${student}的全部论文成果，不限日期和发表状态`,
     ]);
   }
@@ -836,9 +894,32 @@ export function Followups({ result, onAction }) {
     );
     if (query.operation === "aggregate") questions.push(["查看论文申报明细"]);
   }
-  if (!questions.length) return null;
+  return questions;
+}
+
+export function Followups({ result, onAction, onDrilldown }) {
+  const query = appliedQuery(result);
+  if (!query || result.clarification) return null;
+  const questions =
+    query.domain === "paper" ? paperFollowups(result, query) : [];
+  const { page, has_more } = result.pagination ?? {};
+  const pages = [];
+  if (page > 1) pages.push(["上一页", page - 1]);
+  if (has_more && page < 500) pages.push(["下一页", page + 1]);
+  if (!questions.length && !pages.length) return null;
   return (
     <div className="follow-ups">
+      {pages.map(([label, target]) => (
+        <button
+          type="button"
+          key={label}
+          onClick={() =>
+            onDrilldown(result.query_run_id, { page: target }, label)
+          }
+        >
+          {label}
+        </button>
+      ))}
       {questions.slice(0, 3).map(([label, question = label]) => (
         <button type="button" key={label} onClick={() => onAction(question)}>
           {label}

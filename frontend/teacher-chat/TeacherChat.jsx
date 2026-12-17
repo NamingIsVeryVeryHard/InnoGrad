@@ -61,11 +61,12 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
       label,
     });
   const turnPrompt = JSON.stringify(turn.clarification);
+  const displayText = turn.displayText ?? turn.user_message;
   const message = ["", "筛选查询", "更新筛选条件"].includes(
-    turn.user_message?.trim() ?? "",
+    displayText?.trim() ?? "",
   )
     ? titleFromQuery(query, "查看筛选结果")
-    : turn.user_message;
+    : displayText;
   const resultCards = results.map((result) => (
     <ResultCard
       key={result.query_run_id}
@@ -76,6 +77,7 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
           : result
       }
       query={result.applied_query || turn.resolved_query}
+      userMessage={turn.user_message}
       onDrilldown={(patch, label) =>
         drilldown(result.query_run_id, patch, label)
       }
@@ -103,7 +105,11 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
             <p className="analysis-notice">{turn.analysisNotice}</p>
           ) : null}
           {turn.clarification ? (
-            <Clarification prompt={turn.clarification} onAction={submit} />
+            <Clarification
+              prompt={turn.clarification}
+              userMessage={turn.user_message}
+              onAction={submit}
+            />
           ) : null}
           {visualSources.length ? (
             <VisualSandbox
@@ -131,7 +137,11 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
             <p>本轮查询失败。</p>
           ) : null}
           {latest && results.length ? (
-            <Followups result={results.at(-1)} onAction={submit} />
+            <Followups
+              result={results.at(-1)}
+              onAction={submit}
+              onDrilldown={drilldown}
+            />
           ) : null}
         </div>
       )}

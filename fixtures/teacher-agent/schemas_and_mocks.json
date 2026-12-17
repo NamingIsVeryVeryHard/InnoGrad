@@ -1907,6 +1907,21 @@
             "title": "Student Name",
             "type": "string"
           },
+          "degree": {
+            "default": "",
+            "title": "Degree",
+            "type": "string"
+          },
+          "major": {
+            "default": "",
+            "title": "Major",
+            "type": "string"
+          },
+          "year": {
+            "default": "",
+            "title": "Year",
+            "type": "string"
+          },
           "title": {
             "title": "Title",
             "type": "string"
@@ -2153,10 +2168,24 @@
         "properties": {
           "group_key": {
             "additionalProperties": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "title": "Group Key",
             "type": "object"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/$defs/ScholarshipTaskCount"
+            },
+            "title": "Tasks",
+            "type": "array"
           },
           "label": {
             "title": "Label",
@@ -2256,6 +2285,39 @@
             },
             "title": "Student Candidates",
             "type": "array"
+          },
+          "selection_query": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "competition": "#/$defs/AchievementQuerySpec",
+                    "exchange": "#/$defs/AchievementQuerySpec",
+                    "paper": "#/$defs/PaperQuerySpec",
+                    "research_project": "#/$defs/AchievementQuerySpec",
+                    "scholarship": "#/$defs/ScholarshipQuerySpec",
+                    "software_copyright": "#/$defs/AchievementQuerySpec"
+                  },
+                  "propertyName": "domain"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/PaperQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/ScholarshipQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/AchievementQuerySpec"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Selection Query"
           }
         },
         "required": [
@@ -3862,6 +3924,29 @@
             "title": "Set Filters",
             "type": "array"
           },
+          "application_filters": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
+            "title": "Application Filters"
+          },
           "remove_filter_fields": {
             "items": {
               "type": "string"
@@ -4560,6 +4645,11 @@
             "title": "Campaign Year",
             "type": "string"
           },
+          "year": {
+            "default": "",
+            "title": "Year",
+            "type": "string"
+          },
           "award_names": {
             "items": {
               "type": "string"
@@ -4657,6 +4747,45 @@
           }
         },
         "title": "ScholarshipSort",
+        "type": "object"
+      },
+      "ScholarshipTaskCount": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "record_count": {
+            "minimum": 1,
+            "title": "Record Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "task_title",
+          "record_count"
+        ],
+        "title": "ScholarshipTaskCount",
         "type": "object"
       },
       "ScholarshipTimeRange": {
@@ -5055,6 +5184,13 @@
             "minimum": 1,
             "title": "Matched Record Count",
             "type": "integer"
+          },
+          "applications": {
+            "items": {
+              "$ref": "#/$defs/ScholarshipRecordItem"
+            },
+            "title": "Applications",
+            "type": "array"
           },
           "status_counts": {
             "additionalProperties": {
@@ -6501,6 +6637,29 @@
             "title": "Set Filters",
             "type": "array"
           },
+          "application_filters": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
+            "title": "Application Filters"
+          },
           "remove_filter_fields": {
             "items": {
               "type": "string"
@@ -7713,6 +7872,21 @@
             "title": "Student Name",
             "type": "string"
           },
+          "degree": {
+            "default": "",
+            "title": "Degree",
+            "type": "string"
+          },
+          "major": {
+            "default": "",
+            "title": "Major",
+            "type": "string"
+          },
+          "year": {
+            "default": "",
+            "title": "Year",
+            "type": "string"
+          },
           "title": {
             "title": "Title",
             "type": "string"
@@ -7959,10 +8133,24 @@
         "properties": {
           "group_key": {
             "additionalProperties": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "title": "Group Key",
             "type": "object"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/$defs/ScholarshipTaskCount"
+            },
+            "title": "Tasks",
+            "type": "array"
           },
           "label": {
             "title": "Label",
@@ -8062,6 +8250,39 @@
             },
             "title": "Student Candidates",
             "type": "array"
+          },
+          "selection_query": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "competition": "#/$defs/AchievementQuerySpec",
+                    "exchange": "#/$defs/AchievementQuerySpec",
+                    "paper": "#/$defs/PaperQuerySpec",
+                    "research_project": "#/$defs/AchievementQuerySpec",
+                    "scholarship": "#/$defs/ScholarshipQuerySpec",
+                    "software_copyright": "#/$defs/AchievementQuerySpec"
+                  },
+                  "propertyName": "domain"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/PaperQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/ScholarshipQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/AchievementQuerySpec"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Selection Query"
           }
         },
         "required": [
@@ -9668,6 +9889,29 @@
             "title": "Set Filters",
             "type": "array"
           },
+          "application_filters": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
+            "title": "Application Filters"
+          },
           "remove_filter_fields": {
             "items": {
               "type": "string"
@@ -10539,6 +10783,11 @@
             "title": "Campaign Year",
             "type": "string"
           },
+          "year": {
+            "default": "",
+            "title": "Year",
+            "type": "string"
+          },
           "award_names": {
             "items": {
               "type": "string"
@@ -10636,6 +10885,45 @@
           }
         },
         "title": "ScholarshipSort",
+        "type": "object"
+      },
+      "ScholarshipTaskCount": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "record_count": {
+            "minimum": 1,
+            "title": "Record Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "task_title",
+          "record_count"
+        ],
+        "title": "ScholarshipTaskCount",
         "type": "object"
       },
       "ScholarshipTimeRange": {
@@ -11034,6 +11322,13 @@
             "minimum": 1,
             "title": "Matched Record Count",
             "type": "integer"
+          },
+          "applications": {
+            "items": {
+              "$ref": "#/$defs/ScholarshipRecordItem"
+            },
+            "title": "Applications",
+            "type": "array"
           },
           "status_counts": {
             "additionalProperties": {
@@ -11637,6 +11932,21 @@
             "title": "Student Name",
             "type": "string"
           },
+          "degree": {
+            "default": "",
+            "title": "Degree",
+            "type": "string"
+          },
+          "major": {
+            "default": "",
+            "title": "Major",
+            "type": "string"
+          },
+          "year": {
+            "default": "",
+            "title": "Year",
+            "type": "string"
+          },
           "title": {
             "title": "Title",
             "type": "string"
@@ -11883,10 +12193,24 @@
         "properties": {
           "group_key": {
             "additionalProperties": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "title": "Group Key",
             "type": "object"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/$defs/ScholarshipTaskCount"
+            },
+            "title": "Tasks",
+            "type": "array"
           },
           "label": {
             "title": "Label",
@@ -11986,6 +12310,39 @@
             },
             "title": "Student Candidates",
             "type": "array"
+          },
+          "selection_query": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "competition": "#/$defs/AchievementQuerySpec",
+                    "exchange": "#/$defs/AchievementQuerySpec",
+                    "paper": "#/$defs/PaperQuerySpec",
+                    "research_project": "#/$defs/AchievementQuerySpec",
+                    "scholarship": "#/$defs/ScholarshipQuerySpec",
+                    "software_copyright": "#/$defs/AchievementQuerySpec"
+                  },
+                  "propertyName": "domain"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/PaperQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/ScholarshipQuerySpec"
+                  },
+                  {
+                    "$ref": "#/$defs/AchievementQuerySpec"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Selection Query"
           }
         },
         "required": [
@@ -13655,6 +14012,29 @@
             "title": "Set Filters",
             "type": "array"
           },
+          "application_filters": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
+            "title": "Application Filters"
+          },
           "remove_filter_fields": {
             "items": {
               "type": "string"
@@ -14526,6 +14906,11 @@
             "title": "Campaign Year",
             "type": "string"
           },
+          "year": {
+            "default": "",
+            "title": "Year",
+            "type": "string"
+          },
           "award_names": {
             "items": {
               "type": "string"
@@ -14623,6 +15008,45 @@
           }
         },
         "title": "ScholarshipSort",
+        "type": "object"
+      },
+      "ScholarshipTaskCount": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "record_count": {
+            "minimum": 1,
+            "title": "Record Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "task_title",
+          "record_count"
+        ],
+        "title": "ScholarshipTaskCount",
         "type": "object"
       },
       "ScholarshipTimeRange": {
@@ -15021,6 +15445,13 @@
             "minimum": 1,
             "title": "Matched Record Count",
             "type": "integer"
+          },
+          "applications": {
+            "items": {
+              "$ref": "#/$defs/ScholarshipRecordItem"
+            },
+            "title": "Applications",
+            "type": "array"
           },
           "status_counts": {
             "additionalProperties": {
@@ -16517,6 +16948,29 @@
             "maxItems": 16,
             "title": "Set Filters",
             "type": "array"
+          },
+          "application_filters": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
+            "title": "Application Filters"
           },
           "remove_filter_fields": {
             "items": {

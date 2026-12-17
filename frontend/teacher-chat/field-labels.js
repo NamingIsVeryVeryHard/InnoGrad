@@ -1,5 +1,10 @@
 const fieldLabels = {
+  task: "任务",
+  task_id: "任务编号",
   task_title: "任务名称",
+  period: "申报批次",
+  keyword: "关键词",
+  grade: "年级",
   campaign_year: "申报批次",
   submitted_at: "提交日期",
   total: "核定总分",
@@ -49,7 +54,7 @@ const fieldLabels = {
   version_number: "提交版本",
   archived_at: "归档日期",
   latest_status_date: "最近状态日期",
-  matched_record_count: "符合条件的论文记录数",
+  matched_record_count: "符合条件的记录数",
   has_doi: "是否有 DOI",
   simulation: "模拟记录",
   verification: "核验状态",
@@ -127,29 +132,53 @@ const enumLabels = {
   submitted_unarchived_version: "已提交，尚未归档",
 };
 
-export function labelFor(value) {
+const titleLabels = {
+  software_copyright: fieldLabels.software_name,
+  research_project: fieldLabels.project_name,
+  competition: fieldLabels.competition_name,
+  exchange: fieldLabels.activity_name,
+  scholarship: "申请标题",
+};
+
+export function labelFor(value, domain) {
+  if (value === "title" && domain)
+    return titleLabels[domain] ?? fieldLabels.title;
   if (Object.hasOwn(fieldLabels, value)) return fieldLabels[value];
   return Object.hasOwn(enumLabels, value)
     ? enumLabels[value]
     : String(value ?? "");
 }
 
-export function formatDate(value) {
+export function applicationFilterLabels(query) {
+  const labels = Object.entries(query?.application_filters ?? {}).map(
+    ([field, value]) => {
+      const missing = field === "task_id" ? "未关联任务" : "未填写";
+      return `${labelFor(field, "scholarship")}：${value === null ? missing : formatValue(value)}`;
+    },
+  );
+  if (query?.application_group)
+    labels.push(`分组：${labelFor(query.application_group, "scholarship")}`);
+  return labels;
+}
+
+const shanghaiDate = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+});
+
+export function calendarDate(value) {
   if (!value) return "";
-  const match = String(value).match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (match) {
-    const formatted = `${match[1]}年${Number(match[2])}月${Number(match[3])}日`;
-    return formatted;
-  }
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(value)) return value;
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  const formatted = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-  }).format(date);
-  return formatted;
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : shanghaiDate.format(date);
+}
+
+export function formatDate(value) {
+  return calendarDate(value).replace(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})$/,
+    (_, year, month, day) => `${year}年${Number(month)}月${Number(day)}日`,
+  );
 }
 
 export function formatValue(value) {

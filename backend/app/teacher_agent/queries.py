@@ -59,7 +59,7 @@ class Student:
 
 
 def roster(session, student_ids):
-    rows = session.execute(_students(student_ids, User.id, User.name, StudentProfile.number))
+    rows = session.execute(_students(student_ids, User.id, User.name, _STUDENT_COLUMNS["student_number"].label("number")))
     return [Student(row.id, row.name, row.number or "") for row in rows]
 
 
@@ -404,6 +404,17 @@ def _portrait(session, student, papers, sources, annual, pending):
                                 portrait_url=f"/api/v1/students/{student_id}/portrait", notice=_NOTICE)
 
 
+def student_clarification(session, subjects):
+    candidates = []
+    if 0 < len(subjects) <= 50:
+        candidates = [
+            DisambiguationCandidate(student_id=row["student_id"], student_name=row["student_name"],
+                                    year=row["year"], degree=row["degree"], major=row["major"])
+            for row in _roster(session, subjects, []).values()
+        ]
+    return ClarificationPrompt(message="请选择要查询的学生。", student_candidates=candidates)
+
+
 def _query_roster(session, scope, filters, want_portrait):
     visible_ids = set(scope)
     for predicate in filters:
@@ -447,11 +458,8 @@ def materialize(session: Session, user: User, spec: PaperQuerySpec | Achievement
     want_portrait = spec.operation == "portrait" or "portrait" in spec.include
     roster = _query_roster(session, scope, spec.filters, want_portrait)
     if want_portrait and len(roster) != 1:
-        candidates = [DisambiguationCandidate(student_id=student["student_id"], student_name=student["student_name"],
-                                              year=student["year"], degree=student["degree"], major=student["major"])
-                      for student in roster.values()]
-        return ResultEnvelope(status="clarification_needed", applied_query=spec, clarification=ClarificationPrompt(
-            message="请选择一位学生查看画像。", student_candidates=candidates))
+        return ResultEnvelope(status="clarification_needed", applied_query=spec,
+                              clarification=student_clarification(session, roster))
     papers = _papers(session, user, roster, spec)
     summary = _summary(papers, spec, data_as_of, len(scope), scope_recomputed)
     items, page_papers, pagination = _page(papers, spec, roster)

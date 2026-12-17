@@ -174,7 +174,7 @@ def test_agent_turn_returns_initial_only_visual_alongside_grouped_prose(agent):
     assert reply.status_code == 200, reply.text
     payload = reply.json()
     assert payload["analysis_notice"] is None
-    assert payload["analysis"].startswith("各组统计请查看分组结果卡 [")
+    assert payload["analysis"] == f"今年共有 0 [{payload['result']['query_run_id']}] 篇论文。"
     assert payload["visual"]["kind"] == "html_sandbox"
     assert payload["visual"]["title"] == "发表状态分布"
     assert payload["visual"]["source_run_ids"] == payload["turn"]["run_ids"]
@@ -224,7 +224,7 @@ def test_annual_visual_and_doctoral_followup_bind_current_runs_and_drill_to_publ
     assert annual_response.status_code == 200, annual_response.text
     annual = annual_response.json()
     assert annual["visual"]["source_run_ids"] == annual["turn"]["run_ids"]
-    assert "已发表" in annual["analysis"]
+    assert annual["analysis"].startswith("共有 ")
 
     doctoral_response = agent.ask(
         lambda token: answer(tool_result(agent.query(token, spec={**annual_query, "filters": [doctoral_filter]})), "博士生发表概览"),
@@ -240,8 +240,8 @@ def test_annual_visual_and_doctoral_followup_bind_current_runs_and_drill_to_publ
     published = next(
         row for row in doctoral["result"]["summary"]["breakdown"] if row["group_key"] == {"publication_status": "published"}
     )
-    assert f"已发表 {published['record_count']} 条" in doctoral["analysis"]
-    assert f"[{run_id}]" in doctoral["analysis"]
+    total = sum(row["record_count"] for row in doctoral["result"]["summary"]["breakdown"])
+    assert doctoral["analysis"] == f"共有 {total} [{run_id}] 篇论文。"
     detail = post(agent.teacher, f"{CONVERSATIONS}/{agent.conversation}/turns", {
         "expected_lock_version": doctoral["conversation_lock_version"],
         "input": {"mode": "drilldown_patch", "parent_run_id": run_id, "patch": published["drilldown_patch"]},

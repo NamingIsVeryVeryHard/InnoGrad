@@ -47,7 +47,7 @@ def chat_plan(turn, output):
         })
 
     planner = ChatCompletionQueryPlanner(
-        TeacherAgentConfig("chat", "https://planner.example", "synthetic"),
+        TeacherAgentConfig("chat", "https://planner.example", "synthetic", trusted_chat=True),
         transport=httpx.MockTransport(handler),
     )
     result = planner.plan(turn)
@@ -80,6 +80,13 @@ def test_chat_redacts_previous_student_and_clears_grouping(message, operation):
     assert result.output.spec.model_dump()["filters"] == filters
 
 
+def test_chat_does_not_treat_teacher_wording_as_a_student_selection():
+    result, _ = chat_plan(request("查询未指定学生的论文汇总"), {
+        "action": "replace", "spec": {"domain": "paper", "operation": "aggregate"},
+    })
+    assert result.output.spec.filters == []
+
+
 def test_chat_uses_fixed_unsupported_and_clarification_messages():
     unsupported, _ = chat_plan(request("查看奖学金申请情况"), {
         "action": "unsupported", "requested_domain": "scholarship", "message": "模型自定义消息",
@@ -89,7 +96,70 @@ def test_chat_uses_fixed_unsupported_and_clarification_messages():
     assert clarify.output.message == CLARIFY
 
 
+@pytest.mark.parametrize("trusted,freeform,approved", [
+    ("", "", False), ("true", "0", False), ("1", "", True), ("", "1", True),
+])
+def test_chat_requires_explicit_gateway_approval(monkeypatch, trusted, freeform, approved):
+    monkeypatch.setenv("TEACHER_AGENT_MODE", "chat")
+    monkeypatch.setenv("TEACHER_AGENT_BASE_URL", "https://planner.example")
+    monkeypatch.setenv("TEACHER_AGENT_MODEL", "synthetic")
+    monkeypatch.delenv("TEACHER_AGENT_TRUSTED_CHAT", raising=False)
+    monkeypatch.delenv("TEACHER_AGENT_FREEFORM_CHAT", raising=False)
+    if trusted:
+        monkeypatch.setenv("TEACHER_AGENT_TRUSTED_CHAT", trusted)
+    if freeform:
+        monkeypatch.setenv("TEACHER_AGENT_FREEFORM_CHAT", freeform)
+    if not approved:
+        with pytest.raises(PlannerConfigError):
+            teacher_agent_config()
+        return
+
+    config, _ = teacher_agent_config()
+    assert config.freeform_chat is (freeform == "1")
+    handler = Mock(return_value=httpx.Response(200, json={
+        "choices": [{"finish_reason": "stop", "message": {"content": '{"action":"clarify","message":"范围？"}'}}],
+    }))
+    planner = ChatCompletionQueryPlanner(config, transport=httpx.MockTransport(handler))
+    planner.plan(request("请帮忙"))
+    messages = json.loads(handler.call_args.args[0].content)["messages"]
+    assert json.loads(messages[-1]["content"])["user_message"] == "请帮忙"
+
+
+@pytest.mark.parametrize("mode", ["chat", "innoagent"])
+def test_unapproved_chat_sends_no_teacher_text(mode):
+    handler = Mock(return_value=httpx.Response(503))
+    with pytest.raises(PlannerConfigError):
+        planner = ChatCompletionQueryPlanner(
+            TeacherAgentConfig(mode, "https://planner.example", "synthetic"),
+            transport=httpx.MockTransport(handler),
+        )
+        planner.plan(PlanRequest("学生个人信息", None, TODAY, dialogue_history=(("先前问题", "答复"),)))
+    handler.assert_not_called()
+
+
+@pytest.mark.parametrize("message,filters", [
+    ("2026年入学的学生有哪些论文", [{"field": "year", "value": "2026级"}]),
+    ("统计2026年迄今论文", []),
+])
+def test_chat_preserves_valid_cohort_and_date_bounds(message, filters):
+    period = {"from": "2026-01-01", "to": TODAY.isoformat(), "field": "status_date"}
+    result, _ = chat_plan(request(message), {
+        "action": "replace", "spec": {"domain": "paper", "filters": filters, "time_range": period},
+    })
+    assert result.output.spec.time_range.model_dump(by_alias=True) == period
+    assert [item.value for item in result.output.spec.filters] == [item["value"] for item in filters]
+
+
+def test_chat_preserves_followup_date_bounds():
+    period = {"from": "2026-01-01", "to": TODAY.isoformat(), "field": "status_date"}
+    result, _ = chat_plan(request("改为2026年迄今", PaperQuerySpec()), {
+        "action": "patch", "patch": {"time_range": period},
+    })
+    assert result.output.patch.time_range.model_dump(by_alias=True) == period
+
+
 def test_explicit_modes_do_not_fallback(monkeypatch):
+    monkeypatch.setenv("TEACHER_AGENT_TRUSTED_CHAT", "1")
     monkeypatch.setenv("TEACHER_AGENT_MODE", "chat")
     monkeypatch.delenv("TEACHER_AGENT_BASE_URL", raising=False)
     monkeypatch.delenv("AI_BASE_URL", raising=False)
@@ -121,7 +191,7 @@ def test_chat_repair_is_one_turn_and_sanitizes_fixed_text():
         return httpx.Response(200, json=responses.pop(0))
 
     planner = ChatCompletionQueryPlanner(
-        TeacherAgentConfig("chat", "https://planner.example", "synthetic"),
+        TeacherAgentConfig("chat", "https://planner.example", "synthetic", trusted_chat=True),
         transport=httpx.MockTransport(handler),
     )
 
@@ -139,13 +209,11 @@ def test_innoagent_prompt_requests_bespoke_visual_html_for_plain_questions(pi_ru
 
     create(events).analyze(request("今年论文发表情况"), issue_token)
 
-    assert "纯文本" in prompts[0]
-    assert "visual-html" in prompts[0] and "window.__INNOGRAD_DATA__.runs" in prompts[0]
+    assert prompts[0].startswith("/skill:teacher-query-planner ")
     assert all(binding in prompts[0] for binding in (
-        "直接遍历 run.breakdown", "已中文化的 row.label", "原样传入 row.drilldownPatch", "英文状态键预筛选",
+        "metric_refs", "visual-html", "window.__INNOGRAD_DATA__.runs", "student_id", "selected-student",
     ))
-    assert all(label in prompts[0] for label in ("博士生", "已发表", "材料详情"))
-    assert all(instruction in prompts[0] for instruction in ("首屏", "避免重复指标卡", "关闭入场动画"))
+    assert "博士生追问" not in prompts[0]
     assert "visual-spec" not in prompts[0]
 
 
@@ -156,7 +224,7 @@ def test_chat_invalid_output_maps_to_502_error_after_repair():
         })
 
     planner = ChatCompletionQueryPlanner(
-        TeacherAgentConfig("chat", "https://planner.example", "synthetic"),
+        TeacherAgentConfig("chat", "https://planner.example", "synthetic", trusted_chat=True),
         transport=httpx.MockTransport(handler),
     )
 
@@ -170,7 +238,7 @@ def test_external_status_and_transport_errors_map_to_503():
         return httpx.Response(503, headers={"Retry-After": "2"})
 
     planner = ChatCompletionQueryPlanner(
-        TeacherAgentConfig("chat", "https://planner.example", "synthetic"),
+        TeacherAgentConfig("chat", "https://planner.example", "synthetic", trusted_chat=True),
         transport=httpx.MockTransport(unavailable_handler),
     )
 

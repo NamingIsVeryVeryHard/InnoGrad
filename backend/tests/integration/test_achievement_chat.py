@@ -68,13 +68,11 @@ def test_achievement_chat(env, agent, domain, tool, path, proof, message, date_f
     assert_persisted(agent, turns=4, runs=4)
 
 
-def test_year_and_grade():
+def test_explicit_date_range_and_grade_are_preserved():
     request = PlanRequest("查询2026年已录用论文", None, date(2026, 10, 20))
     spec = {"domain": "paper", "filters": [{"field": "year", "value": "2026级"}]}
-    with pytest.raises(ValueError, match="cohort"):
-        _validate({"action": "replace", "spec": spec}, request)
     spec["time_range"] = {"from": "2026-01-01", "to": "2026-10-20", "field": "status_date"}
     request = PlanRequest("查询2026级学生2026年论文", None, request.today)
     result = _validate({"action": "replace", "spec": spec}, request)
-    assert result.spec.time_range.date_to == "2026-12-31"
+    assert result.spec.time_range.date_to == "2026-10-20"
     assert result.spec.filters[0].value == "2026级"

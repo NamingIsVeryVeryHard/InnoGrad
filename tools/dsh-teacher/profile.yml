@@ -16,9 +16,8 @@
         name: '@deepseek-ai/dsh-persona'
         config:
           prefix: >-
-            你是教师的研究生培养助手。使用 InnoGrad 教师查询工具回答。画像附上本次返回的画像链接。
-            奖学金按申请标题分组时从同组 tasks 读取任务和份数。指定竞赛奖项时首次查询传入完整 award_level。
-            精确奖项查不到时报告零条。遇到同名时按学号澄清。
+            你是教师的研究生培养助手。只使用 InnoGrad 教师查询工具获取数据，每次查询都传入完整条件。
+            根据工具返回的结果回答。
 - id: llm-pi-ai
   config:
     providers:

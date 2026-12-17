@@ -2,11 +2,13 @@
 
 import re
 import unicodedata
+from typing import get_args
 from dataclasses import dataclass
 
 from .contract import (
-    METRIC_CATALOG, SUBJECT_FIELDS, QuerySpec, PlannerInvalidOutputError, ResourceNotFoundError, ResultEnvelope,
-    RetryableToolInputError, ScholarshipQuerySpec, StudentIdFilter, TeacherAgentError, VisualArtifact, validate_query_spec,
+    METRIC_CATALOG, PUBLICATION_LABELS, REVIEW_LABELS, SUBJECT_FIELDS, QuerySpec, PlannerInvalidOutputError,
+    ResourceNotFoundError, ResultEnvelope,
+    RetryableToolInputError, ScholarshipQuerySpec, StudentDegree, StudentIdFilter, TeacherAgentError, VisualArtifact, validate_query_spec,
 )
 
 
@@ -18,7 +20,8 @@ TEXT_FIELDS = {"major", "direction", "stage", "journal", "title", "award_name", 
 def _roster_mentions(message, students):
     matches = {}
     for student in students:
-        for identifier in (student.name, student.name.removesuffix("（模拟）"), student.number, student.id):
+        name = re.sub(r"[（(][^（）()]+[）)]$", "", student.name).strip()
+        for identifier in (student.name, name, student.number, student.id):
             if identifier and identifier in message:
                 matches.setdefault(identifier, set()).add(student.id)
     if matches:
@@ -199,6 +202,46 @@ _SENTENCE_END = re.compile(
 )
 
 
+_GROUP_VALUES = {
+    "degree": {degree: degree for degree in get_args(StudentDegree)},
+    "publication_status": PUBLICATION_LABELS,
+    "review_status": REVIEW_LABELS,
+}
+
+
+def _claims_group_total(text, result, metrics):
+    spec = result.applied_query
+    dimensions = [spec.application_group] if isinstance(spec, ScholarshipQuerySpec) else getattr(spec, "group_by", [])
+    rows = result.summary.breakdown
+    for field in filter(None, dimensions):
+        if field in _GROUP_VALUES:
+            labels = _GROUP_VALUES[field]
+            present = {labels.get(row.group_key.get(field)) for row in rows}
+            mentioned = {label for label in labels.values() if label in text}
+            if not mentioned:
+                continue
+            if len(mentioned) == 1 and all(
+                card.drilldown_patch and any(
+                    predicate.field == field and predicate.operator == "eq" and labels.get(predicate.value) in mentioned
+                    for predicate in card.drilldown_patch.set_filters
+                )
+                for card in result.summary.metrics if card.key in metrics
+            ):
+                continue
+            if len(mentioned) > 1 and mentioned == present:
+                joined = "|".join(map(re.escape, mentioned))
+                combined = re.search(rf"(?:{joined})(?:[、与和及](?:{joined}))+", text)
+                if combined and all(label in combined[0] and text.count(label) == 1 for label in mentioned):
+                    continue
+            return True
+        key = "task_id" if field == "task" else field
+        labels = {row.label if field == "task" else row.group_key.get(key) for row in rows}
+        prefix = text.split(f"[{result.query_run_id}:", 1)[0]
+        if any(label and label in prefix for label in labels):
+            return True
+    return False
+
+
 def render_agent_analysis(text: str, results: list[ResultEnvelope]) -> str:
     """Resolve quantitative references locally. Qualitative interpretations remain model-authored."""
     if not isinstance(text, str) or not text.strip():
@@ -208,6 +251,11 @@ def render_agent_analysis(text: str, results: list[ResultEnvelope]) -> str:
     cited = {match[1] for match in _REFERENCE.finditer(text)}
     if not cited or not cited <= runs.keys():
         raise PlannerInvalidOutputError(_INVALID_ANALYSIS)
+    references = _REFERENCE.findall(text)
+    for result in results:
+        metrics = {metric for run, metric in references if run == result.query_run_id and metric}
+        if metrics and _claims_group_total(text, result, metrics):
+            raise PlannerInvalidOutputError(_INVALID_ANALYSIS)
     bound = set()
     for match in _BOUND_COUNT.finditer(text):
         metric = match["metric"]
@@ -256,18 +304,8 @@ def render_agent_analysis(text: str, results: list[ResultEnvelope]) -> str:
     return _REFERENCE.sub(replace, text)
 
 
-def _group_summary(card: ResultEnvelope) -> str:
-    if card.applied_query.group_by == ["publication_status"]:
-        labels = {"published": "已发表", "accepted": "已录用", "submitted": "已投稿"}
-        rows = card.summary.breakdown
-        if rows and all(row.group_key.get("publication_status") in labels for row in rows):
-            counts = "，".join(f"{labels[row.group_key['publication_status']]} {row.record_count} 条" for row in rows)
-            return f"{counts} [{card.query_run_id}]。"
-    return f"各组统计请查看分组结果卡 [{card.query_run_id}]。"
-
-
 def render_agent_response(text: str, results: list[ResultEnvelope]) -> tuple[str | None, str | None]:
-    """Verify model sentences and use card summaries when the turn includes grouping."""
+    """Keep verified sentences independent of other cards in the turn."""
     kept = []
     omitted = False
     start = 0
@@ -292,14 +330,6 @@ def render_agent_response(text: str, results: list[ResultEnvelope]) -> tuple[str
     analysis = "".join(kept).strip()
     if not analysis:
         return None, "本次分析未能核实，请以结果卡为准。"
-    cards = [result for result in results if result.status == "ok"]
-    if any(getattr(card.applied_query, "group_by", None) for card in cards):
-        analysis = "\n".join(
-            _group_summary(card)
-            if getattr(card.applied_query, "group_by", None)
-            else f"未分组查询 [{card.query_run_id}]：{card.summary.headline}"
-            for card in cards
-        )
     return analysis, "部分分析未能核实，请以结果卡为准。" if omitted else None
 
 

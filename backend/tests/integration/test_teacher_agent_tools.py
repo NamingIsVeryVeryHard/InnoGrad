@@ -405,12 +405,18 @@ def test_clarification_preserves_preceding_successful_query(agent):
         agent.ids["student1"], agent.ids["student2"],
     }
     assert_persisted(agent, turns=1, runs=1)
+    replay = agent.ask(lambda _: pytest.fail("replay called planner")).json()
+    history = agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}").json()
+    for turn in (replay["turn"], history["turns"][0]):
+        assert turn["clarification"] == body["turn"]["clarification"]
+        assert turn["clarification"]["selection_query"]["operation"] == "portrait"
+        assert turn["run_ids"] == run_ids
 
 
 @pytest.mark.parametrize(("text", "message"), [
     ("您想查看今年还是去年的论文？", "您想查看今年还是去年的论文？"),
-    ("请联系校外学生李四。", "请明确要查看的论文范围，或从名单中选择学生。"),
-    ("论文" * 200 + "？", "请明确要查看的论文范围，或从名单中选择学生。"),
+    ("请联系校外学生李四。", "请明确查询范围或选择学生。"),
+    ("论文" * 200 + "？", "请明确查询范围或选择学生。"),
 ])
 def test_zero_call_clarification_uses_only_bounded_safe_planner_text(agent, text, message):
     response = agent.ask(lambda _: text)

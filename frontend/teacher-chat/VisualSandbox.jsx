@@ -111,7 +111,7 @@ export function VisualSandbox({
         <div className="visual-frame" style={{ height }}>
           <iframe
             ref={frameRef}
-            title={visual.title || "论文查询可视化"}
+            title={visual.title || "查询结果可视化"}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             srcDoc={srcDoc}
