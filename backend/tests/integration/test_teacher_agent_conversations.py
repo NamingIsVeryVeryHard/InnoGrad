@@ -8,7 +8,10 @@ from sqlalchemy import func, select
 from app.db import Idempotency, QueryConversation, QueryRun, Supervision, User
 from app.teacher_agent import ActorContext, PaperQuerySpec
 from app.teacher_agent.contract import ResourceNotFoundError
-from test_workflow import env, post, submitted
+import test_workflow
+from test_workflow import post, submitted
+
+env = test_workflow.env
 
 
 ROOT = "/api/v1/teacher-agent"
@@ -45,6 +48,7 @@ def test_visible_then_revoked_history_and_retries(env):
     overview = post(teacher, url + "/turns", overview_request, "overview")
     assert overview.status_code == 200, overview.text
     assert overview.json()["result"]["pagination"]["total"] == 1
+    assert overview.json()["turn"]["answer"] is None
     portrait_request = {"expected_lock_version": 1, "input": {"mode": "structured_spec", "spec": {
         "domain": "paper", "operation": "portrait", "include": ["portrait"],
         "filters": [{"field": "student_name", "value": "演示学生一"}],
@@ -83,13 +87,13 @@ def test_visible_then_revoked_history_and_retries(env):
              "parent_run_id": portrait.json()["result"]["query_run_id"], "patch": {"operation": "list"}}}
     assert post(teacher, url + "/turns", drill).status_code == 404
     after = post(teacher, url + "/turns", overview_request, "overview")
-    assert after.status_code == 200, after.text
-    assert after.json()["result"]["summary"]["scope_recomputed"]
-    assert after.json()["result"]["pagination"]["total"] == 0
-    assert after.json()["result"]["turn_id"] == overview.json()["result"]["turn_id"]
-    assert after.json()["turn"]["created_at"] == overview.json()["turn"]["created_at"]
-    assert after.json()["result"]["summary"]["data_as_of"] != overview.json()["result"]["summary"]["data_as_of"]
-    assert teacher.get(CONVERSATIONS).json()[0]["turn_count"] == 2
+    assert after.status_code == 404
+    assert history.json()["turns"][0]["access_revoked"]
+    assert teacher.get(f"{ROOT}/runs/{overview.json()['result']['query_run_id']}").status_code == 404
+    fresh = post(teacher, url + "/turns", {**overview_request, "expected_lock_version": 2}, "fresh")
+    assert fresh.status_code == 200
+    assert fresh.json()["result"]["pagination"]["total"] == 0
+    assert teacher.get(CONVERSATIONS).json()[0]["turn_count"] == 3
 
 
 def test_structured_query_requires_parent_owned_by_current_teacher(env):
@@ -153,7 +157,6 @@ def test_same_key_race_and_conflicting_turns(env):
 
 
 def test_replay_sees_turn_committed_after_conversation_was_loaded(env):
-    from app.teacher_agent.conversation import TeacherQueryEngine
 
     app, clients, ids = env
     teacher = clients["teacher"]
@@ -166,7 +169,7 @@ def test_replay_sees_turn_committed_after_conversation_was_loaded(env):
             "mode": "structured_spec", "spec": {"domain": "paper"}}}, "overlap")
         assert result.status_code == 200
         receipt = reader.scalar(select(Idempotency).where(Idempotency.operation == f"teacher_agent.turn/{cid}"))
-        replay = TeacherQueryEngine._replay_turn(reader, user, cid, receipt.response)
+        replay = app.state.teacher_query_engine._replay_turn(reader, user, cid, receipt.response)
         assert replay.turn.id == result.json()["turn"]["id"]
 
 
@@ -229,13 +232,24 @@ def test_structured_ambiguity_keeps_no_run_or_candidate_data_in_history(env):
     replay = post(teacher, path + "/turns", body, "ask").json()
     assert history["turns"][0]["id"] == replay["turn"]["id"] == initial["turn"]["id"]
     for view in (history["latest_result"], replay["result"]):
-        assert view["status"] == "clarification_needed" and view["clarification"]["student_candidates"] == []
-    with app.state.sessions() as session:
+        assert view["status"] == "clarification_needed"
+        assert view["clarification"]["selection_query"] == choice
+        assert {c["student_id"] for c in view["clarification"]["student_candidates"]} == {
+            ids["student1"], ids["student2"],
+        }
+    with app.state.sessions.begin() as session:
         stored = session.get(QueryConversation, conversation_id)
         assert stored.turns_json[0]["resolved_query_spec"] is None
         serialized = json.dumps(stored.turns_json, ensure_ascii=False)
         assert all(value not in serialized for value in ("同名合成学生", ids["student1"], ids["student2"]))
         assert session.scalar(select(func.count()).select_from(QueryRun)) == 0
+        session.scalar(select(Supervision).where(
+            Supervision.teacher_id == ids["teacher"], Supervision.student_id == ids["student2"],
+        )).valid_to = "2000-01-01"
+    refreshed = teacher.get(path).json()["latest_result"]
+    retried = post(teacher, path + "/turns", body, "ask").json()["result"]
+    for view in (refreshed, retried):
+        assert [c["student_id"] for c in view["clarification"]["student_candidates"]] == [ids["student1"]]
 
 
 def test_sessions_roles_no_store_and_archive(env):
@@ -257,54 +271,55 @@ def test_sessions_roles_no_store_and_archive(env):
     assert denied.headers["Cache-Control"] == "no-store"
 
 
-def test_freeform_chat_persists_replies_and_preserves_query_context(env, monkeypatch):
-    import httpx
+def test_pi_reply_redacts_literal_text_and_preserves_query_context(env, monkeypatch):
+    from app.teacher_agent.api import _ConfiguredPlanner
+    from test_teacher_agent_mcp import rpc
+    from test_teacher_agent_tools import fact_answer, text_answer, tool_result
 
-    from app.teacher_agent import api
-    from app.teacher_agent.planner import ChatCompletionQueryPlanner, TeacherAgentConfig
-
-    sent = []
-
-    def complete(request):
-        prompt = json.loads(json.loads(request.content)["messages"][1]["content"])
-        sent.append(prompt)
-        if prompt["user_message"] == "你好":
-            output = {"action": "reply", "message": "你好！我可以帮你查论文。"}
-        else:
-            output = {
-                "action": "replace",
-                "spec": {"domain": "paper", "filters": [{"field": "degree", "value": "博士"}]},
-            }
-        return httpx.Response(200, json={
-            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(output)}}],
-        })
-
-    planner = ChatCompletionQueryPlanner(
-        TeacherAgentConfig("chat", base_url="https://example.test/v1", model="test", freeform_chat=True),
-        transport=httpx.MockTransport(complete),
-    )
-    monkeypatch.setattr(api, "build_planner", lambda: planner)
     _, clients, _ = env
     teacher = clients["teacher"]
+    sent = []
+    greeting = "你好！我可以帮你查论文。"
+
+    def analyze(self, request, issue_token):
+        sent.append(request)
+        token = issue_token()
+        if request.user_message == "你好":
+            return text_answer(greeting)
+        response = rpc(teacher, "tools/call", headers={"Authorization": f"Bearer {token}"}, params={
+            "name": "query_papers",
+            "arguments": {"spec": {"filters": [{"field": "degree", "value": "博士"}]}},
+        })
+        assert tool_result(response)["run"] == "r1"
+        return fact_answer("paper_record_count")
+
+    monkeypatch.setattr(_ConfiguredPlanner, "mode", "pi")
+    monkeypatch.setattr(_ConfiguredPlanner, "analyze", analyze)
     created = post(teacher, CONVERSATIONS, {})
     url = f"{CONVERSATIONS}/{created.json()['id']}"
     query = post(teacher, url + "/turns", question("今年博士生已发表论文", 0))
     assert query.status_code == 200, query.text
     assert query.json()["result"]["applied_query"]["filters"][0]["value"] == "博士"
-
     reply_request = question("你好", 1)
     reply = post(teacher, url + "/turns", reply_request, "hello")
     assert reply.status_code == 200, reply.text
     assert reply.json()["result"]["status"] == "chat_reply"
     assert reply.json()["results"] == []
-    assert reply.json()["turn"]["assistant_message"] == "你好！我可以帮你查论文。"
-    assert reply.json()["turn"]["clarification"] is None
-    assert post(teacher, url + "/turns", reply_request, "hello").json() == reply.json()
+    turn = reply.json()["turn"]
+    assert turn["answer"]["blocks"][0]["text"] == greeting
+    assert turn.get("assistant_message") is None and turn["clarification"] is None
+    replay = post(teacher, url + "/turns", reply_request, "hello").json()
     history = teacher.get(url).json()
-    assert history["turns"][-1] == reply.json()["turn"]
+    assert len(sent) == 2
+    assert history["turns"][-1] == replay["turn"]
+    assert replay["turn"]["id"] == turn["id"] and replay["turn"]["answer"] is None
+    assert greeting not in json.dumps([history, replay], ensure_ascii=False)
     assert history["active_query"] == query.json()["result"]["applied_query"]
-
     followup = post(teacher, url + "/turns", question("再看看博士生的论文", 2))
     assert followup.status_code == 200, followup.text
-    assert sent[-1]["dialogue_history"] == [["你好", "你好！我可以帮你查论文。"]]
-    assert sent[-1]["previous_spec"]["filters"][0]["value"] == "博士"
+    context = sent[-1].history
+    assert [entry["question"] for entry in context] == ["今年博士生已发表论文", "你好"]
+    assert context[0]["queries"][0]["filters"][0]["value"] == "博士"
+    assert context[1]["queries"] == []
+    assert greeting not in json.dumps(context, ensure_ascii=False)
+    assert sent[-1].previous_spec.filters[0].value == "博士"

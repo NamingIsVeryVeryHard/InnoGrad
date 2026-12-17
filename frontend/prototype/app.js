@@ -2570,10 +2570,12 @@ function importDialog() {
 function agentConfigDialog() {
   modal(
     "Agent 服务待配置",
-    `<div class="callout amber">当前未连接 Agent 服务，不会生成模拟审核结论。</div><p>在服务器 <code>backend/.env</code> 中配置：</p><pre style="white-space:pre-wrap;line-height:1.8;background:#f4f7f0;padding:16px">AI_MODE=agent
-AI_BASE_URL=你的 Agent 服务地址
-AI_API_KEY=按需配置
-REVIEW_WORKFLOW=agent</pre><p>Agent 接口需实现 POST /review；也可使用兼容 Chat Completions 的服务，设置 AI_MODE=chat 与 AI_MODEL。配置后重启 API 和 Worker，再点击“启动 / 重试 Agent”。</p>`,
+    `<div class="callout amber">当前未连接 Agent 服务，不会生成模拟审核结论。</div><p>在服务器 <code>backend/.env</code> 中配置：</p><pre style="white-space:pre-wrap;line-height:1.8;background:#f4f7f0;padding:16px">AI_MODE=pi
+AI_BASE_URL=已获授权的模型网关地址
+AI_MODEL=模型名称
+AI_API_KEY=模型网关密钥
+PI_BIN=pi
+REVIEW_WORKFLOW=agent</pre><p>请在 Worker 安装 Pi。普通材料审核使用独立的 Pi RPC 进程。若使用已有的 /review 服务或 Chat Completions 服务，可分别配置 AI_MODE=agent 或 AI_MODE=chat。配置后重启 API 和 Worker，再点击“启动 / 重试 Agent”。</p>`,
     btn("查看系统状态", "navigate:settings"),
   );
 }

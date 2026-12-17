@@ -21,7 +21,7 @@ before(
         ".venv",
         process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
       );
-    server = spawn(python, ["tests/assessment_browser_server.py"], {
+    server = spawn(python, [path.join(__dirname, "cross_entry_server.py")], {
       cwd: backend,
       stdio: ["ignore", "pipe", "inherit"],
     });
@@ -355,11 +355,17 @@ for (const spec of [
       );
       assert.equal(response.result.applied_query.domain, spec.kind);
       assert.equal(response.result.sources[0].files[0].file_id, fileId);
+      const table = panel.locator('[data-component="DataTable"]');
       const card = panel.locator(".paper-item").filter({ hasText: spec.fields[spec.name] });
-      await card.waitFor({ timeout: 5000 });
+      const verifyResults = async () => {
+        await table.getByText(spec.fields[spec.name], { exact: true }).waitFor({ timeout: 5000 });
+        await panel.locator('.visual-evidence-toggle > summary').click();
+        await card.waitFor({ timeout: 5000 });
+      };
+      await verifyResults();
       await teacher.reload();
       await openChat();
-      await card.waitFor({ timeout: 5000 });
+      await verifyResults();
       await teacher.keyboard.press("Escape");
       await openFromRoot(teacher, spec.fields[spec.name]);
       await teacher

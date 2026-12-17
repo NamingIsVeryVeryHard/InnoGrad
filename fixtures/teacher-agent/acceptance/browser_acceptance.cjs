@@ -139,11 +139,13 @@ async function waitForReady(panel) {
   if (await loading.count()) await loading.last().waitFor({state: "hidden"});
 }
 
-async function visualGuest(turn) {
-  const iframe = await turn.locator("iframe").first().elementHandle({timeout: 15000});
-  let frame = await iframe.contentFrame();
-  while (frame.childFrames().length === 1) frame = frame.childFrames()[0];
-  return frame;
+async function visualRegion(turn, body) {
+  check('turn includes Agent answer', Boolean(body.turn?.answer), true);
+  check('legacy visual fields removed', ['visual', 'analysis', 'analysis_notice'].some(k => k in body), false);
+  check('answer has no embedded frame', await turn.locator('iframe').count(), 0);
+  if (body.turn?.answer) await turn.locator('.teacher-answer, .teacher-view').first().waitFor();
+  await revealEvidence(turn);
+  return turn;
 }
 
 async function revealEvidence(turn) {
@@ -159,7 +161,11 @@ async function capture(response, panel, started) {
     const turn = panel.locator(`[data-turn-id="${latest.id}"]`);
     await turn.waitFor();
     await panel.locator('textarea[aria-label="你的问题"]:enabled').waitFor();
-    if (body.visual) await turn.locator(".visual-sandbox-ready, .visual-fallback").waitFor();
+    if (latest.run_ids?.length && !latest.access_revoked) {
+      if (latest.answer?.surfaces?.length) await turn.locator('.teacher-view').first().waitFor();
+      await revealEvidence(turn);
+      await turn.locator(`#agent-run-${latest.run_ids[0]}`).waitFor({state: 'attached'});
+    }
   }
   return {
     latencyMs,
@@ -205,17 +211,23 @@ async function send(page, panel, message, followup = false) {
   await panel.getByLabel("你的问题").fill(message);
   const turn = responseFor(page, paths.turns, "POST");
   const started = performance.now();
-  await panel.getByRole("button", {name: followup ? "发送追问" : "发送问题", exact: true}).click();
+  await panel.locator('button.send').click();
   const response = await turn;
   const result = await capture(response, panel, started);
   check(`${message} HTTP`, result.status, invalidReceipt ? 502 : 200);
-  check(`${message} request`, result.request.input, {mode: "natural_language", message});
+  check(`${message} request`, result.request.input, {mode: 'natural_language', message});
+  if (!invalidReceipt) check(`${message} valid Agent answer`, Boolean(result.body.turn?.answer && !result.body.turn.answer_error), true);
   return result;
+}
+
+async function openMore(panel) {
+  await panel.getByRole('button', {name:'更多',exact:true}).click();
 }
 
 async function refresh(page, panel) {
   const detail = responseFor(page, paths.detail);
-  await panel.getByRole("button", {name: "刷新对话", exact: true}).click();
+  await openMore(panel);
+  await panel.locator('nav [aria-current="true"]').click();
   const response = await detail;
   await waitForReady(panel);
   return capture(response, panel);
@@ -223,7 +235,11 @@ async function refresh(page, panel) {
 
 async function selectConversation(page, panel, id) {
   const detail = id ? responseFor(page, paths.detail) : null;
-  await panel.getByLabel("最近对话").selectOption(id);
+  if (id) {
+    await openMore(panel);
+    await panel.getByRole('button', {name:'全部历史记录'}).click();
+    await panel.locator(`[data-conversation-id="${id}"]`).click();
+  } else await panel.getByRole('button', {name:'新对话',exact:true}).click();
   await waitForReady(panel);
   if (detail) return capture(await detail, panel);
 }
@@ -236,7 +252,7 @@ with sqlite3.connect(os.environ["TEST_FIXTURE_DB"]) as conn:
         "update supervisions set valid_to='2000-01-01T00:00:00+00:00' where teacher_id=?",
         (os.environ["TEST_TEACHER_ID"],),
     )
-    assert rows.rowcount == 2, rows.rowcount
+    assert rows.rowcount == (4 if os.environ.get('TEST_SUITE') == 'agent' else 2), rows.rowcount
 `;
   execFileSync("python3", ["-c", script], {stdio: "pipe"});
 }
@@ -279,6 +295,10 @@ function inspectAggregate(phase, captured, expected, dates, clock) {
   check(`${phase} UI items match the requested projection`, roster(ui.flatMap((entry) => entry.rows.map(uiRow))),
     roster(expectedItems.map(uiRow)));
   const sources = spec?.include?.includes("sources") || expectedItems.length ? expected.rows.map(expectedSource) : [];
+  check(`${phase} SQL archive and decision proof`, roster((card?.sources ?? []).map(source =>
+    [source.submission_id, source.student_id, source.version_id, source.archive_id, source.decision_id])),
+    roster((sources.length ? expected.rows : []).map(row =>
+      [row.id, row.owner, row.version_id, row.archive_id, row.decision_id])));
   check(`${phase} HTTP evidence identity, status and date`, roster((card?.sources ?? []).map(sourceRow)), roster(sources));
   check(`${phase} UI evidence identity, status and date`, roster(ui.flatMap((entry) => entry.sources)),
     roster(sources.map(({title, status, date}) => {
@@ -344,7 +364,7 @@ async function run() {
       const rows = panel.locator(".teacher-turn").last().locator(".agent-result .paper-item");
       if (showRows && await rows.count() && await rows.last().isVisible()) await rows.last().scrollIntoViewIfNeeded();
       await panel.screenshot({
-        path: `${output}/${name}.png`, mask: [panel.locator(".agent-analysis a")], maskColor: "#6b7280",
+        path: `${output}/${name}.png`, animations: 'disabled',
       });
       save();
     };
@@ -356,12 +376,131 @@ async function run() {
     const liveTurnShot = async (name) => {
       if (!liveOutput) return;
       const turn = panel.locator(".teacher-turn").last();
-      await liveShot(name, turn.locator(".agent-result").first());
+      await liveShot(name, turn.locator('.teacher-view, .teacher-answer').first());
     };
 
     await page.goto(`${root}/prototype/`);
     check("teacher login role", await login(page, "teacher"), "teacher");
     check("teacher navigation count", await page.getByRole("button", {name: "Agent 论文问答", exact: true}).count(), 0);
+    if (process.env.TEST_SUITE === 'rpc') {
+      const panel = await openAgent(page);
+      const input = panel.getByLabel('你的问题');
+      const launch = async question => {
+        await input.fill(question);
+        await panel.locator('button.send').click();
+        await panel.getByRole('button', {name: '停止查询'}).waitFor({timeout: 10000});
+      };
+      const first = responseFor(page, paths.turns, 'POST');
+      const canSteer = process.env.TEST_ENGINE !== 'dsh';
+      const extra = '仅统计博士生，给我符合条件的论文记录数。';
+      const question = '请按状态日期统计2026年全部归档论文申报记录数。';
+      await launch(canSteer ? question : question + extra);
+      const steering = panel.getByRole('textbox', {name: '追加指令'});
+      if (canSteer) {
+        await steering.fill(extra);
+        await panel.getByRole('button', {name: '追加指令'}).click();
+        await panel.getByText('已追加 1 条指令').waitFor({timeout: 5000});
+      } else {
+        check('DSH hides steering input', await steering.count(), 0);
+        check('DSH hides steering button', await panel.getByRole('button', {name: '追加指令'}).count(), 0);
+      }
+      await page.screenshot({path: `${output}/${canSteer ? 'steer' : 'running'}.png`, animations: 'disabled'});
+      const answer = await (await first).json();
+      check('recorded degree request', answer.turn?.user_message.includes(extra), true);
+      const narrowed = answer.results?.find(result =>
+        result.applied_query.filters.some(f => f.field === 'degree' && f.value === '博士'));
+      check('degree filter', Boolean(narrowed), true);
+      await input.waitFor();
+      const second = responseFor(page, paths.turns, 'POST');
+      await launch('继续查一下往年的全部申报情况。');
+      await panel.getByRole('button', {name: '停止查询'}).click();
+      const cancelled = await second;
+      check('stop status', cancelled.status(), 409);
+      check('stop code', (await cancelled.json()).code, 'TURN_CANCELLED');
+      await panel.locator('textarea[aria-label="你的问题"]:enabled').waitFor();
+      await page.screenshot({path: `${output}/stopped.png`, animations: 'disabled'});
+      const settings = async () => {
+        await openMore(panel);
+        await panel.getByRole('button', {name:'偏好设置'}).click();
+      };
+      const full = panel.getByRole('button', {name:'全屏', exact:true});
+      const create = panel.getByRole('button', {name:'新对话', exact:true});
+      check('toolbar actions share one row', (await full.boundingBox()).y, (await create.boundingBox()).y);
+      await openMore(panel);
+      await page.screenshot({path: `${output}/more.png`, animations:'disabled'});
+      await page.keyboard.press('Escape');
+      await full.click();
+      check('full viewport', await panel.boundingBox(), {x:0,y:0,...page.viewportSize()});
+      await page.screenshot({path: `${output}/fullscreen.png`, animations:'disabled'});
+      await panel.getByRole('button', {name:'退出全屏'}).click();
+      await openMore(panel);
+      await panel.getByRole('button', {name:'偏好设置'}).click();
+      await panel.getByText(canSteer ? 'Pi' : 'DSH', {exact: true}).waitFor();
+      await panel.getByLabel('回答详略').selectOption('brief');
+      await panel.getByLabel('呈现方式').selectOption('text');
+      await panel.getByText('保存偏好').click();
+      await panel.getByText('偏好已保存').waitFor();
+      await panel.getByRole('button', {name: '返回对话'}).click();
+      await settings();
+      await panel.getByLabel('回答详略').waitFor();
+      check('preference persisted', await panel.getByLabel('回答详略').inputValue(), 'brief');
+      check('view persisted', await panel.getByLabel('呈现方式').inputValue(), 'text');
+      await page.screenshot({path: `${output}/settings.png`, animations:'disabled'});
+      await openMore(panel);
+      await panel.getByRole('button', {name:'运行记录'}).click();
+      await panel.locator('.management-row').filter({hasText:'已停止'}).first().waitFor();
+      check('cancelled in history', await panel.locator('.management-row').filter({hasText:'已停止'}).count(), 1);
+      check('completed in history', await panel.locator('.management-row').filter({hasText:'已完成'}).count(), 1);
+      await openMore(panel);
+      await panel.getByRole('button', {name:'全部历史记录'}).click();
+      await panel.getByLabel('搜索对话').fill('博士生');
+      await panel.getByLabel('搜索对话').press('Enter');
+      const history = panel.getByRole('region', {name: '全部历史记录'});
+      const row = history.locator(`[data-conversation-id="${answer.conversation_id}"]`);
+      await row.filter({hasText:'1 轮'}).waitFor();
+      await page.screenshot({path: `${output}/management.png`, animations: 'disabled'});
+      const title = '博士生归档情况';
+      await row.getByText('重命名').click();
+      await history.getByLabel('对话标题').fill(title);
+      await history.getByRole('button', {name:'保存', exact:true}).click();
+      await row.getByText(title).waitFor();
+      await row.getByText('归档', {exact:true}).click();
+      await row.waitFor({state:'detached'});
+      check('archiving deselects the conversation', await panel.locator('.teacher-chat').getAttribute('data-conversation'), '');
+      await history.getByRole('button', {name:'已归档', exact:true}).click();
+      await row.getByText(title).waitFor();
+      await page.screenshot({path: `${output}/archived.png`, animations:'disabled'});
+      await row.getByText('恢复', {exact:true}).click();
+      await history.getByText('暂无已归档对话').waitFor();
+      await history.getByRole('button', {name:'未归档', exact:true}).click();
+      await row.getByText(title).waitFor();
+      check('restored with new title', await row.getByText(title).count(), 1);
+      await settings();
+      await panel.getByText('清除偏好').click();
+      await panel.getByText('偏好已清除').waitFor();
+      check('preferences cleared', await panel.getByLabel('回答详略').inputValue(), '');
+      await panel.getByRole('button', {name: '返回对话'}).click();
+      await create.click();
+      await panel.locator('textarea[aria-label="你的问题"]:enabled:focus').waitFor();
+      check('new chat has no prior conversation', await panel.locator('.teacher-chat').getAttribute('data-conversation'), '');
+      check('new chat clears draft', await input.inputValue(), '');
+      check('new chat clears previous turns', await panel.locator('.teacher-turn').count(), 0);
+      await page.screenshot({path: `${output}/new-chat.png`, animations:'disabled'});
+      await openMore(panel);
+      await panel.locator(`nav [data-conversation-id="${answer.conversation_id}"]`).click();
+      await panel.locator('.teacher-turn').first().waitFor();
+      check('recent chat restored', await panel.locator('.teacher-chat').getAttribute('data-conversation'), answer.conversation_id);
+      await page.setViewportSize({width: 390, height: 844});
+      await page.screenshot({path: `${output}/mobile-history.png`, animations:'disabled'});
+      return;
+    }
+    if (process.env.TEST_SUITE === 'agent') {
+      await page.screenshot({path: `${output}/workspace.png`, animations: 'disabled'});
+      const panel = await openAgent(page);
+      await require('./agent_browser.cjs')({page, panel, fixture, output, check, observations, save,
+        responseFor, paths, selectConversation, revealEvidence, revoke});
+      return;
+    }
     let panel = await openAgent(page);
     const {dates, clock, overview, doctoral, drill: drillRoster, studentName, namedPapers, published} = fixture;
 
@@ -375,17 +514,16 @@ async function run() {
     if (first.status !== 200) return;
     inspectAggregate("annual overview", first, overview, dates, clock);
     const overviewTurn = panel.locator(".teacher-turn").last();
-    check("overview has a generated HTML answer", Boolean(first.body.visual?.html), true);
-    const overviewGuest = await visualGuest(overviewTurn);
-    await overviewGuest.getByText(/已发表/).first().waitFor();
-    check("overview uses everyday teacher language", (await overviewGuest.locator("body").innerText()).includes("下钻"), false);
-    await overviewTurn.locator("iframe").first().scrollIntoViewIfNeeded();
+    const overviewVisual = await visualRegion(overviewTurn, first.body);
+    check('published group visible', (await overviewVisual.innerText()).includes('已发表'), true);
+    check("overview uses everyday teacher language", (await overviewVisual.innerText()).includes("下钻"), false);
+    await overviewVisual.scrollIntoViewIfNeeded();
     await page.screenshot({path: `${output}/teacher-chart.png`, animations: "disabled"});
     await liveTurnShot("01-live-turn1-overview");
     if (liveOutput) {
-      await panel.getByRole("button", {name: "展开宽浮窗"}).click();
+      await panel.getByRole("button", {name: "全屏"}).click();
       await liveTurnShot("01b-live-turn1-wide");
-      await panel.getByRole("button", {name: "恢复默认宽度"}).click();
+      await panel.getByRole("button", {name: "退出全屏"}).click();
     }
     await screenshot("01-overview", panel, true);
 
@@ -397,14 +535,9 @@ async function run() {
     await liveTurnShot("02-live-turn2-doctor");
     await screenshot("02-doctoral-followup", panel, true);
 
-    const doctoralGuest = await visualGuest(panel.locator(".teacher-turn").last());
-    check("follow-up uses everyday teacher language", (await doctoralGuest.locator("body").innerText()).includes("下钻"), false);
-    let groupButton = doctoralGuest.getByRole("button", {name: /已发表/}).first();
-    if (!await groupButton.count()) {
-      const publishedLabel = doctoralGuest.getByText("已发表", {exact: true}).first();
-      const publishedRow = publishedLabel.locator("xpath=ancestor::*[.//button][1]");
-      groupButton = publishedRow.getByRole("button", {name: /查看|明细|论文/}).first();
-    }
+    const doctoralVisual = await visualRegion(panel.locator(".teacher-turn").last(), followup.body);
+    check("follow-up uses everyday teacher language", (await doctoralVisual.innerText()).includes("下钻"), false);
+    const groupButton = doctoralVisual.getByRole("button", {name: /已发表/}).first();
     let drill;
     if (await groupButton.count()) {
       const drillPending = responseFor(page, paths.turns, "POST");
@@ -425,8 +558,8 @@ async function run() {
     }
 
     if (liveOutput) {
-      const card = panel.locator(".teacher-turn").last().locator(".agent-result").first();
-      const note = card.locator(".duplicate-note");
+      const card = panel.locator(".teacher-turn").last();
+      const note = card.locator(".duplicate-note:visible").first();
       await note.waitFor();
       await liveShot("03-live-turn3-published", note);
       await card.getByRole("button", {name: "材料详情", exact: true}).first().click();
@@ -451,7 +584,7 @@ async function run() {
       return;
     }
 
-    const conversationId = await panel.getByLabel("最近对话").inputValue();
+    const conversationId = await panel.locator(".teacher-chat").getAttribute("data-conversation");
     const reloadPending = responseFor(page, paths.detail);
     await page.reload();
     await page.locator(".campus-shell").waitFor();
@@ -467,7 +600,7 @@ async function run() {
       const refreshed = await refresh(page, panel);
       observations.phases.refresh = refreshed;
       check("conversation refresh detail HTTP", refreshed.status, 200);
-      check("conversation refresh keeps the same selection", await panel.getByLabel("最近对话").inputValue(), conversationId);
+      check("conversation refresh keeps the same selection", await panel.locator(".teacher-chat").getAttribute("data-conversation"), conversationId);
       check("conversation refresh returns the same conversation", refreshed.body.conversation?.id, conversationId);
       check("conversation refresh restores all three turns", refreshed.body.turns.map((item) => item.turn_index), [1, 2, 3]);
       check("conversation refresh preserves drill run", refreshed.body.latest_result?.query_run_id, drill.body.result?.query_run_id);
@@ -479,15 +612,16 @@ async function run() {
     const summary = await send(page, panel, "今年论文发表情况怎么样？");
     const listed = await send(page, panel, "已发表的是哪几篇？", true);
     check("publication list follows the overview", listed.body.conversation_id, summary.body.conversation_id);
+    observations.phases.publishedList = listed;
     const listedRows = panel.locator(".teacher-turn").last().locator(".agent-result .paper-item");
     check("teacher sees the published titles", sorted(listed.ui.turns.at(-1)?.cards.flatMap(card => card.rows.map(row => row.title)) ?? []),
       sorted(overview.rows.filter(row => row.status === "published").map(row => row.title)));
     if (await listedRows.count()) {
       const listTurn = panel.locator(".teacher-turn").last();
-      const listGuest = await visualGuest(listTurn);
-      const material = listGuest.getByRole("button", {name: /材料详情/}).first();
+      const listVisual = await visualRegion(listTurn, listed.body);
+      const material = listVisual.getByRole("button", {name: /材料详情/}).first();
       await material.waitFor();
-      await listTurn.locator("iframe").first().scrollIntoViewIfNeeded();
+      await material.scrollIntoViewIfNeeded();
       await page.screenshot({path: `${output}/teacher-published-list.png`, animations: "disabled"});
       await material.click();
       await page.getByRole("heading", {name: "论文成果 · 材料详情", exact: true}).waitFor();
@@ -501,14 +635,15 @@ async function run() {
     observations.phases.named = named;
     const namedCard = named.body.result;
     const namedId = named.body.conversation_id;
+    const namedAnchor = `agent-run-${namedCard?.query_run_id}`;
     check("named query resolves to one synthetic student ID", filters(namedCard?.applied_query), [
       "publication_status:eq:published", `student_id:eq:${fixture.studentId}`,
     ]);
     check("named API records", sorted((namedCard?.items ?? []).map((item) => item.title)), sorted(namedPapers));
-    check("named UI rows", sorted((named.ui.turns.at(-1)?.cards[0]?.rows ?? []).map((row) =>
+    check("named UI rows", sorted((named.ui.turns.at(-1)?.cards.find(card => card.id === namedAnchor)?.rows ?? []).map((row) =>
       `${row.title}:${row.name}`)), sorted(namedPapers.map((title) => `${title}:${studentName}`)));
     await screenshot("05-named-query", panel, true);
-    const namedRows = panel.locator(".teacher-turn").last().locator(".paper-item");
+    const namedRows = panel.locator(`#${namedAnchor} .paper-item`);
     await revealEvidence(panel.locator(".teacher-turn").last());
     const firstNamedRow = namedRows.first();
     await firstNamedRow.getByRole("button", {name: "材料详情", exact: true}).click();
@@ -538,31 +673,33 @@ async function run() {
     }
     await screenshot("06-named-revoked", panel);
 
-    const recomputed = await selectConversation(page, panel, conversationId);
-    observations.phases.aggregateAfterRevocation = recomputed;
-    check("aggregate conversation detail after revocation HTTP", recomputed.status, 200);
-    check("aggregate history remains readable", recomputed.body.turns.map((turn) => turn.access_revoked),
-      recomputed.body.turns.map(() => false));
-    check("aggregate latest result recomputed", recomputed.body.latest_result?.summary.scope_recomputed, true);
-    check("aggregate latest result scope is empty", recomputed.body.latest_result?.summary.scope_student_count, 0);
-    check("aggregate latest result has zero matches", metrics(recomputed.body.latest_result).paper_record_count, 0);
-    check("scope-checked UI has no paper rows", recomputed.ui.turns.flatMap((turn) => turn.cards.flatMap((card) => card.rows)), []);
-    check("scope-checked UI shows empty result", /0 条符合条件|没有符合条件/.test(recomputed.ui.turns.at(-1)?.cards[0]?.text), true);
+    const restricted = await selectConversation(page, panel, conversationId);
+    observations.phases.aggregateAfterRevocation = restricted;
+    check("aggregate conversation detail after revocation HTTP", restricted.status, 200);
+    check("aggregate history is restricted", restricted.body.turns.map((turn) => turn.access_revoked),
+      restricted.body.turns.map(() => true));
+    check("no historical results after revocation", restricted.body.latest_results, []);
+    check("no latest result after revocation", restricted.body.latest_result, null);
+    check("no historical runs after revocation", restricted.body.turns.flatMap(turn => turn.run_ids), []);
+    check("scope-checked UI has no cards", restricted.ui.turns.flatMap(turn => turn.cards), []);
+    check("scope-checked UI shows restriction", restricted.ui.turns.at(-1)?.text.includes("查询范围已变更"), true);
     if (doctoralCard?.query_run_id) {
       const reply = await context.request.get(`${root}/api/v1/teacher-agent/runs/${doctoralCard.query_run_id}`);
       const body = await reply.json();
-      observations.phases.recomputedGroupRun = {status: reply.status(), body};
-      check("aggregate group run after revocation HTTP", reply.status(), 200);
-      check("aggregate group run recomputed", body.summary?.scope_recomputed, true);
-      check("aggregate group run has no groups", body.summary?.breakdown, []);
-      check("aggregate group run has zero matches", metrics(body).paper_record_count, 0);
+      observations.phases.restrictedGroupRun = {status: reply.status(), body};
+      check("aggregate group run after revocation HTTP", reply.status(), 404);
+      check("no historical groups", Object.hasOwn(body, "summary"), false);
+      check("no historical rows", Object.hasOwn(body, "items"), false);
+      check("no historical evidence", Object.hasOwn(body, "sources"), false);
     }
-    await screenshot("07-aggregate-recomputed", panel);
+    await screenshot("07-aggregate-restricted", panel);
 
     await logout(page);
     check("manager login role", await login(page, "manager"), "manager");
     panel = await openAgent(page);
-    check("manager starts without teacher history", await panel.getByLabel("最近对话").locator("option").count(), 1);
+    await openMore(panel);
+    check("manager starts without teacher history", await panel.locator("[data-conversation-id]").count(), 0);
+    await page.keyboard.press("Escape");
     const manager = await send(page, panel, "请列出今年已发表的论文。");
     observations.phases.manager = manager;
     const managerCard = manager.body.result;

@@ -311,7 +311,9 @@ class StudentNumberFilter(_StrictModel):
 class YearFilter(_StrictModel):
     field: Literal["year"] = "year"
     operator: Literal["eq", "in"] = "eq"
-    value: Annotated[str, Field(min_length=1, max_length=30)] | list[Annotated[str, Field(min_length=1, max_length=30)]]
+    value: Annotated[str, Field(min_length=1, max_length=30)] | list[Annotated[str, Field(min_length=1, max_length=30)]] = Field(
+        description="仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。"
+    )
 
     @field_validator("value", mode="after")
     @classmethod
@@ -617,7 +619,7 @@ class ScholarshipFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     period: str | None = Field(None, min_length=1, max_length=80, exclude_if=lambda value: value is None,
-                               description="申报批次，精确匹配。")
+                               description="批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。")
     task_id: str | None = Field(None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
     title: str | None = Field(None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
     keyword: str | None = Field(None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
@@ -712,7 +714,6 @@ def validate_query_spec(raw: Any) -> QuerySpec:
     return QuerySpecAdapter.validate_python(raw)
 
 
-# --- Unified QueryPatch Algebra & PlannerOutput ---
 
 
 class QueryPatch(_StrictModel):
@@ -743,40 +744,6 @@ class QueryPatch(_StrictModel):
         if unknown:
             raise ValueError(f"unknown filter fields in remove_filter_fields: {unknown}")
         return list(dict.fromkeys(fields))
-
-
-class ReplaceSpecAction(_StrictModel):
-    action: Literal["replace"] = "replace"
-    spec: QuerySpec
-
-
-class PatchSpecAction(_StrictModel):
-    action: Literal["patch"] = "patch"
-    patch: QueryPatch
-
-
-class ClarifyAction(_StrictModel):
-    action: Literal["clarify"] = "clarify"
-    message: str = Field(min_length=1, max_length=1000)
-    suggestions: list[str] = Field(default_factory=list, max_length=5)
-
-
-class ChatReplyAction(_StrictModel):
-    action: Literal["reply"] = "reply"
-    message: str = Field(min_length=1, max_length=1000)
-
-
-class UnsupportedAction(_StrictModel):
-    action: Literal["unsupported"] = "unsupported"
-    requested_domain: str = Field(min_length=1, max_length=60)
-    message: str = Field(min_length=1, max_length=1000)
-
-
-PlannerOutput = Annotated[
-    Union[ReplaceSpecAction, PatchSpecAction, ClarifyAction, UnsupportedAction, ChatReplyAction],
-    Field(discriminator="action"),
-]
-PlannerOutputAdapter: Final[TypeAdapter[PlannerOutput]] = TypeAdapter(PlannerOutput)
 
 
 def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
@@ -1149,6 +1116,7 @@ class ResultEnvelope(_StrictModel):
 
 
 class NaturalLanguageTurnInput(_StrictModel):
+    context_run_id: str | None = Field(default=None, min_length=1, max_length=36)
     mode: Literal["natural_language"] = "natural_language"
     message: str = Field(min_length=1, max_length=2000)
 
@@ -1193,6 +1161,108 @@ class ConversationSummary(_StrictModel):
     updated_at: str
 
 
+RunRef = Annotated[str, Field(pattern=r"^r[1-9][0-9]*$", max_length=10)]
+AnswerText = Annotated[str, Field(min_length=1, max_length=4000, pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")]
+FieldName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=100)]
+
+
+class TextBlock(_StrictModel):
+    type: Literal["Text", "Inference"]
+    text: AnswerText
+    runs: list[RunRef] = Field(default_factory=list, max_length=16)
+
+
+class FactBlock(_StrictModel):
+    type: Literal["Fact"]
+    run: RunRef
+    metric: MetricKey | Literal["record_count", "student_count"]
+    group_key: dict[str, str | None] | None = Field(None, min_length=1, max_length=12, exclude_if=lambda v: v is None)
+    compare_run: RunRef | None = None
+    operation: Literal["difference", "ratio"] | None = None
+
+    @model_validator(mode="after")
+    def _comparison(self) -> FactBlock:
+        grouped = self.metric in ("record_count", "student_count")
+        if grouped != (self.group_key is not None) or (grouped and self.compare_run):
+            raise ValueError("group metrics require one group_key and cannot compare runs")
+        if (self.compare_run is None) != (self.operation is None):
+            raise ValueError("compare_run and operation must be supplied together")
+        return self
+
+
+class LayoutNode(_StrictModel):
+    component: Literal["Column", "Row", "Grid", "Section", "Accordion"]
+    children: list[AnswerNode] = Field(min_length=1, max_length=64)
+    text: AnswerText | None = None
+
+
+class TextNode(_StrictModel):
+    component: Literal["Heading", "Text", "Followup"]
+    text: AnswerText
+
+
+class MetricNode(_StrictModel):
+    component: Literal["Metric"]
+    run: RunRef
+    metric: MetricKey
+
+
+class ChartNode(_StrictModel):
+    component: Literal["BarChart", "LineChart", "DonutChart"]
+    run: RunRef
+    measure: Literal["record_count", "student_count"] = "record_count"
+    dimension: FieldName | None = None
+
+
+class TableNode(_StrictModel):
+    component: Literal["DataTable"]
+    run: RunRef
+    fields: list[FieldName] = Field(min_length=1, max_length=32)
+
+
+class ResultNode(_StrictModel):
+    component: Literal["Evidence", "Portrait", "Drilldown"]
+    run: RunRef
+    metric: MetricKey | None = None
+
+
+AnswerNode = Annotated[
+    LayoutNode | TextNode | MetricNode | ChartNode | TableNode | ResultNode,
+    Field(discriminator="component"),
+]
+LayoutNode.model_rebuild()
+
+
+class AgentAnswer(_StrictModel):
+    kind: Literal["answer", "clarification", "unsupported"] = "answer"
+    blocks: list[Annotated[TextBlock | FactBlock, Field(discriminator="type")]] = Field(
+        default_factory=list, max_length=64
+    )
+    surfaces: list[AnswerNode] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def _content(self) -> AgentAnswer:
+        if not self.blocks and not self.surfaces:
+            raise ValueError("answer must contain blocks or surfaces")
+        if self.kind != "answer" and not any(block.type == "Text" for block in self.blocks):
+            raise ValueError("clarification and unsupported require a Text block")
+        pending = [(node, 1) for node in self.surfaces]
+        size = sum(len(block.text) for block in self.blocks if isinstance(block, TextBlock))
+        count = 0
+        while pending:
+            node, depth = pending.pop()
+            count += 1
+            if depth > 8 or count > 64:
+                raise ValueError("surface depth exceeds 8 or node count exceeds 64")
+            if isinstance(node, LayoutNode):
+                pending.extend((child, depth + 1) for child in node.children)
+            if isinstance(node, (LayoutNode, TextNode)):
+                size += len(node.text or "")
+        if size > 12000:
+            raise ValueError("answer text exceeds 12000 characters")
+        return self
+
+
 class TurnTimelineItem(_StrictModel):
     id: str
     turn_index: int = Field(ge=1)
@@ -1208,6 +1278,8 @@ class TurnTimelineItem(_StrictModel):
     clarification: ClarificationPrompt | None = None
     error_code: str | None = None
     assistant_message: str | None = None
+    answer: AgentAnswer | None = None
+    answer_error: str | None = None
     created_at: str
 
 
@@ -1221,25 +1293,12 @@ class ConversationDetail(_StrictModel):
     ))
 
 
-class VisualArtifact(_StrictModel):
-    kind: Literal["html_sandbox"] = "html_sandbox"
-    title: str = Field(default="", max_length=80)
-    html: str = Field(min_length=1, max_length=16384)
-    source_run_ids: list[str] = Field(min_length=1)
-
 
 class TurnResponse(_StrictModel):
     conversation_id: str
     conversation_lock_version: int = Field(ge=0)
     turn: TurnTimelineItem
     result: ResultEnvelope
-    analysis: str | None = Field(default=None, description="Generated summary for the initial response only.")
-    analysis_notice: str | None = Field(
-        default=None, description="Initial-response notice when the analysis cannot be verified but the result cards are valid."
-    )
-    visual: VisualArtifact | None = Field(
-        default=None, description="Initial-response sandboxed HTML visualization grounded in results."
-    )
     results: list[ResultEnvelope] = Field(default_factory=lambda data: (
         [data["result"]] if data["result"].query_run_id else []
     ))
@@ -1253,7 +1312,7 @@ def export_schemas() -> dict[str, Any]:
         "turn_request_schema": TurnRequest.model_json_schema(by_alias=True),
         "turn_response_schema": TurnResponse.model_json_schema(by_alias=True),
         "conversation_detail_schema": ConversationDetail.model_json_schema(by_alias=True),
-        "planner_output_schema": PlannerOutputAdapter.json_schema(by_alias=True),
+        "agent_answer_schema": AgentAnswer.model_json_schema(by_alias=True),
         "metric_catalog": {k: v.model_dump(mode="json") for k, v in METRIC_CATALOG.items()},
     }
 
@@ -1302,12 +1361,12 @@ class PlannerInvalidOutputError(TeacherAgentError):
     code = "INVALID_PLANNER_OUTPUT"
 
 
+class RetryablePlannerOutputError(PlannerInvalidOutputError):
+    pass
+
+
 class RetryableToolInputError(TeacherAgentError):
     code = "RETRYABLE_TOOL_INPUT"
-
-
-class AgentResultViewChangedError(ConcurrencyConflictError):
-    pass
 
 
 @dataclass(frozen=True, slots=True)

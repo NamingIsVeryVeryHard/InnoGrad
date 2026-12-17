@@ -17,7 +17,7 @@ from app.seed import seed
 from app.seed_scenarios import ident, seed_scenarios
 from app.teacher_agent.contract import PaperQuerySpec, QueryPatch, TurnResponse, TurnTimelineItem, apply_patch, export_schemas
 from app.teacher_agent.queries import materialize
-from app.teacher_agent.privacy import render_agent_response
+from app.teacher_agent.answer import parse_answer
 
 
 AS_OF = datetime(2026, 11, 19, 2, tzinfo=timezone.utc)
@@ -98,27 +98,35 @@ def build_artifact():
                     .model_copy(update={"conversation_id": conversation_id, "turn_id": turn_id})
                     for query, run_id in [(aggregate, "run-demo-04"), (followup, "run-demo-05")]
                 ]
-                overview, published = results
-                analysis = (
-                    f"本年度有效档案中共有 {overview.pagination.total} 条论文申报记录 "
-                    f"[{overview.query_run_id}]。其中博士生已发表的申报记录有 "
-                    f"{published.pagination.total} 条 [{published.query_run_id}]。"
-                )
+                published = results[1]
+                answer = parse_answer(json.dumps({
+                    "blocks": [
+                        {"type": "Text", "text": "本年度论文申报总数", "runs": ["r1"]},
+                        {"type": "Fact", "run": "r1", "metric": "paper_record_count"},
+                        {"type": "Text", "text": "其中博士生已发表的论文", "runs": ["r2"]},
+                        {"type": "Fact", "run": "r2", "metric": "paper_published_record_count"},
+                    ],
+                    "surfaces": [{"component": "Column", "children": [
+                        {"component": "BarChart", "run": "r1", "dimension": "publication_status"},
+                        {"component": "DataTable", "run": "r2", "fields": ["title", "publication_status"]},
+                    ]}],
+                }), results)
                 turn = TurnResponse(
                     conversation_id=conversation_id, conversation_lock_version=1,
                     turn=TurnTimelineItem(
-                        id=turn_id, turn_index=1, input_mode="natural_language",
+                        id=turn_id, turn_index=1, input_mode="natural_language", answer=answer,
                         user_message="汇总 2026 年论文的发表状态，再列出博士生已发表的论文。",
                         resolved_query=followup, status="succeeded", created_at=AS_OF.isoformat(),
                         run_id=published.query_run_id, run_ids=[card.query_run_id for card in results],
                     ),
-                    analysis=analysis, results=results, result=published,
+                    results=results, result=published,
                 )
-                analysis, notice = render_agent_response("本年度共发表了 99999 篇论文。", results)
-                unverified = turn.model_copy(update={"analysis": analysis, "analysis_notice": notice})
+                failed = turn.model_copy(update={"turn": turn.turn.model_copy(update={
+                    "answer": None, "answer_error": "回答格式无效，查询结果仍可查看。",
+                })})
                 return {**export_schemas(), "mocks": mocks, "turn_mocks": {
                     "paper_multirun_turn": turn.model_dump(mode="json", by_alias=True),
-                    "paper_multirun_unverified_analysis": unverified.model_dump(mode="json", by_alias=True),
+                    "paper_multirun_answer_error": failed.model_dump(mode="json", by_alias=True),
                 }}
     finally:
         engine.dispose()

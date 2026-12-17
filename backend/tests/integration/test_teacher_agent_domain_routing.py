@@ -5,8 +5,11 @@ from app.db import Audit, Idempotency, QueryConversation, QueryRun, uid
 from app.teacher_agent.contract import ScholarshipQuerySpec
 from test_assessments import make_task, scholarship, submit
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
-from test_teacher_agent_tools import agent, assert_persisted, clock, tool_result
-from test_workflow import env, post
+import test_teacher_agent_tools as tools
+from test_teacher_agent_tools import assert_persisted, fact_answer, text_answer, tool_result
+from test_workflow import post
+
+agent, clock, env = tools.agent, tools.clock, tools.env
 
 
 SCHOLARSHIP_TURN = {
@@ -154,7 +157,7 @@ def test_scholarship_query_survives_refresh_and_retry(env, agent, ongoing):
 
     def papers(token):
         tool_result(agent.query(token, spec={"group_by": ["stage"]}))
-        return ""
+        return fact_answer("paper_record_count")
 
     if ongoing:
         previous = agent.ask(papers, key="papers", message="按阶段统计论文").json()
@@ -162,7 +165,8 @@ def test_scholarship_query_survives_refresh_and_retry(env, agent, ongoing):
 
     def summarize(token):
         view = tool_result(agent.query(token, name="summarize_scholarships"))
-        return f"共 {view['metric_refs']['application_count']} 份申请。"
+        assert view["run"] == "r1"
+        return fact_answer("application_count")
 
     version = int(ongoing)
     message = "查看奖学金申请情况"
@@ -174,7 +178,8 @@ def test_scholarship_query_survives_refresh_and_retry(env, agent, ongoing):
     assert card["status"] == "ok"
     assert card["applied_query"]["domain"] == "scholarship"
     assert initial["turn"]["run_ids"] == [run_id]
-    assert initial["analysis"] == f"共 1 [{run_id}] 份申请。"
+    fact, = initial["turn"]["answer"]["blocks"]
+    assert (fact["type"], fact["run"], fact["metric"]) == ("Fact", "r1", "application_count")
     counts = {metric["key"]: metric["value"] for metric in card["summary"]["metrics"]}
     assert counts["application_count"] == counts["applicant_count"] == 1
 
@@ -203,8 +208,8 @@ def test_pi_can_query_papers_and_scholarships_in_one_turn(agent):
             "operation": "list", "filters": [{"field": "title", "value": "奖学金"}],
         }))
         scholarships = tool_result(agent.query(token, name="summarize_scholarships"))
-        return (f"论文共 {papers['metric_refs']['paper_record_count']} 篇。"
-                f"奖学金申请共 {scholarships['metric_refs']['application_count']} 份。")
+        assert (papers["run"], scholarships["run"]) == ("r1", "r2")
+        return fact_answer("paper_record_count", "application_count")
 
     response = agent.ask(analyze, message="列出标题包含奖学金的论文，也看看奖学金申请情况")
     assert response.status_code == 200, response.text
@@ -213,20 +218,24 @@ def test_pi_can_query_papers_and_scholarships_in_one_turn(agent):
     assert papers["applied_query"]["domain"] == "paper"
     assert scholarships["applied_query"]["domain"] == "scholarship"
     assert body["turn"]["run_ids"] == [papers["query_run_id"], scholarships["query_run_id"]]
-    assert body["analysis"] == (f"论文共 0 [{papers['query_run_id']}] 篇。"
-                                f"奖学金申请共 0 [{scholarships['query_run_id']}] 份。")
+    assert [(block["run"], block["metric"]) for block in body["turn"]["answer"]["blocks"]] == [
+        ("r1", "paper_record_count"), ("r2", "application_count"),
+    ]
+    for card, key in [(papers, "paper_record_count"), (scholarships, "application_count")]:
+        assert {m["key"]: m["value"] for m in card["summary"]["metrics"]}[key] == 0
     assert_persisted(agent, turns=1, runs=2)
 
 
 def test_pi_can_clarify_an_award_question_without_querying_applications(agent):
     message = "获得国家奖学金的学生发表了哪些论文？"
     clarification = "请明确要查询的学生范围。"
-    response = agent.ask(lambda token: clarification, message=message)
+    response = agent.ask(lambda _: text_answer(clarification, "clarification"), message=message)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["turn"]["status"] == "clarification_needed"
     assert body["turn"]["run_ids"] == body["results"] == []
-    assert body["result"]["clarification"]["message"] == clarification
+    assert body["turn"]["answer"]["kind"] == "clarification"
+    assert body["turn"]["answer"]["blocks"][0]["text"] == clarification
     assert_persisted(agent, turns=1, runs=0)
 
 
@@ -243,7 +252,7 @@ def test_scholarship_search_text_still_reaches_paper_query(agent, message, value
 
     def analyze(token):
         tool_result(agent.query(token, spec={"filters": [title_filter]}))
-        return ""
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze, message=message)
     assert response.status_code == 200, response.text

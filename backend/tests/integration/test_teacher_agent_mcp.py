@@ -5,7 +5,9 @@ from fastapi.testclient import TestClient
 
 from app.teacher_agent.contract import PaperQuerySpec, ResourceNotFoundError, RetryableToolInputError
 from app.teacher_agent.conversation import TeacherQueryEngine
-from test_workflow import env
+import test_workflow
+
+env = test_workflow.env
 
 
 MCP_PATH = "/api/v1/teacher-agent/mcp"
@@ -117,7 +119,7 @@ def test_standard_and_pi_call_ids_and_success_payload(mcp, monkeypatch):
         assert name == "query_papers"
         assert isinstance(raw, dict)
         received.append((token, raw, call_id))
-        return {"query_run_id": "run-fixture", "metrics": {"paper_record_count": 2}}
+        return {"query_run_id": "run-fixture", "run": "r1", "metrics": {"paper_record_count": 2}}
 
     monkeypatch.setattr(TeacherQueryEngine, "query_for_agent", query)
     arguments = {"spec": {}}
@@ -131,7 +133,9 @@ def test_standard_and_pi_call_ids_and_success_payload(mcp, monkeypatch):
         assert payload["id"] == identifier
         result = payload["result"]
         assert result["isError"] is False
-        assert result["structuredContent"]["metric_refs"] == {"paper_record_count": "[run-fixture:paper_record_count]"}
+        assert result["structuredContent"] == {
+            "query_run_id": "run-fixture", "run": "r1", "metrics": {"paper_record_count": 2},
+        }
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
     assert [token for token, _, _ in received] == ["turn_synthetic"] * 3
     assert [raw for _, raw, _ in received] == [arguments] * 3
@@ -171,7 +175,9 @@ def test_only_domain_outcomes_have_teacher_markers(mcp, monkeypatch, outcome, is
     content = result["content"][0]
     assert content["type"] == "text"
     if is_error:
-        assert content["text"] == "请改用博士。"
+        assert json.loads(content["text"]) == result["structuredContent"] == {
+            "code": "RETRYABLE_TOOL_INPUT", "message": "请改用博士。",
+        }
     else:
         expected = {"code": "CLARIFICATION_NEEDED", "clarification": outcome["clarification"]}
         assert result["structuredContent"] == expected

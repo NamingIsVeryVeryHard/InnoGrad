@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import re
 import runpy
 
 import pytest
@@ -10,7 +9,7 @@ from app.teacher_agent.contract import (
     METRIC_CATALOG,
     ConversationDetail,
     PaperQuerySpec,
-    PlannerOutputAdapter,
+    AgentAnswer,
     QueryPatch,
     ResultEnvelope,
     ScholarshipQuerySpec,
@@ -143,13 +142,15 @@ def test_patch_validates_in_original_domain():
     assert updated.time_range.field == updated.sort.field == "submitted_at"
 
 
-def test_planner_and_drilldown_use_the_same_patch():
+def test_drilldown_accepts_only_typed_operations():
     delta = {"set_filters": [YEAR], "page_size": 10}
-    plan = PlannerOutputAdapter.validate_python({"action": "patch", "patch": delta})
+    patch = QueryPatch.model_validate(delta)
     turn = TurnRequest(input={"mode": "drilldown_patch", "patch": delta}, expected_lock_version=1)
-    assert apply_patch(PaperQuerySpec(), plan.patch) == apply_patch(PaperQuerySpec(), turn.input.patch)
+    assert apply_patch(PaperQuerySpec(), patch) == apply_patch(PaperQuerySpec(), turn.input.patch)
     with pytest.raises(ValidationError):
-        PlannerOutputAdapter.validate_python({"action": "run_sql", "query": "SELECT 1"})
+        AgentAnswer.model_validate({"action": "run_sql", "query": "SELECT 1"})
+    with pytest.raises(ValidationError):
+        TurnRequest(input={"mode": "drilldown_patch", "patch": {"query": "SELECT 1"}})
 
 
 @pytest.mark.parametrize("status", ["unsupported_domain", "clarification_needed"])
@@ -185,21 +186,24 @@ def test_multirun_turn_and_legacy_readers():
     assert response.turn.run_id == published.query_run_id != overview.query_run_id
     assert response.turn.run_ids == [overview.query_run_id, published.query_run_id]
     assert "analysis" not in payload["turn"]
-    assert response.analysis_notice is None
-    assert re.findall(r"\[([^\]]+)\]", response.analysis) == response.turn.run_ids
+    assert response.turn.answer_error is None
+    facts = [block for block in response.turn.answer.blocks if block.type == "Fact"]
+    assert [(fact.run, fact.metric) for fact in facts] == [
+        ("r1", "paper_record_count"), ("r2", "paper_published_record_count")
+    ]
     for card in response.results:
         assert (card.conversation_id, card.turn_id) == (response.conversation_id, response.turn.id)
         assert card.sources
 
-    legacy_turn = response.turn.model_dump(exclude={"run_ids"})
+    legacy_turn = response.turn.model_dump(exclude={"run_ids", "answer"})
     legacy = TurnResponse.model_validate({
         "conversation_id": response.conversation_id, "conversation_lock_version": 1,
         "turn": legacy_turn, "result": published,
     })
     assert legacy.results == [published]
     assert legacy.turn.run_ids == [published.query_run_id]
-    assert legacy.analysis is None
-    assert legacy.analysis_notice is None
+    assert legacy.turn.answer is None
+    assert legacy.turn.answer_error is None
     conversation = dict(
         id=response.conversation_id, title="论文", active_domain="paper", status="active",
         turn_count=1, lock_version=1, created_at=response.turn.created_at, updated_at=response.turn.created_at,
@@ -214,13 +218,13 @@ def test_multirun_turn_and_legacy_readers():
     assert ConversationDetail(conversation=conversation).latest_results == []
 
 
-def test_unverified_analysis_notice_preserves_all_run_cards():
+def test_invalid_answer_preserves_all_run_cards():
     artifact = json.loads((FIXTURES / "schemas_and_mocks.json").read_text())
     mocks = artifact["turn_mocks"]
-    response = TurnResponse.model_validate(mocks["paper_multirun_unverified_analysis"])
+    response = TurnResponse.model_validate(mocks["paper_multirun_answer_error"])
     verified = TurnResponse.model_validate(mocks["paper_multirun_turn"])
-    assert response.analysis is None
-    assert response.analysis_notice
+    assert response.turn.answer is None
+    assert response.turn.answer_error
     assert response.turn.status == "succeeded"
     assert response.results == verified.results
     assert response.result == response.results[-1]

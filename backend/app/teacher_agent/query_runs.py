@@ -37,12 +37,22 @@ def record_run(session, user, spec, scope, *, conversation_id=None, turn_id=None
     result = materialize(session, user, spec, run_id=ident, data_as_of=stamp)
     if result.status != "ok":
         return result.model_copy(update={"turn_id": turn_id, "conversation_id": conversation_id, "applied_query": None})
+    return save_result(session, user, scope, result, conversation_id=conversation_id, turn_id=turn_id,
+                       parent_run_id=parent_run_id)
+
+
+def save_result(session, user, scope, result, *, conversation_id, turn_id, parent_run_id=None):
+    spec = result.applied_query
+    ident = result.query_run_id
+    stamp = result.summary.data_as_of
+    result = result.model_copy(update={"conversation_id": conversation_id, "turn_id": turn_id})
     session.add(QueryRun(id=ident, conversation_id=conversation_id, turn_id=turn_id,
                          parent_run_id=parent_run_id, teacher_id=user.id, domain=spec.domain,
                          operation=spec.operation, basis=spec.basis, applied_query=spec.model_dump(mode="json", by_alias=True),
                          scope_digest=scope[1], scope_size=len(scope[0]), data_as_of=stamp,
                          result_version=result.schema_version, created_at=stamp,
+                         result=result.model_dump(mode="json", by_alias=True),
                          metric_receipt={card.key: card.value for card in result.summary.metrics} if result.summary else {},
                          source_refs=[{"version_id": source.version_id} for source in result.sources]))
     session.add(Audit(actor_id=user.id, action="teacher_agent.query", object_id=ident))
-    return result.model_copy(update={"turn_id": turn_id, "conversation_id": conversation_id, "query_run_id": ident})
+    return result

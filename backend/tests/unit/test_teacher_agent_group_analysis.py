@@ -1,7 +1,9 @@
+import json
+
 import pytest
 
 from app.teacher_agent.contract import BreakdownRow, METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
-from app.teacher_agent.privacy import render_agent_response
+from app.teacher_agent.answer import parse_answer, validate_bindings
 
 
 def paper_result(run_id, count, student_count, *, group_counts=None, metric="paper_published_record_count"):
@@ -31,84 +33,66 @@ def paper_result(run_id, count, student_count, *, group_counts=None, metric="pap
     )
 
 
-@pytest.mark.parametrize(("group_counts", "count", "students", "text"), [
-    ([("博士", 5, 2), ("硕士", 1, 1)], 6, 3,
-     "博士发表了 [overview:paper_published_record_count] 篇。硕士发表了 [overview:paper_published_record_count] 篇。"),
-    ([("博士", 6, 2)], 6, 2, "博士发表了 6 篇 [overview:paper_published_record_count]。"),
-    ([], 0, 0, "博士发表了 [overview:paper_published_record_count] 篇。"),
+FACT = {"type": "Fact", "run": "r1", "metric": "paper_published_record_count"}
+
+
+@pytest.mark.parametrize("operation", ["difference", "ratio"])
+def test_comparisons_bind_the_same_metric_in_both_results(operation):
+    results = [paper_result("a", 6, 3), paper_result("b", 2, 1)]
+    comparison = {**FACT, "operation": operation, "compare_run": "r2"}
+    answer = parse_answer(json.dumps({"blocks": [comparison]}), results)
+    assert answer.blocks[0].model_dump() == comparison
+    with pytest.raises(ValueError):
+        validate_bindings(answer, results[:1])
+    with pytest.raises(ValueError):
+        validate_bindings(answer, [results[0], paper_result("b", 2, 1, metric="paper_record_count")])
+
+
+@pytest.mark.parametrize("extra", [
+    {"operation": "difference"}, {"compare_run": "r2"}, {"compare_run": "r2", "operation": "ratio"},
+    {"value": 6}, {"label": "自定名称"}, {"unit": "篇"}, {"metric": "paper_student_count"},
+    {"run": "a"}, {"run": "r0"}, {"run": "r01"}, {"run": "r3"},
 ])
-def test_grouped_analysis_guides_to_card_even_when_total_matches_a_group(group_counts, count, students, text):
-    overview = paper_result("overview", count, students, group_counts=group_counts)
-
-    analysis, notice = render_agent_response(text, [overview])
-    assert analysis is None and notice
+def test_invalid_fact_or_zero_denominator_is_rejected(extra):
+    with pytest.raises(ValueError):
+        parse_answer(json.dumps({"blocks": [{**FACT, **extra}]}), [paper_result("a", 6, 3), paper_result("b", 0, 0)])
 
 
-@pytest.mark.parametrize(("field", "label"), [("publication_status", "已发表"), ("review_status", "待审核")])
-def test_missing_status_group_cannot_claim_the_total(field, label):
-    overview = paper_result("overview", 0, 0, group_counts=[], metric="paper_record_count")
-    overview = overview.model_copy(update={"applied_query": PaperQuerySpec(group_by=[field])})
-    analysis, notice = render_agent_response(f"{label}有 [overview:paper_record_count] 篇。", [overview])
-    assert analysis is None and notice
+def test_zero_is_valid_for_a_difference_and_as_a_numerator():
+    results = [paper_result("a", 0, 0), paper_result("b", 2, 1)]
+    answer = parse_answer(json.dumps({"blocks": [
+        {**FACT, "operation": "difference", "run": "r2", "compare_run": "r1"},
+        {**FACT, "operation": "ratio", "compare_run": "r2"},
+    ]}), results)
+    assert len(answer.blocks) == 2
 
 
-def test_grouped_publication_status_can_cite_its_own_count():
-    from app.teacher_agent.contract import QueryPatch
-
-    overview = paper_result("r", 2, 1)
-    published = overview.summary.metrics[0].model_copy(update={
-        "drilldown_patch": QueryPatch(set_filters=[{"field": "publication_status", "value": "published"}]),
-    })
-    overview = overview.model_copy(update={
-        "applied_query": PaperQuerySpec(group_by=["publication_status"]),
-        "summary": overview.summary.model_copy(update={"metrics": [published]}),
-    })
-    text = "已发表 [r:paper_published_record_count] 篇。已录用 [r:paper_published_record_count] 篇。"
-    analysis, notice = render_agent_response(text, [overview])
-    assert analysis == "已发表 2 [r] 篇。" and notice
+def test_grouped_rows_cannot_substitute_for_summary_metrics():
+    result = paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])
+    fact = json.dumps({"blocks": [FACT]})
+    assert parse_answer(fact, [result]).blocks[0].metric == FACT["metric"]
+    result.summary.metrics[0] = result.summary.metrics[0].model_copy(update={"group_key": {"degree": "博士"}})
+    with pytest.raises(ValueError):
+        parse_answer(fact, [result])
 
 
-def test_group_names_do_not_hide_totals_for_all_groups_or_generic_nouns():
-    from app.teacher_agent.contract import ScholarshipQuerySpec
-
-    papers = paper_result("papers", 6, 3, group_counts=[("博士", 5, 2), ("硕士", 1, 1)])
-    text = "博士与硕士共发表 [papers:paper_published_record_count] 篇。"
-    assert render_agent_response(text, [papers]) == ("博士与硕士共发表 6 [papers] 篇。", None)
-    applications = paper_result("sch", 2, 1)
-    definition = METRIC_CATALOG["application_count"]
-    applications = applications.model_copy(update={
-        "applied_query": ScholarshipQuerySpec(source="applications", application_group="title"),
-        "summary": applications.summary.model_copy(update={
-            "breakdown": [BreakdownRow(group_key={"title": "奖学金"}, label="奖学金", record_count=1, student_count=1)],
-            "metrics": [MetricCard(key="application_count", label=definition.label, value=2,
-                                   unit=definition.unit, subject=definition.subject)],
-        }),
-    })
-    text = "共有 [sch:application_count] 份奖学金申请。"
-    assert render_agent_response(text, [applications]) == ("共有 2 [sch] 份奖学金申请。", None)
+@pytest.mark.parametrize("component", ["BarChart", "LineChart", "DonutChart"])
+def test_chart_uses_actual_breakdown_and_measure(component):
+    grouped = paper_result("a", 5, 4, group_counts=[("博士", 3, 2), ("硕士", 2, 2)])
+    chart = {"component": component, "run": "r1", "dimension": "degree", "measure": "student_count"}
+    answer = parse_answer(json.dumps({"surfaces": [chart]}), [grouped])
+    assert answer.surfaces[0].model_dump() == chart
+    with pytest.raises(ValueError):
+        validate_bindings(answer, [paper_result("b", 5, 4)])
+    for extra in [{"dimension": "publication_status"}, {"measure": "sum"}, {"values": [1, 2]}]:
+        with pytest.raises(ValueError):
+            parse_answer(json.dumps({"surfaces": [{**chart, **extra}]}), [grouped])
 
 
-def test_mixed_analysis_keeps_the_list_total_with_its_card():
-    overview = paper_result("overview", 6, 3, group_counts=[("博士", 5, 2), ("硕士", 1, 1)])
-    listing = paper_result("listing", 2, 1)
-    text = (
-        "博士发表了 [overview:paper_published_record_count] 篇。"
-        "硕士发表了 [listing:paper_published_record_count] 篇。"
-        "硕士名单匹配 [listing:paper_published_record_count] 篇。"
-    )
-
-    analysis, notice = render_agent_response(text, [overview, listing])
-    assert analysis == "硕士发表了 2 [listing] 篇。硕士名单匹配 2 [listing] 篇。"
-    assert notice
-
-
-def test_mixed_groups_keep_verified_references_without_rewriting_the_analysis():
-    from app.teacher_agent.contract import ScholarshipQuerySpec
-
-    papers = paper_result("papers", 6, 3, group_counts=[("博士", 5, 2), ("硕士", 1, 1)])
-    applications = paper_result("sch", 2, 1, group_counts=[("博士", 2, 1)])
-    applications = applications.model_copy(update={
-        "applied_query": ScholarshipQuerySpec(source="applications", application_group="degree"),
-    })
-    text = "论文共 [papers:paper_published_record_count] 篇。申请按学位统计 [sch]。"
-    assert render_agent_response(text, [papers, applications]) == ("论文共 6 [papers] 篇。申请按学位统计 [sch]。", None)
+def test_group_table_requires_columns_from_one_source():
+    result = paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])
+    table = {"component": "DataTable", "run": "r1", "fields": ["degree", "student_count", "record_count"]}
+    assert parse_answer(json.dumps({"surfaces": [table]}), [result]).surfaces[0].fields == table["fields"]
+    for fields in [[], ["degree", "title"], ["degree", "degree"], ["group_key"], ["label"], ["tasks"]]:
+        with pytest.raises(ValueError):
+            parse_answer(json.dumps({"surfaces": [{**table, "fields": fields}]}), [result])

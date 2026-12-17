@@ -4,15 +4,17 @@ from sqlalchemy import bindparam, text
 from app.db import Archive, Decision, QueryRun, StudentProfile, Submission, Supervision, User, Version, now, uid
 from app.teacher_agent.contract import PAPER_STATUS_DATE_FIELD
 from test_teacher_agent_conversations import ROOT
-from test_teacher_agent_tools import agent, assert_persisted, clock, tool_result
-from test_workflow import env
+import test_teacher_agent_tools as tools
+from test_teacher_agent_tools import assert_persisted, fact_answer, tool_result
+
+agent, clock, env = tools.agent, tools.clock, tools.env
 
 
 PUBLISHED = {"field": "publication_status", "operator": "eq", "value": "published"}
 
 
 @pytest.fixture
-def mixed_papers(env):
+def mixed_papers(env, established_supervision):
     app, _, ids = env
     teacher = ids["teacher"]
     with app.state.sessions.begin() as session:
@@ -26,7 +28,7 @@ def mixed_papers(env):
             session.add(StudentProfile(user_id=student.id, number=name, degree=degree,
                                        year="2025级", major="合成专业", direction="合成方向"))
             if supervised:
-                session.add(Supervision(teacher_id=teacher, student_id=student.id, valid_from=now()))
+                session.add(Supervision(teacher_id=teacher, student_id=student.id, valid_from=established_supervision))
 
         for owner, status, title in [
             ("student1", "published", "合成甲"), ("student1", "published", "合成乙"),
@@ -87,7 +89,7 @@ def test_mcp_publication_status(mixed_papers, agent, message, statuses, group_by
 
     def analyze(token):
         tool_result(agent.query(token, spec={"filters": expected_filters, "group_by": group_by}))
-        return ""
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze, message=message)
     assert response.status_code == 200, response.text
@@ -161,7 +163,7 @@ def test_agent_supplies_published_filter(mixed_papers, agent, message, spec, met
     def analyze(token):
         view = tool_result(agent.query(token, spec={**spec, "filters": [PUBLISHED]}))
         views.append(view)
-        return f"共 {view['metric_refs'][metric]} {unit}。"
+        return fact_answer(metric)
 
     response = agent.ask(analyze, message=message)
     assert response.status_code == 200, response.text
@@ -177,9 +179,9 @@ def test_agent_supplies_published_filter(mixed_papers, agent, message, spec, met
         }
     else:
         assert {item["title"] for item in card["items"]} == {"合成甲", "合成乙", "合成丙"}
-    if not breakdown:
-        count = 2 if unit == "人" else 3
-        assert body["analysis"] == f"共 {count} [{view['query_run_id']}] {unit}。"
+    block, = body["turn"]["answer"]["blocks"]
+    assert (block["type"], block["run"], block["metric"]) == ("Fact", "r1", metric)
+    assert view["metrics"][metric] == (2 if unit == "人" else 3)
     assert_persisted(agent, turns=1, runs=1)
 
 
@@ -207,7 +209,7 @@ def test_publication_controls_keep_the_tool_scope(mixed_papers, agent, message, 
 
     def analyze(token):
         views.append(tool_result(agent.query(token, spec=spec)))
-        return ""
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze, message=message)
     assert response.status_code == 200, response.text
@@ -224,15 +226,15 @@ def test_mcp_teacher_dialogue_groups_all_publication_statuses(mixed_papers, agen
 
     def group_all(token):
         tool_result(agent.query(token, spec=overview))
-        return ""
+        return fact_answer("paper_record_count")
 
     def doctoral_students(token):
         tool_result(agent.query(token, spec={**overview, "filters": [{"field": "degree", "value": "博士"}]}))
-        return ""
+        return fact_answer("paper_record_count")
 
     def published_only(token):
         tool_result(agent.query(token, spec={"filters": [PUBLISHED]}))
-        return ""
+        return fact_answer("paper_record_count")
 
     grouped = agent.ask(group_all, message="按发表状态分组统计2026年论文")
     doctoral = agent.ask(doctoral_students, key="doctoral", message="只看博士", version=1)
@@ -277,7 +279,7 @@ def test_mixed_intent_keeps_independent_cards(mixed_papers, agent):
     def analyze(token):
         views.append(tool_result(agent.query(token, spec={"group_by": ["publication_status"]})))
         views.append(tool_result(agent.query(token, spec={"operation": "list", "filters": [PUBLISHED]})))
-        return ""
+        return fact_answer("paper_record_count", "paper_record_count")
 
     response = agent.ask(analyze, message="先汇总所有发表状态，再看已发表的论文。")
     assert response.status_code == 200, response.text
@@ -298,7 +300,7 @@ def test_separate_questions_keep_the_all_papers_card(mixed_papers, agent, separa
     def analyze(token):
         views.append(tool_result(agent.query(token, spec={"operation": "list", "filters": [PUBLISHED]})))
         views.append(tool_result(agent.query(token, spec={})))
-        return ""
+        return fact_answer("paper_record_count", "paper_record_count")
 
     response = agent.ask(analyze, message=f"学生发表了哪些论文{separator}所有论文总共有多少篇？")
     assert response.status_code == 200, response.text
@@ -311,7 +313,7 @@ def test_negative_roster_question_does_not_force_positive_status(mixed_papers, a
 
     def analyze(token):
         tool_result(agent.query(token, spec={"distinct_subject": "student"}))
-        return ""
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze, message="哪些学生没有发表过论文？")
     assert response.status_code == 200, response.text

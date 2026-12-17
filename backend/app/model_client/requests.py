@@ -6,17 +6,23 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .settings import RUNTIME_MODES, runtime_settings
+
 PROMPT_VERSION = "review-assistant-2"
 PARSER_VERSION = "mineru-local-ocr-4"
-SEMANTIC_REVIEW_MODES = ("agent", "chat", "innoagent")
+NATIVE_REVIEW_MODES = ("innoagent", *RUNTIME_MODES)
+SEMANTIC_REVIEW_MODES = ("agent", "chat", *NATIVE_REVIEW_MODES)
 
 
 def job_config(*, ordinary=True):
     mode = os.getenv("AI_MODE", "rules")
     if mode not in ("rules", *SEMANTIC_REVIEW_MODES):
-        raise ValueError("AI_MODE 必须为 rules、chat、agent 或 innoagent")
-    dedicated_assessment = mode == "innoagent" and not ordinary
-    if dedicated_assessment:
+        raise ValueError("AI_MODE 必须为 rules、chat、agent、innoagent、pi 或 dsh")
+    dedicated_assessment = mode in NATIVE_REVIEW_MODES and not ordinary
+    runtime = runtime_settings() if mode in RUNTIME_MODES and ordinary else None
+    if runtime:
+        base, model = runtime.base_url, runtime.model
+    elif dedicated_assessment:
         mode = "chat"
         base = os.getenv("ASSESSMENT_MODEL_BASE_URL", "").rstrip("/")
         model = os.getenv("ASSESSMENT_MODEL_NAME", "")
@@ -30,7 +36,7 @@ def job_config(*, ordinary=True):
         if mode != "rules" and (not base or (mode == "chat" and not model)):
             raise ValueError("AI_BASE_URL / AI_MODEL configuration is incomplete")
     parsed = urlsplit(base)
-    if mode != "rules" and (
+    if not runtime and mode != "rules" and (
         parsed.scheme not in ("http", "https")
         or not parsed.hostname
         or parsed.username
@@ -40,7 +46,7 @@ def job_config(*, ordinary=True):
     ):
         raise ValueError("Invalid model endpoint")
     if (
-        mode != "rules"
+        not runtime and mode != "rules"
         and not base.startswith(("https://", "http://127.0.0.1:", "http://localhost:"))
         and os.getenv("AI_ALLOW_INTERNAL_HTTP") != "1"
     ):
@@ -51,6 +57,7 @@ def job_config(*, ordinary=True):
         "mode": mode,
         "base_url": base,
         "model": model,
+        **({"api": runtime.api} if runtime else {}),
         **({"model_profile": "assessment"} if dedicated_assessment else {}),
         "stream": os.getenv("AI_STREAM", "1") == "1",
         "timeout_seconds": min(
@@ -67,7 +74,7 @@ def job_config(*, ordinary=True):
 
 def assessment_headers(config):
     dedicated = config.get("model_profile") == "assessment"
-    if dedicated or os.getenv("AI_MODE") == "innoagent":
+    if dedicated or os.getenv("AI_MODE") in NATIVE_REVIEW_MODES:
         base = os.getenv("ASSESSMENT_MODEL_BASE_URL", "").rstrip("/")
         key = (
             os.getenv("ASSESSMENT_MODEL_API_KEY")
@@ -80,6 +87,14 @@ def assessment_headers(config):
 
 
 def request_submission_review(config, instruction, payload):
+    if config["mode"] in RUNTIME_MODES or os.getenv("AI_MODE") in RUNTIME_MODES:
+        from ..harness.runtime import review_json
+
+        runtime = runtime_settings()
+        if (config["mode"] != runtime.mode or config["base_url"] != runtime.base_url
+                or config["model"] != runtime.model or config.get("api", config.get("pi_api")) != runtime.api):
+            raise ValueError("材料审核配置已变更，请重新发起审核")
+        return review_json(runtime, instruction, json.dumps(payload, ensure_ascii=False), int(config["timeout_seconds"]))
     key = os.getenv("AI_API_KEY", "")
     if "innoagent" in (config["mode"], os.getenv("AI_MODE")) and (
         config["mode"] != os.getenv("AI_MODE")
@@ -128,7 +143,7 @@ def request_submission_review(config, instruction, payload):
 
 
 def material_model_config() -> tuple[str, str, str] | None:
-    native_review = os.getenv("AI_MODE") == "innoagent"
+    native_review = os.getenv("AI_MODE") in NATIVE_REVIEW_MODES
     shared_base = os.getenv("AI_BASE_URL") if not native_review else None
     base = (
         os.getenv("MATERIAL_MODEL_BASE_URL")

@@ -1,5 +1,4 @@
-import React, { useEffect, useRef } from "react";
-import { renderMarkdown } from "../chat-markdown.js";
+import React from "react";
 import {
   applicationFilterLabels,
   calendarDate,
@@ -23,7 +22,7 @@ function validId(value, allowed = /[^A-Za-z0-9-]/) {
   return typeof value === "string" && value.length > 0 && !allowed.test(value);
 }
 
-function runAnchor(id) {
+export function runAnchor(id) {
   return validId(id, /[^A-Za-z0-9_-]/) ? `agent-run-${id}` : undefined;
 }
 
@@ -76,56 +75,7 @@ export function titleFromQuery(query, fallback = "查询结果") {
   return parts.join(" · ") || fallback;
 }
 
-export function Analysis({ text, runIds }) {
-  const ref = useRef(null);
-  useEffect(() => {
-    const root = ref.current;
-    if (!root) return;
-    const fragment = renderMarkdown(text, { controlled: true });
-    const anchors = new Map(
-      (runIds ?? []).map((runId, index) => [runAnchor(runId), index + 1]),
-    );
-    const doc = root.ownerDocument;
-    const walker = doc.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
-    for (const node of nodes) {
-      if (node.parentElement?.closest("a, code, pre")) continue;
-      const replacement = doc.createDocumentFragment();
-      let offset = 0;
-      for (const match of node.data.matchAll(
-        /\[(?:run )?([A-Za-z0-9_-]+)\]/g,
-      )) {
-        const id = runAnchor(match[1]);
-        if (!anchors.has(id)) continue;
-        replacement.append(node.data.slice(offset, match.index));
-        const link = doc.createElement("a");
-        link.className = "analysis-citation";
-        link.href = `#${id}`;
-        link.textContent = `依据 ${anchors.get(id)}`;
-        link.addEventListener("click", (event) => {
-          event.preventDefault();
-          const turn = root.closest(".teacher-turn") ?? root.getRootNode();
-          const card = turn.querySelector(`#${id}`);
-          const evidence = card?.closest("details.visual-evidence-toggle");
-          if (evidence) evidence.open = true;
-          card?.focus({ preventScroll: true });
-          card?.scrollIntoView({ block: "start" });
-        });
-        replacement.append(link);
-        offset = match.index + match[0].length;
-      }
-      if (offset) {
-        replacement.append(node.data.slice(offset));
-        node.replaceWith(replacement);
-      }
-    }
-    root.replaceChildren(fragment);
-  }, [text, runIds]);
-  return text ? <div ref={ref} className="agent-analysis" /> : null;
-}
-
-function SafeLink({ type, url, expectedId, children, onOpen }) {
+export function SafeLink({ type, url, expectedId, children, onOpen }) {
   if (expectedId != null && !validId(expectedId)) return null;
   let id = expectedId;
   if (url != null && url !== "") {
@@ -214,14 +164,14 @@ function FilterChips({ query, basis, names, onDrilldown }) {
   );
 }
 
-function publicationFilter(query) {
+export function publicationFilter(query) {
   return query?.filters?.find(
     ({ field, operator }) =>
       field === "publication_status" && operator === "eq",
   )?.value;
 }
 
-function MetricStrip({ metrics = [], status, onDrilldown }) {
+export function MetricStrip({ metrics = [], status, onDrilldown }) {
   const visible = metrics.filter(({ value }) => value > 0);
   const cards = visible.filter(({ key, value }) => {
     if (!status || !["paper_record_count", "paper_student_count"].includes(key))
@@ -258,7 +208,7 @@ function MetricStrip({ metrics = [], status, onDrilldown }) {
   );
 }
 
-function publicationBreakdown(result, query) {
+export function publicationBreakdown(result, query) {
   if (result.summary?.breakdown?.length) return result.summary.breakdown;
   if (query?.domain !== "paper" || query.operation !== "list") return [];
 
@@ -467,7 +417,7 @@ function PaperItem({ item, duplicate, onOpen, scholarship }) {
   );
 }
 
-function PaperTable({ items, onOpen, scholarship = false }) {
+export function PaperTable({ items, onOpen, scholarship = false }) {
   if (!items.length) return null;
   const submissionsByTitle = new Map();
   for (const item of items) {
@@ -536,7 +486,7 @@ function PaperTable({ items, onOpen, scholarship = false }) {
   );
 }
 
-function Portrait({ portrait, sources, onOpen }) {
+export function Portrait({ portrait, sources, onOpen }) {
   const sourceById = new Map(
     sources.map((source) => [source.source_id, source]),
   );
@@ -595,7 +545,7 @@ function Portrait({ portrait, sources, onOpen }) {
   );
 }
 
-function Evidence({ sources, notice, onOpen }) {
+export function Evidence({ sources, notice, onOpen }) {
   if (!sources.length) {
     return notice ? <p className="data-as-of">{notice}</p> : null;
   }
@@ -699,7 +649,6 @@ export function ResultCard({
   onDrilldown,
   onAction,
   onOpen,
-  showAnalysis,
 }) {
   const specification = appliedQuery(result, query);
   const summary = result.summary ?? {};
@@ -740,13 +689,6 @@ export function ResultCard({
                 : "论文查询"
               : "查询结果",
           );
-  const recordCount = summary.metrics?.find(
-    ({ key }) => key === "paper_record_count",
-  )?.value;
-  const conclusion =
-    student && recordCount != null && !summary.headline?.includes(student)
-      ? `${student}有 ${recordCount} 条符合条件的论文申报记录。`
-      : summary.headline;
   return (
     <section
       className="agent-result"
@@ -772,11 +714,7 @@ export function ResultCard({
         userMessage={userMessage}
         onAction={onAction}
       />
-      {(showAnalysis || achievement || scholarship) && conclusion ? (
-        <div className="agent-analysis">
-          <p>{conclusion}</p>
-        </div>
-      ) : null}
+      {summary.headline ? <p>{summary.headline}</p> : null}
       <MetricStrip
         metrics={summary.metrics}
         status={publicationFilter(specification)}
@@ -790,12 +728,8 @@ export function ResultCard({
       {!portrait || specification?.operation !== "portrait" ? (
         <PaperTable items={items} onOpen={onOpen} scholarship={scholarship} />
       ) : null}
-      {result.pagination?.total === 0 &&
-      !achievement &&
-      !scholarship &&
-      !portrait &&
-      !showAnalysis ? (
-        <p>当前筛选范围内没有符合条件的论文申报记录。</p>
+      {!summary.headline && result.pagination?.total === 0 && !portrait ? (
+        <p>没有符合条件的记录。</p>
       ) : null}
       {portrait ? (
         <Portrait portrait={portrait} sources={sources} onOpen={onOpen} />
@@ -805,15 +739,21 @@ export function ResultCard({
   );
 }
 
-export function Clarification({ prompt, userMessage = "", onAction }) {
+export function Clarification({
+  prompt,
+  userMessage = "",
+  onAction,
+  hideMessage = false,
+}) {
   if (!prompt) return null;
   const suggestions = [...new Set(prompt.suggestions ?? [])];
   const candidates = (prompt.student_candidates ?? []).filter(
     (candidate) => validId(candidate.student_id) && candidate.student_name,
   );
+  if (hideMessage && !suggestions.length && !candidates.length) return null;
   return (
     <div className="clarification">
-      <p>{prompt.message}</p>
+      {!hideMessage && <p>{prompt.message}</p>}
       {suggestions.length || candidates.length ? (
         <div className="action-chips">
           {suggestions.map((suggestion) => (
@@ -865,48 +805,12 @@ export function Clarification({ prompt, userMessage = "", onAction }) {
   );
 }
 
-function paperFollowups(result, query) {
-  const questions = [];
-  const student = result.portrait?.student_name || singleStudentName(result);
-  if (student) {
-    questions.push([
-      "查看该生全部论文",
-      `查看${student}的全部论文成果，不限日期和发表状态`,
-    ]);
-  }
-  if (query.operation === "portrait") {
-    if (
-      student &&
-      result.portrait?.records?.some(
-        ({ publication_status }) => publication_status === "published",
-      )
-    ) {
-      questions.push(["查看该生已发表论文", `查看${student}已发表的论文`]);
-    }
-  } else {
-    questions.push(
-      query.filters?.some(({ field }) => field === "degree")
-        ? ["查看全部培养层次"]
-        : ["只看博士"],
-      publicationFilter(query) === "published"
-        ? ["查看全部发表状态"]
-        : ["只看已发表"],
-    );
-    if (query.operation === "aggregate") questions.push(["查看论文申报明细"]);
-  }
-  return questions;
-}
-
-export function Followups({ result, onAction, onDrilldown }) {
-  const query = appliedQuery(result);
-  if (!query || result.clarification) return null;
-  const questions =
-    query.domain === "paper" ? paperFollowups(result, query) : [];
+export function Pagination({ result, onDrilldown }) {
   const { page, has_more } = result.pagination ?? {};
   const pages = [];
   if (page > 1) pages.push(["上一页", page - 1]);
   if (has_more && page < 500) pages.push(["下一页", page + 1]);
-  if (!questions.length && !pages.length) return null;
+  if (!pages.length) return null;
   return (
     <div className="follow-ups">
       {pages.map(([label, target]) => (
@@ -917,11 +821,6 @@ export function Followups({ result, onAction, onDrilldown }) {
             onDrilldown(result.query_run_id, { page: target }, label)
           }
         >
-          {label}
-        </button>
-      ))}
-      {questions.slice(0, 3).map(([label, question = label]) => (
-        <button type="button" key={label} onClick={() => onAction(question)}>
           {label}
         </button>
       ))}

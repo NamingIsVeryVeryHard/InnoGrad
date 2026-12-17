@@ -10,7 +10,7 @@ from app.worker import drain
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, established_supervision):
     app = create_app(f"sqlite:///{tmp_path / 'test.db'}", tmp_path / "files")
     app.state.test_file_root = tmp_path / "files"
     Base.metadata.create_all(app.state.engine)

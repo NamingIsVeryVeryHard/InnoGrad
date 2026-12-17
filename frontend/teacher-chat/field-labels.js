@@ -48,6 +48,8 @@ const fieldLabels = {
   year: "年级",
   stage: "培养阶段",
   student_name: "学生",
+  record_count: "记录数",
+  student_count: "学生人数",
   student_id: "学生编号",
   student_number: "学号",
   submission_id: "提交编号",

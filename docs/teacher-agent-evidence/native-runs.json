@@ -1,0 +1,384 @@
+{
+  "model": "ecnu/ecnu-qwen-flash",
+  "data": "isolated synthetic fixtures",
+  "base": "87cbf93",
+  "runs": [
+    {
+      "ai_mode": "pi",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 210,
+      "browser_passed": 209,
+      "receipt_checks": true,
+      "mcp_calls": 8,
+      "run": "pi-provider-1",
+      "source_manifest_sha256": "237371a0e058ff146efaae18fd3b98c4534eefe10134598e024815aa4ebdb22f",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "19",
+        "20",
+        "u1",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "17"
+      ]
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 215,
+      "browser_passed": 213,
+      "receipt_checks": true,
+      "mcp_calls": 9,
+      "run": "dsh-provider-1",
+      "source_manifest_sha256": "237371a0e058ff146efaae18fd3b98c4534eefe10134598e024815aa4ebdb22f",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "20",
+        "u1",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "17",
+        "19"
+      ]
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 199,
+      "browser_passed": 198,
+      "receipt_checks": true,
+      "mcp_calls": 8,
+      "run": "pi-provider-2",
+      "source_manifest_sha256": "24399361f2d7885c2188f04f716b11ebbbe8a1dfb0da6498a7bc682989ded52a",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "20",
+        "u1",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "19"
+      ]
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "passed",
+      "browser_checks": 200,
+      "browser_passed": 200,
+      "receipt_checks": true,
+      "mcp_calls": 8,
+      "run": "dsh-provider-2",
+      "source_manifest_sha256": "24399361f2d7885c2188f04f716b11ebbbe8a1dfb0da6498a7bc682989ded52a",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "19",
+        "20",
+        "u1",
+        "18a",
+        "18"
+      ],
+      "failed_steps": []
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "rpc",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 12,
+      "browser_passed": 12,
+      "receipt_checks": true,
+      "mcp_calls": 2,
+      "run": "pi-provider-rpc",
+      "source_manifest_sha256": "3c3730af726a0e9977c6343c9c22c2eab53ca4e5ed67ecf9cdb770b478f39bf2",
+      "error": "History UI selector timeout"
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "rpc",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 14,
+      "browser_passed": 14,
+      "receipt_checks": true,
+      "mcp_calls": 2,
+      "run": "dsh-provider-rpc",
+      "source_manifest_sha256": "3c3730af726a0e9977c6343c9c22c2eab53ca4e5ed67ecf9cdb770b478f39bf2",
+      "error": "History UI selector timeout"
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "rpc",
+      "invalid_receipt": false,
+      "status": "passed",
+      "browser_checks": 19,
+      "browser_passed": 19,
+      "receipt_checks": true,
+      "mcp_calls": 2,
+      "run": "pi-provider-rpc2",
+      "source_manifest_sha256": "305d7d97f24e864202004ad71360b854820e4ce9bf7b6a1a0271d9e59cef51dc"
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "rpc",
+      "invalid_receipt": false,
+      "status": "passed",
+      "browser_checks": 21,
+      "browser_passed": 21,
+      "receipt_checks": true,
+      "mcp_calls": 2,
+      "run": "dsh-provider-rpc2",
+      "source_manifest_sha256": "305d7d97f24e864202004ad71360b854820e4ce9bf7b6a1a0271d9e59cef51dc"
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 201,
+      "browser_passed": 199,
+      "receipt_checks": false,
+      "mcp_calls": 9,
+      "run": "pi-native-final",
+      "source_manifest_sha256": "8ed57cf62f5fbe10d55a2f34154d9b84d5c0bb859b2ed6d06f897216e080569c",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "19",
+        "20",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "u1"
+      ]
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 196,
+      "browser_passed": 195,
+      "receipt_checks": true,
+      "mcp_calls": 9,
+      "run": "dsh-native-final",
+      "source_manifest_sha256": "8ed57cf62f5fbe10d55a2f34154d9b84d5c0bb859b2ed6d06f897216e080569c",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "20",
+        "u1",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "19"
+      ]
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "passed",
+      "browser_checks": 173,
+      "browser_passed": 173,
+      "receipt_checks": true,
+      "mcp_calls": 8,
+      "run": "pi-native-recheck",
+      "source_manifest_sha256": "048387cbe5089822d0606be186b7e614a8167c0ea0bc86fc8044005f3c2e1634",
+      "passed_steps": [
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "19",
+        "u1",
+        "18a",
+        "18"
+      ],
+      "failed_steps": []
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 161,
+      "browser_passed": 160,
+      "receipt_checks": true,
+      "mcp_calls": 7,
+      "run": "dsh-native-recheck",
+      "source_manifest_sha256": "048387cbe5089822d0606be186b7e614a8167c0ea0bc86fc8044005f3c2e1634",
+      "passed_steps": [
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "u1",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "19"
+      ]
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "paper",
+      "invalid_receipt": true,
+      "status": "passed",
+      "browser_checks": 6,
+      "browser_passed": 6,
+      "receipt_checks": true,
+      "mcp_calls": 1,
+      "run": "pi-native-invalid",
+      "source_manifest_sha256": "812648c1feb3ddab041d07e5d98b6fdd11ea769e32e4cc01f319e4dfb3c0cbd5"
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "paper",
+      "invalid_receipt": true,
+      "status": "passed",
+      "browser_checks": 6,
+      "browser_passed": 6,
+      "receipt_checks": true,
+      "mcp_calls": 1,
+      "run": "dsh-native-invalid",
+      "source_manifest_sha256": "812648c1feb3ddab041d07e5d98b6fdd11ea769e32e4cc01f319e4dfb3c0cbd5"
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 215,
+      "browser_passed": 214,
+      "receipt_checks": true,
+      "mcp_calls": 8,
+      "run": "pi-native-verified",
+      "source_manifest_sha256": "812648c1feb3ddab041d07e5d98b6fdd11ea769e32e4cc01f319e4dfb3c0cbd5",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "19",
+        "20",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "u1"
+      ]
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 230,
+      "browser_passed": 229,
+      "receipt_checks": true,
+      "mcp_calls": 9,
+      "run": "dsh-native-verified",
+      "source_manifest_sha256": "812648c1feb3ddab041d07e5d98b6fdd11ea769e32e4cc01f319e4dfb3c0cbd5",
+      "passed_steps": [
+        "01",
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "19",
+        "20",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "u1"
+      ]
+    },
+    {
+      "ai_mode": "pi",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "passed",
+      "browser_checks": 181,
+      "browser_passed": 181,
+      "receipt_checks": true,
+      "mcp_calls": 10,
+      "run": "pi-native-scope",
+      "source_manifest_sha256": "3fc0bc6e799ffc13ced7658ce6960768e86a0750c58e6a9d746071be16179c14",
+      "passed_steps": [
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "19",
+        "u1",
+        "u4",
+        "18a",
+        "18"
+      ],
+      "failed_steps": []
+    },
+    {
+      "ai_mode": "dsh",
+      "suite": "agent",
+      "invalid_receipt": false,
+      "status": "failed",
+      "browser_checks": 188,
+      "browser_passed": 187,
+      "receipt_checks": true,
+      "mcp_calls": 9,
+      "run": "dsh-native-scope",
+      "source_manifest_sha256": "3fc0bc6e799ffc13ced7658ce6960768e86a0750c58e6a9d746071be16179c14",
+      "passed_steps": [
+        "09a",
+        "09",
+        "17a",
+        "17",
+        "u1",
+        "u4",
+        "18a",
+        "18"
+      ],
+      "failed_steps": [
+        "19"
+      ]
+    }
+  ]
+}

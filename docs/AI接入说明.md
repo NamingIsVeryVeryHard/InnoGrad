@@ -6,6 +6,41 @@
 
 初审直接提取 PDF 原生文本和 DOCX 段落。文字不足的 PDF 页、PNG 和 JPEG 由本机 RapidOCR 子进程识别。关闭 `OCR_ENABLED`（设为 `0`）、依赖缺失或识别质量不足时，详情会列出相应限制。显式材料整理接口另用 Tesseract 识别扫描页。
 
+## 教师助手接入运行引擎
+
+在 API 和 Worker 所在主机上部署同一个引擎。已验证 Linux、Node.js 24 和以下固定版本。选择一组命令执行。使用受限服务账号，模型网关须获准同时处理教师查询与审核材料。
+
+```sh
+AGENT_HOME="$HOME/.local/share/innograd-agent"
+npm install --prefix "$AGENT_HOME" @earendil-works/pi-coding-agent@1.10.0
+export AI_MODE=pi
+export PI_BIN="$AGENT_HOME/node_modules/.bin/pi"
+```
+
+```sh
+AGENT_HOME="$HOME/.local/share/innograd-agent"
+npm install --prefix "$AGENT_HOME" @deepseek-ai/dsh@0.3.0-rc.3
+export AI_MODE=dsh
+export DSH_BIN="$AGENT_HOME/node_modules/.bin/dsh"
+```
+
+在同一环境启动服务，或将所选程序绝对路径和模式写入 `backend/.env`。API 和 Worker 读取同一组配置。部署时选定，不开放会话内切换，也不自动换供应商。
+
+| 参数 | 用途 |
+| --- | --- |
+| `AI_BASE_URL` | 模型网关。OpenAI 兼容服务通常以 `/v1` 结尾。不要填写工作区或 Agent 地址 |
+| `AI_MODEL`、`AI_API_KEY` | 模型标识和服务端密钥 |
+| `AI_API` | 默认 `openai-completions`，也支持 `openai-responses`、`anthropic-messages`。未设置时可读取旧 `PI_API` |
+| `TEACHER_AGENT_MCP_URL` | 仅教师 API 需要。例如 `http://127.0.0.1:8000/api/v1/teacher-agent/mcp`。回调必须到达签发令牌的同一个进程，只支持一个 API 实例及一个 API Worker |
+
+按[运行说明](教师助手运行说明.md)启动工作台，以教师身份打开 Agent。右上角「更多」可查看历史、运行记录、当前引擎和本人偏好。浏览器只接收已验证的结果。连接和授权由服务端管理。
+
+## 材料审核
+
+`backend/app/harness/runtime.py` 为教师对话和审核提供共同入口。审核进程不获得教师凭据、MCP、文件或 Shell 工具。按批次发送冻结表单、要求、原文片段和输出契约，由服务端按 source_id 回填原文和位置。模型返回损坏 JSON 时可在剩余时限内重试一次。已排队任务如果发现模式、地址、模型或协议改变，拒绝继续发送。
+
+`REVIEW_WORKFLOW` 独立决定人工复核或自动审批策略。年度报告沿用原核验与裁决流程。奖学金、中期考核评分及材料整理使用各自的独立配置。保留 `AI_MODE=rules` 时不启用教师 Agent，也不向模型发送审核材料。
+
 ## 配置校内模型
 
 将 `backend/.env.example` 复制为 `backend/.env`，按实际服务配置，重启 API 和 Worker。`.env` 被 Git 忽略；密钥不填写在前端和聊天中。

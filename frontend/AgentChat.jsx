@@ -98,6 +98,7 @@ export function AgentChat() {
 
   useEffect(() => {
     if (open) (teacherSession ? close.current : input.current)?.focus();
+    else setWide(false);
   }, [open, teacherSession]);
 
   const toggle = useCallback(() => {
@@ -154,31 +155,32 @@ export function AgentChat() {
               aria-label="InnoGrad Agent 对话"
               hidden={!open}
             >
-              <header>
-                <div className="mark">✦</div>
-                <div>
-                  <strong>InnoGrad Agent</strong>
-                  <small>
-                    {teacherSession ? "学生成果查询" : "你的研究生成长助手"}
-                  </small>
-                </div>
-                <button
-                  ref={close}
-                  onClick={toggle}
-                  className="close"
-                  aria-label="收起对话"
-                >
-                  ×
-                </button>
-              </header>
               {teacherSession ? (
                 <TeacherChat
                   session={teacherSession}
                   open={open}
+                  wide={wide}
                   onWidthChange={setWide}
+                  closeRef={close}
+                  onClose={toggle}
                 />
               ) : (
                 <>
+                  <header>
+                    <div className="mark">✦</div>
+                    <div>
+                      <strong>InnoGrad Agent</strong>
+                      <small>你的研究生成长助手</small>
+                    </div>
+                    <button
+                      ref={close}
+                      onClick={toggle}
+                      className="close"
+                      aria-label="收起对话"
+                    >
+                      ×
+                    </button>
+                  </header>
                   <div className="content" ref={guideContent}>
                     <div hidden={messages.length > 0} className="welcome">
                       <div className="eyebrow">HERE TO HELP</div>

@@ -1,25 +1,36 @@
 """教师浏览器路由，以及供 Pi 和 DSH 使用的无状态 MCP 接口。"""
 
+import asyncio
 import json
-from functools import cached_property
-from typing import Annotated
+import os
+from contextvars import copy_context
+from contextlib import asynccontextmanager, suppress
+from functools import cached_property, partial
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..access import authenticated, find_login, get_session, login_user
-from ..db import User
+from ..db import AgentRun, QueryConversation, User
+from ..harness import runs
+from ..harness.runtime import can_steer
+from ..harness.memory import Preferences, read_preferences, save_preferences, search_history
+from ..harness.sessions import SessionChange, SessionStatus
 from .contract import (
     MCP_SERVER,
+    ConcurrencyConflictError,
     ConversationDetail,
     ConversationSummary,
     CreateConversationRequest,
     PlannerConfigError,
+    PlannerUnavailableError,
+    ResourceNotFoundError,
     QuerySpec,
     ResultEnvelope,
     RetryableToolInputError,
@@ -30,12 +41,34 @@ from .contract import (
 )
 from .conversation import ActorContext, TeacherQueryEngine
 from .mcp_tools import TOOLS, TOOL_NAMES, call_tool
-from .planner import PlanRequest, PlanResult, QueryPlanner, build_planner, teacher_agent_config
+from .planner import QueryPlanner, build_planner, teacher_agent_config
 from .query_runs import query_scope
 
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    active = app.state.teacher_query_engine.active_turns
+
+    async def maintain_leases():
+        while True:
+            await asyncio.sleep(10)
+            await run_in_threadpool(active.heartbeat)
+
+    await run_in_threadpool(active.heartbeat)
+    maintenance = asyncio.create_task(maintain_leases())
+    try:
+        yield
+    finally:
+        maintenance.cancel()
+        with suppress(asyncio.CancelledError):
+            await maintenance
+        planner = app.state.teacher_query_engine.planner
+        if close := getattr(planner, "close", None):
+            await run_in_threadpool(close)
+
+
 PREFIX = "/api/v1/teacher-agent"
-router = APIRouter(prefix=PREFIX, tags=["teacher-agent"])
+router = APIRouter(prefix=PREFIX, tags=["teacher-agent"], lifespan=_lifespan)
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=100)]
 McpBearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 
@@ -45,19 +78,19 @@ class _ConfiguredPlanner:
     def planner(self) -> QueryPlanner:
         return build_planner()
 
-    def plan(self, request: PlanRequest) -> PlanResult:
-        return self.planner.plan(request)
-
     @property
     def mode(self):
         return self.planner.mode
 
-    @property
-    def freeform_chat(self):
-        return getattr(self.planner, "freeform_chat", False)
+    def close(self):
+        if close := getattr(self.__dict__.get("planner"), "close", None):
+            close()
 
     def analyze(self, request, issue_token):
         return self.planner.analyze(request, issue_token)
+
+    def revise(self, question, rejected, error, available):
+        return self.planner.revise(question, rejected, error, available)
 
 
 class _NoStore:
@@ -94,14 +127,17 @@ async def domain_error(_request: Request, error: TeacherAgentError):
 def register(app: FastAPI, *, planner: QueryPlanner | None = None) -> None:
     app.state.teacher_query_engine = TeacherQueryEngine(
         app.state.sessions, planner=planner if planner is not None else _ConfiguredPlanner(),
+        session_root=app.state.file_root.resolve() / ".agent-sessions",
     )
+    app.state.turn_admission = None
     app.add_middleware(_NoStore)
     app.add_exception_handler(TeacherAgentError, domain_error)
 
 
-def actor(user: Annotated[User, Depends(authenticated)], session=Depends(get_session)) -> ActorContext:
+def actor(request: Request, session=Depends(get_session)) -> ActorContext:
+    # Return the DB connection before another worker is needed under load.
     try:
-        return ActorContext.from_user(user)
+        return ActorContext.from_user(authenticated(request, session))
     finally:
         session.rollback()
 
@@ -114,11 +150,36 @@ TeacherActor = Annotated[ActorContext, Depends(actor)]
 TeacherEngine = Annotated[TeacherQueryEngine, Depends(get_engine)]
 
 
+@router.get("/harness")
+def harness(current: TeacherActor, engine: TeacherEngine):
+    try:
+        mode = engine.planner.mode
+    except PlannerConfigError:
+        mode = "disabled"
+    with engine.sessions() as session:
+        user = session.get(User, current.user_id)
+        history = runs.recent(session, user.id, query_scope(session, user)[1])
+        reviews = runs.review_counts(session, user)
+    return {"runtime": mode, "can_steer": can_steer(mode), "runs": history,
+            "preferences": read_preferences(engine, current), "reviews": reviews}
+
+
+@router.put("/preferences")
+def preferences(body: Preferences, current: TeacherActor, engine: TeacherEngine) -> Preferences:
+    return save_preferences(engine, current, body)
+
+
+@router.get("/history")
+def history(current: TeacherActor, engine: TeacherEngine,
+            q: Annotated[str, Query(min_length=1, max_length=200)]) -> list[ConversationSummary]:
+    return search_history(engine, current, q)
+
+
 @router.get("/schemas")
 def schemas(current: TeacherActor) -> dict:
     try:
-        config, _ = teacher_agent_config()
-        shared = config.shares_review_endpoint
+        teacher_agent_config()
+        shared = True
     except PlannerConfigError:
         shared = None
     return {**export_schemas(), "shares_review_endpoint": shared}
@@ -161,22 +222,152 @@ def list_conversations(
     engine: TeacherEngine,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    status: SessionStatus = "active",
 ) -> list[ConversationSummary]:
-    return engine.list_conversations(current, limit=limit, offset=offset)
+    return engine.list_conversations(current, limit=limit, offset=offset, status=status)
+
+
+@router.patch("/conversations/{conversation_id}")
+def update_conversation(
+    conversation_id: str, body: SessionChange, current: TeacherActor, engine: TeacherEngine,
+) -> ConversationSummary:
+    return engine.update_conversation(current, conversation_id, body)
 
 @router.get("/conversations/{conversation_id}")
 def get_conversation(conversation_id: str, current: TeacherActor, engine: TeacherEngine) -> ConversationDetail:
     return engine.get_conversation(current, conversation_id)
 
+class _TurnAdmission:
+    def __init__(self):
+        try:
+            self.limit = int(os.getenv("TEACHER_AGENT_MAX_CONCURRENCY", "4"))
+            self.timeout = int(os.getenv("TEACHER_AGENT_QUEUE_TIMEOUT_SECONDS", "5"))
+            if self.limit < 1 or self.timeout < 0:
+                raise ValueError
+        except ValueError:
+            raise PlannerConfigError("规划服务超时或并发配置无效") from None
+        self.slots = asyncio.BoundedSemaphore(self.limit)
+        self.waiting = 0
+
+    async def run(self, submit):
+        if self.waiting >= self.limit:
+            raise PlannerUnavailableError("规划服务繁忙", retry_after_seconds=1)
+        self.waiting += 1
+        try:
+            async with asyncio.timeout(self.timeout):
+                await self.slots.acquire()
+        except TimeoutError:
+            raise PlannerUnavailableError("规划服务繁忙", retry_after_seconds=1) from None
+        finally:
+            self.waiting -= 1
+
+        # The blocking call owns the slot even if the HTTP request is cancelled.
+        try:
+            worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, submit)
+        except BaseException:
+            self.slots.release()
+            raise
+        worker.add_done_callback(self._finished)
+        return await asyncio.shield(worker)
+
+    def _finished(self, worker):
+        self.slots.release()
+        if not worker.cancelled():
+            worker.exception()  # Also retrieve failures after client cancellation.
+
+
 @router.post("/conversations/{conversation_id}/turns")
-def submit_turn(
+async def submit_turn(
+    request: Request,
     conversation_id: str,
     body: TurnRequest,
     idempotency_key: IdempotencyKey,
     current: TeacherActor,
     engine: TeacherEngine,
 ) -> TurnResponse:
-    return engine.submit_turn(current, conversation_id, body, idempotency_key=idempotency_key)
+    submit = partial(engine.submit_turn, current, conversation_id, body, idempotency_key=idempotency_key)
+    if body.input.mode != "natural_language":
+        return await run_in_threadpool(submit)
+    if request.app.state.turn_admission is None:
+        request.app.state.turn_admission = _TurnAdmission()
+    return await request.app.state.turn_admission.run(submit)
+
+class StopTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["stop"]
+
+
+class SteerTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    action: Literal["steer"]
+    message: str = Field(min_length=1, max_length=2000)
+
+
+_RUNTIME = "/conversations/{conversation_id}/turns/{key}/runtime"
+
+
+def _events(engine, identity, token, after):
+    with engine.sessions() as session:
+        user = login_user(session, find_login(session, token))
+        if ActorContext.from_user(user).user_id != identity[0]:
+            raise ResourceNotFoundError("运行记录不可用")
+        conversation = session.get(QueryConversation, identity[1])
+        row = session.get(AgentRun, identity)
+        if (not conversation or conversation.status != "active" or conversation.teacher_id != user.id
+                or not row or row.scope_digest != query_scope(session, user)[1]):
+            raise ResourceNotFoundError("运行记录不可用")
+        return [runs.snapshot(row, i) for i, event in enumerate(row.events, 1) if event["seq"] > after], row.status
+
+
+@router.get(_RUNTIME)
+def turn_runtime(conversation_id: str, key: str, request: Request, current: TeacherActor, engine: TeacherEngine):
+    identity = (current.user_id, conversation_id, key)
+    events, _ = _events(engine, identity, request.cookies.get("session"), 0)
+    state = events[-1]
+    state["steering"] = engine.active_turns.update(identity)["steering"]
+    return state
+
+
+@router.get(_RUNTIME + "/events")
+async def runtime_events(conversation_id: str, key: str, request: Request, current: TeacherActor,
+                         engine: TeacherEngine, after: Annotated[int, Query(ge=0)] = 0,
+                         last_event_id: Annotated[int | None, Header(ge=0)] = None):
+    identity = (current.user_id, conversation_id, key)
+    token = request.cookies.get("session")
+    cursor = max(after, last_event_id or 0)
+    initial = await run_in_threadpool(_events, engine, identity, token, cursor)
+
+    async def stream():
+        pending, status = initial
+        position = cursor
+        ticks = 0
+        while True:
+            for event in pending:
+                position = event["seq"]
+                yield f"id: {position}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            if status not in runs.ACTIVE or await request.is_disconnected():
+                return
+            await asyncio.sleep(0.5)
+            ticks += 1
+            if ticks % 30 == 0:
+                yield ": keepalive\n\n"
+            try:
+                pending, status = await run_in_threadpool(_events, engine, identity, token, position)
+            except (TeacherAgentError, HTTPException):
+                return
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+
+@router.post(_RUNTIME)
+def control_turn(conversation_id: str, key: str, request: Request, current: TeacherActor, engine: TeacherEngine,
+                 body: Annotated[StopTurn | SteerTurn, Body(discriminator="action")]):
+    identity = (current.user_id, conversation_id, key)
+    if engine.active_turns.update(identity)["status"] == "finished":
+        raise ConcurrencyConflictError("本轮未启动或已经结束")
+    _events(engine, identity, request.cookies.get("session"), 0)
+    return engine.active_turns.update(identity, body.action, body.message if isinstance(body, SteerTurn) else None)
+
 
 @router.delete("/conversations/{conversation_id}", status_code=204)
 def archive_conversation(conversation_id: str, current: TeacherActor, engine: TeacherEngine) -> Response:
@@ -213,9 +404,9 @@ def _call_id(request_id, metadata):
     return f"rpc:{json.dumps(request_id)}"
 
 
-def _tool_result(data, *, text=None, is_error=False):
+def _tool_result(data, *, is_error=False):
     return {
-        "content": [{"type": "text", "text": text if text is not None else json.dumps(data, ensure_ascii=False)}],
+        "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
         "isError": is_error,
         "structuredContent": data,
     }
@@ -229,14 +420,12 @@ async def _call_turn_tool(engine, request_id, params, token):
         )
     except RetryableToolInputError as error:
         message = str(error)
-        return _result(request_id, _tool_result({"code": error.code, "message": message}, text=message, is_error=True))
+        return _result(request_id, _tool_result({"code": error.code, "message": message}, is_error=True))
     if "clarification" in view:
         return _result(request_id, _tool_result(
             {"code": "CLARIFICATION_NEEDED", "clarification": view["clarification"]},
         ))
-    run_id = view["query_run_id"]
-    references = {key: f"[{run_id}:{key}]" for key in view["metrics"]}
-    return _result(request_id, _tool_result({**view, "metric_refs": references}))
+    return _result(request_id, _tool_result(view))
 
 
 def _call_session_tool(sessions, token, name, arguments, base_url):

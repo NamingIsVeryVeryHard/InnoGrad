@@ -1032,7 +1032,7 @@
               }
             ],
             "default": null,
-            "description": "申报批次，精确匹配。",
+            "description": "批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。",
             "title": "Period"
           },
           "task_id": {
@@ -1663,6 +1663,7 @@
                 "type": "array"
               }
             ],
+            "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
           }
         },
@@ -4274,7 +4275,7 @@
               }
             ],
             "default": null,
-            "description": "申报批次，精确匹配。",
+            "description": "批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。",
             "title": "Period"
           },
           "task_id": {
@@ -5321,6 +5322,7 @@
                 "type": "array"
               }
             ],
+            "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
           }
         },
@@ -6112,6 +6114,20 @@
       "NaturalLanguageTurnInput": {
         "additionalProperties": false,
         "properties": {
+          "context_run_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Context Run Id"
+          },
           "mode": {
             "const": "natural_language",
             "default": "natural_language",
@@ -6929,7 +6945,7 @@
               }
             ],
             "default": null,
-            "description": "申报批次，精确匹配。",
+            "description": "批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。",
             "title": "Period"
           },
           "task_id": {
@@ -7607,6 +7623,7 @@
                 "type": "array"
               }
             ],
+            "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
           }
         },
@@ -7988,6 +8005,94 @@
         "title": "AchievementTimeRange",
         "type": "object"
       },
+      "AgentAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "default": "answer",
+            "enum": [
+              "answer",
+              "clarification",
+              "unsupported"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "blocks": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "Fact": "#/$defs/FactBlock",
+                  "Inference": "#/$defs/TextBlock",
+                  "Text": "#/$defs/TextBlock"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/TextBlock"
+                },
+                {
+                  "$ref": "#/$defs/FactBlock"
+                }
+              ]
+            },
+            "maxItems": 64,
+            "title": "Blocks",
+            "type": "array"
+          },
+          "surfaces": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "Accordion": "#/$defs/LayoutNode",
+                  "BarChart": "#/$defs/ChartNode",
+                  "Column": "#/$defs/LayoutNode",
+                  "DataTable": "#/$defs/TableNode",
+                  "DonutChart": "#/$defs/ChartNode",
+                  "Drilldown": "#/$defs/ResultNode",
+                  "Evidence": "#/$defs/ResultNode",
+                  "Followup": "#/$defs/TextNode",
+                  "Grid": "#/$defs/LayoutNode",
+                  "Heading": "#/$defs/TextNode",
+                  "LineChart": "#/$defs/ChartNode",
+                  "Metric": "#/$defs/MetricNode",
+                  "Portrait": "#/$defs/ResultNode",
+                  "Row": "#/$defs/LayoutNode",
+                  "Section": "#/$defs/LayoutNode",
+                  "Text": "#/$defs/TextNode"
+                },
+                "propertyName": "component"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/LayoutNode"
+                },
+                {
+                  "$ref": "#/$defs/TextNode"
+                },
+                {
+                  "$ref": "#/$defs/MetricNode"
+                },
+                {
+                  "$ref": "#/$defs/ChartNode"
+                },
+                {
+                  "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/ResultNode"
+                }
+              ]
+            },
+            "maxItems": 8,
+            "title": "Surfaces",
+            "type": "array"
+          }
+        },
+        "title": "AgentAnswer",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -8228,6 +8333,55 @@
           "value"
         ],
         "title": "CampaignYearFilter",
+        "type": "object"
+      },
+      "ChartNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "BarChart",
+              "LineChart",
+              "DonutChart"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "measure": {
+            "default": "record_count",
+            "enum": [
+              "record_count",
+              "student_count"
+            ],
+            "title": "Measure",
+            "type": "string"
+          },
+          "dimension": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dimension"
+          }
+        },
+        "required": [
+          "component",
+          "run"
+        ],
+        "title": "ChartNode",
         "type": "object"
       },
       "ClarificationPrompt": {
@@ -8639,6 +8793,121 @@
         "title": "EvidenceSource",
         "type": "object"
       },
+      "FactBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "Fact",
+            "title": "Type",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paper_record_count",
+                  "paper_student_count",
+                  "paper_published_record_count",
+                  "paper_published_student_count",
+                  "paper_accepted_record_count",
+                  "paper_accepted_student_count",
+                  "paper_submitted_record_count",
+                  "paper_submitted_student_count",
+                  "software_copyright_record_count",
+                  "software_copyright_student_count",
+                  "research_project_record_count",
+                  "research_project_student_count",
+                  "competition_record_count",
+                  "competition_student_count",
+                  "exchange_record_count",
+                  "exchange_student_count",
+                  "applicant_count",
+                  "application_count",
+                  "award_application_count",
+                  "pending_review_count",
+                  "correction_required_count"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "record_count",
+                  "student_count"
+                ],
+                "type": "string"
+              }
+            ],
+            "title": "Metric"
+          },
+          "group_key": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "maxProperties": 12,
+                "minProperties": 1,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group Key"
+          },
+          "compare_run": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "pattern": "^r[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compare Run"
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "difference",
+                  "ratio"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Operation"
+          }
+        },
+        "required": [
+          "type",
+          "run",
+          "metric"
+        ],
+        "title": "FactBlock",
+        "type": "object"
+      },
       "FieldPointer": {
         "additionalProperties": false,
         "description": "JSON Pointer trace matching `portraits.py` `/form/<field>` provenance.",
@@ -8731,6 +9000,92 @@
           "value"
         ],
         "title": "JournalFilter",
+        "type": "object"
+      },
+      "LayoutNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Column",
+              "Row",
+              "Grid",
+              "Section",
+              "Accordion"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "children": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "Accordion": "#/$defs/LayoutNode",
+                  "BarChart": "#/$defs/ChartNode",
+                  "Column": "#/$defs/LayoutNode",
+                  "DataTable": "#/$defs/TableNode",
+                  "DonutChart": "#/$defs/ChartNode",
+                  "Drilldown": "#/$defs/ResultNode",
+                  "Evidence": "#/$defs/ResultNode",
+                  "Followup": "#/$defs/TextNode",
+                  "Grid": "#/$defs/LayoutNode",
+                  "Heading": "#/$defs/TextNode",
+                  "LineChart": "#/$defs/ChartNode",
+                  "Metric": "#/$defs/MetricNode",
+                  "Portrait": "#/$defs/ResultNode",
+                  "Row": "#/$defs/LayoutNode",
+                  "Section": "#/$defs/LayoutNode",
+                  "Text": "#/$defs/TextNode"
+                },
+                "propertyName": "component"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/LayoutNode"
+                },
+                {
+                  "$ref": "#/$defs/TextNode"
+                },
+                {
+                  "$ref": "#/$defs/MetricNode"
+                },
+                {
+                  "$ref": "#/$defs/ChartNode"
+                },
+                {
+                  "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/ResultNode"
+                }
+              ]
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Children",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "component",
+          "children"
+        ],
+        "title": "LayoutNode",
         "type": "object"
       },
       "MajorFilter": {
@@ -8874,6 +9229,56 @@
           "subject"
         ],
         "title": "MetricCard",
+        "type": "object"
+      },
+      "MetricNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "Metric",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "paper_record_count",
+              "paper_student_count",
+              "paper_published_record_count",
+              "paper_published_student_count",
+              "paper_accepted_record_count",
+              "paper_accepted_student_count",
+              "paper_submitted_record_count",
+              "paper_submitted_student_count",
+              "software_copyright_record_count",
+              "software_copyright_student_count",
+              "research_project_record_count",
+              "research_project_student_count",
+              "competition_record_count",
+              "competition_student_count",
+              "exchange_record_count",
+              "exchange_student_count",
+              "applicant_count",
+              "application_count",
+              "award_application_count",
+              "pending_review_count",
+              "correction_required_count"
+            ],
+            "title": "Metric",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "metric"
+        ],
+        "title": "MetricNode",
         "type": "object"
       },
       "OrganizerFilter": {
@@ -10288,6 +10693,67 @@
         "title": "ResultEnvelope",
         "type": "object"
       },
+      "ResultNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Evidence",
+              "Portrait",
+              "Drilldown"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paper_record_count",
+                  "paper_student_count",
+                  "paper_published_record_count",
+                  "paper_published_student_count",
+                  "paper_accepted_record_count",
+                  "paper_accepted_student_count",
+                  "paper_submitted_record_count",
+                  "paper_submitted_student_count",
+                  "software_copyright_record_count",
+                  "software_copyright_student_count",
+                  "research_project_record_count",
+                  "research_project_student_count",
+                  "competition_record_count",
+                  "competition_student_count",
+                  "exchange_record_count",
+                  "exchange_student_count",
+                  "applicant_count",
+                  "application_count",
+                  "award_application_count",
+                  "pending_review_count",
+                  "correction_required_count"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric"
+          }
+        },
+        "required": [
+          "component",
+          "run"
+        ],
+        "title": "ResultNode",
+        "type": "object"
+      },
       "ResultSummary": {
         "additionalProperties": false,
         "properties": {
@@ -10412,7 +10878,7 @@
               }
             ],
             "default": null,
-            "description": "申报批次，精确匹配。",
+            "description": "批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。",
             "title": "Period"
           },
           "task_id": {
@@ -11378,6 +11844,40 @@
         "title": "StudentSummaryItem",
         "type": "object"
       },
+      "TableNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "DataTable",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "fields"
+        ],
+        "title": "TableNode",
+        "type": "object"
+      },
       "TeacherRef": {
         "additionalProperties": false,
         "properties": {
@@ -11395,6 +11895,69 @@
           "name"
         ],
         "title": "TeacherRef",
+        "type": "object"
+      },
+      "TextBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "Text",
+              "Inference"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+            "title": "Text",
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "maxLength": 10,
+              "pattern": "^r[1-9][0-9]*$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Runs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "TextBlock",
+        "type": "object"
+      },
+      "TextNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Heading",
+              "Text",
+              "Followup"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component",
+          "text"
+        ],
+        "title": "TextNode",
         "type": "object"
       },
       "TitleFilter": {
@@ -11552,6 +12115,29 @@
             "default": null,
             "title": "Assistant Message"
           },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "answer_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer Error"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -11566,43 +12152,6 @@
           "created_at"
         ],
         "title": "TurnTimelineItem",
-        "type": "object"
-      },
-      "VisualArtifact": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "html_sandbox",
-            "default": "html_sandbox",
-            "title": "Kind",
-            "type": "string"
-          },
-          "title": {
-            "default": "",
-            "maxLength": 80,
-            "title": "Title",
-            "type": "string"
-          },
-          "html": {
-            "maxLength": 16384,
-            "minLength": 1,
-            "title": "Html",
-            "type": "string"
-          },
-          "source_run_ids": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "title": "Source Run Ids",
-            "type": "array"
-          }
-        },
-        "required": [
-          "html",
-          "source_run_ids"
-        ],
-        "title": "VisualArtifact",
         "type": "object"
       },
       "YearFilter": {
@@ -11639,6 +12188,7 @@
                 "type": "array"
               }
             ],
+            "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
           }
         },
@@ -11665,44 +12215,6 @@
       },
       "result": {
         "$ref": "#/$defs/ResultEnvelope"
-      },
-      "analysis": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "description": "Generated summary for the initial response only.",
-        "title": "Analysis"
-      },
-      "analysis_notice": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "description": "Initial-response notice when the analysis cannot be verified but the result cards are valid.",
-        "title": "Analysis Notice"
-      },
-      "visual": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/VisualArtifact"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "description": "Initial-response sandboxed HTML visualization grounded in results."
       },
       "results": {
         "items": {
@@ -12048,6 +12560,94 @@
         "title": "AchievementTimeRange",
         "type": "object"
       },
+      "AgentAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "default": "answer",
+            "enum": [
+              "answer",
+              "clarification",
+              "unsupported"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "blocks": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "Fact": "#/$defs/FactBlock",
+                  "Inference": "#/$defs/TextBlock",
+                  "Text": "#/$defs/TextBlock"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/TextBlock"
+                },
+                {
+                  "$ref": "#/$defs/FactBlock"
+                }
+              ]
+            },
+            "maxItems": 64,
+            "title": "Blocks",
+            "type": "array"
+          },
+          "surfaces": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "Accordion": "#/$defs/LayoutNode",
+                  "BarChart": "#/$defs/ChartNode",
+                  "Column": "#/$defs/LayoutNode",
+                  "DataTable": "#/$defs/TableNode",
+                  "DonutChart": "#/$defs/ChartNode",
+                  "Drilldown": "#/$defs/ResultNode",
+                  "Evidence": "#/$defs/ResultNode",
+                  "Followup": "#/$defs/TextNode",
+                  "Grid": "#/$defs/LayoutNode",
+                  "Heading": "#/$defs/TextNode",
+                  "LineChart": "#/$defs/ChartNode",
+                  "Metric": "#/$defs/MetricNode",
+                  "Portrait": "#/$defs/ResultNode",
+                  "Row": "#/$defs/LayoutNode",
+                  "Section": "#/$defs/LayoutNode",
+                  "Text": "#/$defs/TextNode"
+                },
+                "propertyName": "component"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/LayoutNode"
+                },
+                {
+                  "$ref": "#/$defs/TextNode"
+                },
+                {
+                  "$ref": "#/$defs/MetricNode"
+                },
+                {
+                  "$ref": "#/$defs/ChartNode"
+                },
+                {
+                  "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/ResultNode"
+                }
+              ]
+            },
+            "maxItems": 8,
+            "title": "Surfaces",
+            "type": "array"
+          }
+        },
+        "title": "AgentAnswer",
+        "type": "object"
+      },
       "ApplicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -12288,6 +12888,55 @@
           "value"
         ],
         "title": "CampaignYearFilter",
+        "type": "object"
+      },
+      "ChartNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "BarChart",
+              "LineChart",
+              "DonutChart"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "measure": {
+            "default": "record_count",
+            "enum": [
+              "record_count",
+              "student_count"
+            ],
+            "title": "Measure",
+            "type": "string"
+          },
+          "dimension": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dimension"
+          }
+        },
+        "required": [
+          "component",
+          "run"
+        ],
+        "title": "ChartNode",
         "type": "object"
       },
       "ClarificationPrompt": {
@@ -12762,6 +13411,121 @@
         "title": "EvidenceSource",
         "type": "object"
       },
+      "FactBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "Fact",
+            "title": "Type",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paper_record_count",
+                  "paper_student_count",
+                  "paper_published_record_count",
+                  "paper_published_student_count",
+                  "paper_accepted_record_count",
+                  "paper_accepted_student_count",
+                  "paper_submitted_record_count",
+                  "paper_submitted_student_count",
+                  "software_copyright_record_count",
+                  "software_copyright_student_count",
+                  "research_project_record_count",
+                  "research_project_student_count",
+                  "competition_record_count",
+                  "competition_student_count",
+                  "exchange_record_count",
+                  "exchange_student_count",
+                  "applicant_count",
+                  "application_count",
+                  "award_application_count",
+                  "pending_review_count",
+                  "correction_required_count"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "record_count",
+                  "student_count"
+                ],
+                "type": "string"
+              }
+            ],
+            "title": "Metric"
+          },
+          "group_key": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "maxProperties": 12,
+                "minProperties": 1,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group Key"
+          },
+          "compare_run": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "pattern": "^r[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compare Run"
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "difference",
+                  "ratio"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Operation"
+          }
+        },
+        "required": [
+          "type",
+          "run",
+          "metric"
+        ],
+        "title": "FactBlock",
+        "type": "object"
+      },
       "FieldPointer": {
         "additionalProperties": false,
         "description": "JSON Pointer trace matching `portraits.py` `/form/<field>` provenance.",
@@ -12854,6 +13618,92 @@
           "value"
         ],
         "title": "JournalFilter",
+        "type": "object"
+      },
+      "LayoutNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Column",
+              "Row",
+              "Grid",
+              "Section",
+              "Accordion"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "children": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "Accordion": "#/$defs/LayoutNode",
+                  "BarChart": "#/$defs/ChartNode",
+                  "Column": "#/$defs/LayoutNode",
+                  "DataTable": "#/$defs/TableNode",
+                  "DonutChart": "#/$defs/ChartNode",
+                  "Drilldown": "#/$defs/ResultNode",
+                  "Evidence": "#/$defs/ResultNode",
+                  "Followup": "#/$defs/TextNode",
+                  "Grid": "#/$defs/LayoutNode",
+                  "Heading": "#/$defs/TextNode",
+                  "LineChart": "#/$defs/ChartNode",
+                  "Metric": "#/$defs/MetricNode",
+                  "Portrait": "#/$defs/ResultNode",
+                  "Row": "#/$defs/LayoutNode",
+                  "Section": "#/$defs/LayoutNode",
+                  "Text": "#/$defs/TextNode"
+                },
+                "propertyName": "component"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/LayoutNode"
+                },
+                {
+                  "$ref": "#/$defs/TextNode"
+                },
+                {
+                  "$ref": "#/$defs/MetricNode"
+                },
+                {
+                  "$ref": "#/$defs/ChartNode"
+                },
+                {
+                  "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/ResultNode"
+                }
+              ]
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Children",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "component",
+          "children"
+        ],
+        "title": "LayoutNode",
         "type": "object"
       },
       "MajorFilter": {
@@ -12997,6 +13847,56 @@
           "subject"
         ],
         "title": "MetricCard",
+        "type": "object"
+      },
+      "MetricNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "Metric",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "paper_record_count",
+              "paper_student_count",
+              "paper_published_record_count",
+              "paper_published_student_count",
+              "paper_accepted_record_count",
+              "paper_accepted_student_count",
+              "paper_submitted_record_count",
+              "paper_submitted_student_count",
+              "software_copyright_record_count",
+              "software_copyright_student_count",
+              "research_project_record_count",
+              "research_project_student_count",
+              "competition_record_count",
+              "competition_student_count",
+              "exchange_record_count",
+              "exchange_student_count",
+              "applicant_count",
+              "application_count",
+              "award_application_count",
+              "pending_review_count",
+              "correction_required_count"
+            ],
+            "title": "Metric",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "metric"
+        ],
+        "title": "MetricNode",
         "type": "object"
       },
       "OrganizerFilter": {
@@ -14411,6 +15311,67 @@
         "title": "ResultEnvelope",
         "type": "object"
       },
+      "ResultNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Evidence",
+              "Portrait",
+              "Drilldown"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paper_record_count",
+                  "paper_student_count",
+                  "paper_published_record_count",
+                  "paper_published_student_count",
+                  "paper_accepted_record_count",
+                  "paper_accepted_student_count",
+                  "paper_submitted_record_count",
+                  "paper_submitted_student_count",
+                  "software_copyright_record_count",
+                  "software_copyright_student_count",
+                  "research_project_record_count",
+                  "research_project_student_count",
+                  "competition_record_count",
+                  "competition_student_count",
+                  "exchange_record_count",
+                  "exchange_student_count",
+                  "applicant_count",
+                  "application_count",
+                  "award_application_count",
+                  "pending_review_count",
+                  "correction_required_count"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric"
+          }
+        },
+        "required": [
+          "component",
+          "run"
+        ],
+        "title": "ResultNode",
+        "type": "object"
+      },
       "ResultSummary": {
         "additionalProperties": false,
         "properties": {
@@ -14535,7 +15496,7 @@
               }
             ],
             "default": null,
-            "description": "申报批次，精确匹配。",
+            "description": "批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。",
             "title": "Period"
           },
           "task_id": {
@@ -15501,6 +16462,40 @@
         "title": "StudentSummaryItem",
         "type": "object"
       },
+      "TableNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "DataTable",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "fields"
+        ],
+        "title": "TableNode",
+        "type": "object"
+      },
       "TeacherRef": {
         "additionalProperties": false,
         "properties": {
@@ -15518,6 +16513,69 @@
           "name"
         ],
         "title": "TeacherRef",
+        "type": "object"
+      },
+      "TextBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "Text",
+              "Inference"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+            "title": "Text",
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "maxLength": 10,
+              "pattern": "^r[1-9][0-9]*$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Runs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "TextBlock",
+        "type": "object"
+      },
+      "TextNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Heading",
+              "Text",
+              "Followup"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component",
+          "text"
+        ],
+        "title": "TextNode",
         "type": "object"
       },
       "TitleFilter": {
@@ -15675,6 +16733,29 @@
             "default": null,
             "title": "Assistant Message"
           },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "answer_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer Error"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -15725,6 +16806,7 @@
                 "type": "array"
               }
             ],
+            "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
           }
         },
@@ -15805,996 +16887,40 @@
     "title": "ConversationDetail",
     "type": "object"
   },
-  "planner_output_schema": {
+  "agent_answer_schema": {
     "$defs": {
-      "AchievementQuerySpec": {
+      "ChartNode": {
         "additionalProperties": false,
         "properties": {
-          "domain": {
+          "component": {
             "enum": [
-              "software_copyright",
-              "research_project",
-              "competition",
-              "exchange"
+              "BarChart",
+              "LineChart",
+              "DonutChart"
             ],
-            "title": "Domain",
+            "title": "Component",
             "type": "string"
           },
-          "operation": {
-            "default": "list",
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "measure": {
+            "default": "record_count",
             "enum": [
-              "list",
-              "aggregate"
+              "record_count",
+              "student_count"
             ],
-            "title": "Operation",
+            "title": "Measure",
             "type": "string"
           },
-          "basis": {
-            "default": "current_effective_archives",
-            "enum": [
-              "current_effective_archives",
-              "submitted_latest"
-            ],
-            "title": "Basis",
-            "type": "string"
-          },
-          "time_range": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/AchievementTimeRange"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "filters": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "application_status": "#/$defs/ApplicationStatusFilter",
-                  "award_level": "#/$defs/AwardLevelFilter",
-                  "award_name": "#/$defs/AwardNameFilter",
-                  "campaign_year": "#/$defs/CampaignYearFilter",
-                  "degree": "#/$defs/DegreeFilter",
-                  "direction": "#/$defs/DirectionFilter",
-                  "has_doi": "#/$defs/HasDoiFilter",
-                  "journal": "#/$defs/JournalFilter",
-                  "major": "#/$defs/MajorFilter",
-                  "organizer": "#/$defs/OrganizerFilter",
-                  "participation_mode": "#/$defs/ParticipationModeFilter",
-                  "publication_status": "#/$defs/PublicationStatusFilter",
-                  "registration_number": "#/$defs/RegistrationNumberFilter",
-                  "registration_status": "#/$defs/RegistrationStatusFilter",
-                  "review_status": "#/$defs/ReviewStatusFilter",
-                  "simulation": "#/$defs/SimulationFilter",
-                  "stage": "#/$defs/StageFilter",
-                  "student_id": "#/$defs/StudentIdFilter",
-                  "student_name": "#/$defs/StudentNameFilter",
-                  "student_number": "#/$defs/StudentNumberFilter",
-                  "student_role": "#/$defs/StudentRoleFilter",
-                  "title": "#/$defs/TitleFilter",
-                  "year": "#/$defs/YearFilter"
-                },
-                "propertyName": "field"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/RegistrationStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/RegistrationNumberFilter"
-                },
-                {
-                  "$ref": "#/$defs/OrganizerFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentRoleFilter"
-                },
-                {
-                  "$ref": "#/$defs/ParticipationModeFilter"
-                },
-                {
-                  "$ref": "#/$defs/PublicationStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/ReviewStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentIdFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentNameFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentNumberFilter"
-                },
-                {
-                  "$ref": "#/$defs/YearFilter"
-                },
-                {
-                  "$ref": "#/$defs/DegreeFilter"
-                },
-                {
-                  "$ref": "#/$defs/MajorFilter"
-                },
-                {
-                  "$ref": "#/$defs/DirectionFilter"
-                },
-                {
-                  "$ref": "#/$defs/StageFilter"
-                },
-                {
-                  "$ref": "#/$defs/JournalFilter"
-                },
-                {
-                  "$ref": "#/$defs/TitleFilter"
-                },
-                {
-                  "$ref": "#/$defs/HasDoiFilter"
-                },
-                {
-                  "$ref": "#/$defs/SimulationFilter"
-                },
-                {
-                  "$ref": "#/$defs/CampaignYearFilter"
-                },
-                {
-                  "$ref": "#/$defs/AwardNameFilter"
-                },
-                {
-                  "$ref": "#/$defs/AwardLevelFilter"
-                },
-                {
-                  "$ref": "#/$defs/ApplicationStatusFilter"
-                }
-              ]
-            },
-            "maxItems": 16,
-            "title": "Filters",
-            "type": "array"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "domain"
-        ],
-        "title": "AchievementQuerySpec",
-        "type": "object"
-      },
-      "AchievementTimeRange": {
-        "additionalProperties": false,
-        "properties": {
-          "from": {
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-            "title": "From",
-            "type": "string"
-          },
-          "to": {
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-            "title": "To",
-            "type": "string"
-          },
-          "field": {
-            "enum": [
-              "registration_date",
-              "completion_date",
-              "award_date",
-              "activity_date"
-            ],
-            "title": "Field",
-            "type": "string"
-          }
-        },
-        "required": [
-          "from",
-          "to",
-          "field"
-        ],
-        "title": "AchievementTimeRange",
-        "type": "object"
-      },
-      "ApplicationStatusFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "application_status",
-            "default": "application_status",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "enum": [
-                  "pending_review",
-                  "returned",
-                  "approved",
-                  "archived",
-                  "rejected"
-                ],
-                "type": "string"
-              },
-              {
-                "items": {
-                  "enum": [
-                    "pending_review",
-                    "returned",
-                    "approved",
-                    "archived",
-                    "rejected"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "ApplicationStatusFilter",
-        "type": "object"
-      },
-      "AwardLevelFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "award_level",
-            "default": "award_level",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 200,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 200,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "AwardLevelFilter",
-        "type": "object"
-      },
-      "AwardNameFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "award_name",
-            "default": "award_name",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in",
-              "contains"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 120,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 120,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "AwardNameFilter",
-        "type": "object"
-      },
-      "CampaignYearFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "campaign_year",
-            "default": "campaign_year",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 30,
-                "minLength": 4,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 30,
-                  "minLength": 4,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "CampaignYearFilter",
-        "type": "object"
-      },
-      "ChatReplyAction": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "const": "reply",
-            "default": "reply",
-            "title": "Action",
-            "type": "string"
-          },
-          "message": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Message",
-            "type": "string"
-          }
-        },
-        "required": [
-          "message"
-        ],
-        "title": "ChatReplyAction",
-        "type": "object"
-      },
-      "ClarifyAction": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "const": "clarify",
-            "default": "clarify",
-            "title": "Action",
-            "type": "string"
-          },
-          "message": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Message",
-            "type": "string"
-          },
-          "suggestions": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Suggestions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "message"
-        ],
-        "title": "ClarifyAction",
-        "type": "object"
-      },
-      "DegreeFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "degree",
-            "default": "degree",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "enum": [
-                  "博士",
-                  "硕士",
-                  "未标注"
-                ],
-                "type": "string"
-              },
-              {
-                "items": {
-                  "enum": [
-                    "博士",
-                    "硕士",
-                    "未标注"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "DegreeFilter",
-        "type": "object"
-      },
-      "DirectionFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "direction",
-            "default": "direction",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "contains",
-            "enum": [
-              "eq",
-              "contains"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "DirectionFilter",
-        "type": "object"
-      },
-      "HasDoiFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "has_doi",
-            "default": "has_doi",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "eq",
-            "default": "eq",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "title": "Value",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "HasDoiFilter",
-        "type": "object"
-      },
-      "JournalFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "journal",
-            "default": "journal",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "contains",
-            "enum": [
-              "eq",
-              "contains"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "JournalFilter",
-        "type": "object"
-      },
-      "MajorFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "major",
-            "default": "major",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in",
-              "contains"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
+          "dimension": {
             "anyOf": [
               {
                 "maxLength": 100,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 100,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "MajorFilter",
-        "type": "object"
-      },
-      "OrganizerFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "organizer",
-            "default": "organizer",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "eq",
-            "default": "eq",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "maxLength": 300,
-            "minLength": 1,
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "OrganizerFilter",
-        "type": "object"
-      },
-      "PaperQuerySpec": {
-        "additionalProperties": false,
-        "properties": {
-          "domain": {
-            "const": "paper",
-            "default": "paper",
-            "title": "Domain",
-            "type": "string"
-          },
-          "operation": {
-            "default": "aggregate",
-            "enum": [
-              "aggregate",
-              "list",
-              "portrait"
-            ],
-            "title": "Operation",
-            "type": "string"
-          },
-          "basis": {
-            "default": "current_effective_archives",
-            "enum": [
-              "current_effective_archives",
-              "submitted_latest"
-            ],
-            "title": "Basis",
-            "type": "string"
-          },
-          "time_range": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/PaperTimeRange"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "filters": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "degree": "#/$defs/DegreeFilter",
-                  "direction": "#/$defs/DirectionFilter",
-                  "has_doi": "#/$defs/HasDoiFilter",
-                  "journal": "#/$defs/JournalFilter",
-                  "major": "#/$defs/MajorFilter",
-                  "publication_status": "#/$defs/PublicationStatusFilter",
-                  "review_status": "#/$defs/ReviewStatusFilter",
-                  "simulation": "#/$defs/SimulationFilter",
-                  "stage": "#/$defs/StageFilter",
-                  "student_id": "#/$defs/StudentIdFilter",
-                  "student_name": "#/$defs/StudentNameFilter",
-                  "student_number": "#/$defs/StudentNumberFilter",
-                  "title": "#/$defs/TitleFilter",
-                  "year": "#/$defs/YearFilter"
-                },
-                "propertyName": "field"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/PublicationStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/ReviewStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentIdFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentNameFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentNumberFilter"
-                },
-                {
-                  "$ref": "#/$defs/YearFilter"
-                },
-                {
-                  "$ref": "#/$defs/DegreeFilter"
-                },
-                {
-                  "$ref": "#/$defs/MajorFilter"
-                },
-                {
-                  "$ref": "#/$defs/DirectionFilter"
-                },
-                {
-                  "$ref": "#/$defs/StageFilter"
-                },
-                {
-                  "$ref": "#/$defs/JournalFilter"
-                },
-                {
-                  "$ref": "#/$defs/TitleFilter"
-                },
-                {
-                  "$ref": "#/$defs/HasDoiFilter"
-                },
-                {
-                  "$ref": "#/$defs/SimulationFilter"
-                }
-              ]
-            },
-            "maxItems": 16,
-            "title": "Filters",
-            "type": "array"
-          },
-          "group_by": {
-            "items": {
-              "enum": [
-                "publication_status",
-                "review_status",
-                "degree",
-                "major",
-                "year",
-                "stage"
-              ],
-              "type": "string"
-            },
-            "maxItems": 2,
-            "title": "Group By",
-            "type": "array"
-          },
-          "distinct_subject": {
-            "default": "paper_record",
-            "enum": [
-              "paper_record",
-              "student"
-            ],
-            "title": "Distinct Subject",
-            "type": "string"
-          },
-          "include": {
-            "items": {
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ],
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Include",
-            "type": "array"
-          },
-          "sort": {
-            "$ref": "#/$defs/PaperSort"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
-          }
-        },
-        "title": "PaperQuerySpec",
-        "type": "object"
-      },
-      "PaperSort": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "default": "status_date",
-            "enum": [
-              "status_date",
-              "archived_at",
-              "student_name",
-              "year"
-            ],
-            "title": "Field",
-            "type": "string"
-          },
-          "direction": {
-            "default": "desc",
-            "enum": [
-              "asc",
-              "desc"
-            ],
-            "title": "Direction",
-            "type": "string"
-          }
-        },
-        "title": "PaperSort",
-        "type": "object"
-      },
-      "PaperTimeRange": {
-        "additionalProperties": false,
-        "properties": {
-          "from": {
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-            "title": "From",
-            "type": "string"
-          },
-          "to": {
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-            "title": "To",
-            "type": "string"
-          },
-          "field": {
-            "default": "status_date",
-            "enum": [
-              "status_date",
-              "submission_date",
-              "acceptance_date",
-              "publication_date",
-              "archived_at"
-            ],
-            "title": "Field",
-            "type": "string"
-          }
-        },
-        "required": [
-          "from",
-          "to"
-        ],
-        "title": "PaperTimeRange",
-        "type": "object"
-      },
-      "ParticipationModeFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "participation_mode",
-            "default": "participation_mode",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "eq",
-            "default": "eq",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "enum": [
-              "attend",
-              "talk",
-              "poster",
-              "practice_task"
-            ],
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "ParticipationModeFilter",
-        "type": "object"
-      },
-      "PatchSpecAction": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "const": "patch",
-            "default": "patch",
-            "title": "Action",
-            "type": "string"
-          },
-          "patch": {
-            "$ref": "#/$defs/QueryPatch"
-          }
-        },
-        "required": [
-          "patch"
-        ],
-        "title": "PatchSpecAction",
-        "type": "object"
-      },
-      "PublicationStatusFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "publication_status",
-            "default": "publication_status",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "neq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "enum": [
-                  "submitted",
-                  "accepted",
-                  "published"
-                ],
-                "type": "string"
-              },
-              {
-                "items": {
-                  "enum": [
-                    "submitted",
-                    "accepted",
-                    "published"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "PublicationStatusFilter",
-        "type": "object"
-      },
-      "QueryPatch": {
-        "additionalProperties": false,
-        "description": "Single algebraic delta shared by UI metric cards / filter chips AND NL follow-ups.",
-        "properties": {
-          "operation": {
-            "anyOf": [
-              {
-                "enum": [
-                  "aggregate",
-                  "list",
-                  "portrait"
-                ],
+                "pattern": "^[a-z][a-z0-9_]*$",
                 "type": "string"
               },
               {
@@ -16802,154 +16928,69 @@
               }
             ],
             "default": null,
-            "title": "Operation"
+            "title": "Dimension"
+          }
+        },
+        "required": [
+          "component",
+          "run"
+        ],
+        "title": "ChartNode",
+        "type": "object"
+      },
+      "FactBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "Fact",
+            "title": "Type",
+            "type": "string"
           },
-          "basis": {
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
             "anyOf": [
               {
                 "enum": [
-                  "current_effective_archives",
-                  "submitted_latest"
+                  "paper_record_count",
+                  "paper_student_count",
+                  "paper_published_record_count",
+                  "paper_published_student_count",
+                  "paper_accepted_record_count",
+                  "paper_accepted_student_count",
+                  "paper_submitted_record_count",
+                  "paper_submitted_student_count",
+                  "software_copyright_record_count",
+                  "software_copyright_student_count",
+                  "research_project_record_count",
+                  "research_project_student_count",
+                  "competition_record_count",
+                  "competition_student_count",
+                  "exchange_record_count",
+                  "exchange_student_count",
+                  "applicant_count",
+                  "application_count",
+                  "award_application_count",
+                  "pending_review_count",
+                  "correction_required_count"
                 ],
                 "type": "string"
               },
               {
-                "type": "null"
+                "enum": [
+                  "record_count",
+                  "student_count"
+                ],
+                "type": "string"
               }
             ],
-            "default": null,
-            "title": "Basis"
+            "title": "Metric"
           },
-          "time_range": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/PaperTimeRange"
-              },
-              {
-                "$ref": "#/$defs/ScholarshipTimeRange"
-              },
-              {
-                "$ref": "#/$defs/AchievementTimeRange"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Time Range"
-          },
-          "clear_time_range": {
-            "default": false,
-            "title": "Clear Time Range",
-            "type": "boolean"
-          },
-          "set_filters": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "application_status": "#/$defs/ApplicationStatusFilter",
-                  "award_level": "#/$defs/AwardLevelFilter",
-                  "award_name": "#/$defs/AwardNameFilter",
-                  "campaign_year": "#/$defs/CampaignYearFilter",
-                  "degree": "#/$defs/DegreeFilter",
-                  "direction": "#/$defs/DirectionFilter",
-                  "has_doi": "#/$defs/HasDoiFilter",
-                  "journal": "#/$defs/JournalFilter",
-                  "major": "#/$defs/MajorFilter",
-                  "organizer": "#/$defs/OrganizerFilter",
-                  "participation_mode": "#/$defs/ParticipationModeFilter",
-                  "publication_status": "#/$defs/PublicationStatusFilter",
-                  "registration_number": "#/$defs/RegistrationNumberFilter",
-                  "registration_status": "#/$defs/RegistrationStatusFilter",
-                  "review_status": "#/$defs/ReviewStatusFilter",
-                  "simulation": "#/$defs/SimulationFilter",
-                  "stage": "#/$defs/StageFilter",
-                  "student_id": "#/$defs/StudentIdFilter",
-                  "student_name": "#/$defs/StudentNameFilter",
-                  "student_number": "#/$defs/StudentNumberFilter",
-                  "student_role": "#/$defs/StudentRoleFilter",
-                  "title": "#/$defs/TitleFilter",
-                  "year": "#/$defs/YearFilter"
-                },
-                "propertyName": "field"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/RegistrationStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/RegistrationNumberFilter"
-                },
-                {
-                  "$ref": "#/$defs/OrganizerFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentRoleFilter"
-                },
-                {
-                  "$ref": "#/$defs/ParticipationModeFilter"
-                },
-                {
-                  "$ref": "#/$defs/PublicationStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/ReviewStatusFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentIdFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentNameFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentNumberFilter"
-                },
-                {
-                  "$ref": "#/$defs/YearFilter"
-                },
-                {
-                  "$ref": "#/$defs/DegreeFilter"
-                },
-                {
-                  "$ref": "#/$defs/MajorFilter"
-                },
-                {
-                  "$ref": "#/$defs/DirectionFilter"
-                },
-                {
-                  "$ref": "#/$defs/StageFilter"
-                },
-                {
-                  "$ref": "#/$defs/JournalFilter"
-                },
-                {
-                  "$ref": "#/$defs/TitleFilter"
-                },
-                {
-                  "$ref": "#/$defs/HasDoiFilter"
-                },
-                {
-                  "$ref": "#/$defs/SimulationFilter"
-                },
-                {
-                  "$ref": "#/$defs/CampaignYearFilter"
-                },
-                {
-                  "$ref": "#/$defs/AwardNameFilter"
-                },
-                {
-                  "$ref": "#/$defs/AwardLevelFilter"
-                },
-                {
-                  "$ref": "#/$defs/ApplicationStatusFilter"
-                }
-              ]
-            },
-            "maxItems": 16,
-            "title": "Set Filters",
-            "type": "array"
-          },
-          "application_filters": {
+          "group_key": {
             "anyOf": [
               {
                 "additionalProperties": {
@@ -16962,6 +17003,8 @@
                     }
                   ]
                 },
+                "maxProperties": 12,
+                "minProperties": 1,
                 "type": "object"
               },
               {
@@ -16969,70 +17012,13 @@
               }
             ],
             "default": null,
-            "description": "整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
-            "title": "Application Filters"
+            "title": "Group Key"
           },
-          "remove_filter_fields": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 16,
-            "title": "Remove Filter Fields",
-            "type": "array"
-          },
-          "group_by": {
+          "compare_run": {
             "anyOf": [
               {
-                "items": {
-                  "anyOf": [
-                    {
-                      "enum": [
-                        "publication_status",
-                        "review_status",
-                        "degree",
-                        "major",
-                        "year",
-                        "stage"
-                      ],
-                      "type": "string"
-                    },
-                    {
-                      "enum": [
-                        "award_name",
-                        "award_level",
-                        "application_status",
-                        "degree",
-                        "major",
-                        "year"
-                      ],
-                      "type": "string"
-                    }
-                  ]
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Group By"
-          },
-          "distinct_subject": {
-            "anyOf": [
-              {
-                "enum": [
-                  "paper_record",
-                  "student"
-                ],
-                "type": "string"
-              },
-              {
-                "enum": [
-                  "applicant",
-                  "application",
-                  "award_application"
-                ],
+                "maxLength": 10,
+                "pattern": "^r[1-9][0-9]*$",
                 "type": "string"
               },
               {
@@ -17040,945 +17026,414 @@
               }
             ],
             "default": null,
-            "title": "Distinct Subject"
-          },
-          "include": {
-            "anyOf": [
-              {
-                "items": {
-                  "enum": [
-                    "metrics",
-                    "items",
-                    "students",
-                    "portrait",
-                    "sources"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Include"
-          },
-          "sort": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/PaperSort"
-              },
-              {
-                "$ref": "#/$defs/ScholarshipSort"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Sort"
-          },
-          "page": {
-            "anyOf": [
-              {
-                "maximum": 500,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Page"
-          },
-          "page_size": {
-            "anyOf": [
-              {
-                "maximum": 100,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Page Size"
-          },
-          "reset_page": {
-            "default": true,
-            "title": "Reset Page",
-            "type": "boolean"
-          }
-        },
-        "title": "QueryPatch",
-        "type": "object"
-      },
-      "RegistrationNumberFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "registration_number",
-            "default": "registration_number",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "eq",
-            "default": "eq",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "RegistrationNumberFilter",
-        "type": "object"
-      },
-      "RegistrationStatusFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "registration_status",
-            "default": "registration_status",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "eq",
-            "default": "eq",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "enum": [
-              "unregistered",
-              "applying",
-              "registered"
-            ],
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "RegistrationStatusFilter",
-        "type": "object"
-      },
-      "ReplaceSpecAction": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "const": "replace",
-            "default": "replace",
-            "title": "Action",
-            "type": "string"
-          },
-          "spec": {
-            "discriminator": {
-              "mapping": {
-                "competition": "#/$defs/AchievementQuerySpec",
-                "exchange": "#/$defs/AchievementQuerySpec",
-                "paper": "#/$defs/PaperQuerySpec",
-                "research_project": "#/$defs/AchievementQuerySpec",
-                "scholarship": "#/$defs/ScholarshipQuerySpec",
-                "software_copyright": "#/$defs/AchievementQuerySpec"
-              },
-              "propertyName": "domain"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/PaperQuerySpec"
-              },
-              {
-                "$ref": "#/$defs/ScholarshipQuerySpec"
-              },
-              {
-                "$ref": "#/$defs/AchievementQuerySpec"
-              }
-            ],
-            "title": "Spec"
-          }
-        },
-        "required": [
-          "spec"
-        ],
-        "title": "ReplaceSpecAction",
-        "type": "object"
-      },
-      "ReviewStatusFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "review_status",
-            "default": "review_status",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "enum": [
-                  "pending_review",
-                  "returned",
-                  "approved",
-                  "archived"
-                ],
-                "type": "string"
-              },
-              {
-                "items": {
-                  "enum": [
-                    "pending_review",
-                    "returned",
-                    "approved",
-                    "archived"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "ReviewStatusFilter",
-        "type": "object"
-      },
-      "ScholarshipFilters": {
-        "additionalProperties": false,
-        "properties": {
-          "period": {
-            "anyOf": [
-              {
-                "maxLength": 80,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "申报批次，精确匹配。",
-            "title": "Period"
-          },
-          "task_id": {
-            "anyOf": [
-              {
-                "maxLength": 36,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "任务 ID，显式传 null 查询未关联任务的申请。",
-            "title": "Task Id"
-          },
-          "title": {
-            "anyOf": [
-              {
-                "maxLength": 200,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。",
-            "title": "Title"
-          },
-          "keyword": {
-            "anyOf": [
-              {
-                "maxLength": 200,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "申请标题或任务标题包含的关键词。",
-            "title": "Keyword"
-          },
-          "review_status": {
-            "anyOf": [
-              {
-                "enum": [
-                  "pending_review",
-                  "returned",
-                  "approved",
-                  "archived"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "按申请当前审核状态筛选，省略时查询所有已提交申请。",
-            "title": "Review Status"
-          },
-          "degree": {
-            "anyOf": [
-              {
-                "enum": [
-                  "博士",
-                  "硕士",
-                  "未标注"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "学生学位，显式传 null 查询空白学位。",
-            "title": "Degree"
-          },
-          "grade": {
-            "anyOf": [
-              {
-                "maxLength": 30,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "学生入学年级，如 2023级，显式传 null 查询空白年级。",
-            "title": "Grade"
-          },
-          "major": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "学生专业，显式传 null 查询空白专业。",
-            "title": "Major"
-          }
-        },
-        "title": "ScholarshipFilters",
-        "type": "object"
-      },
-      "ScholarshipQuerySpec": {
-        "additionalProperties": false,
-        "properties": {
-          "source": {
-            "default": "reserved",
-            "enum": [
-              "reserved",
-              "applications"
-            ],
-            "title": "Source",
-            "type": "string"
-          },
-          "application_filters": {
-            "$ref": "#/$defs/ScholarshipFilters"
-          },
-          "application_group": {
-            "anyOf": [
-              {
-                "enum": [
-                  "review_status",
-                  "task",
-                  "title",
-                  "degree",
-                  "grade",
-                  "major"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Application Group"
-          },
-          "domain": {
-            "const": "scholarship",
-            "default": "scholarship",
-            "title": "Domain",
-            "type": "string"
+            "title": "Compare Run"
           },
           "operation": {
-            "default": "aggregate",
-            "enum": [
-              "aggregate",
-              "list",
-              "portrait"
-            ],
-            "title": "Operation",
-            "type": "string"
-          },
-          "basis": {
-            "default": "submitted_latest",
-            "enum": [
-              "current_effective_archives",
-              "submitted_latest"
-            ],
-            "title": "Basis",
-            "type": "string"
-          },
-          "time_range": {
             "anyOf": [
               {
-                "$ref": "#/$defs/ScholarshipTimeRange"
+                "enum": [
+                  "difference",
+                  "ratio"
+                ],
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "title": "Operation"
+          }
+        },
+        "required": [
+          "type",
+          "run",
+          "metric"
+        ],
+        "title": "FactBlock",
+        "type": "object"
+      },
+      "LayoutNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Column",
+              "Row",
+              "Grid",
+              "Section",
+              "Accordion"
+            ],
+            "title": "Component",
+            "type": "string"
           },
-          "filters": {
+          "children": {
             "items": {
               "discriminator": {
                 "mapping": {
-                  "application_status": "#/$defs/ApplicationStatusFilter",
-                  "award_level": "#/$defs/AwardLevelFilter",
-                  "award_name": "#/$defs/AwardNameFilter",
-                  "campaign_year": "#/$defs/CampaignYearFilter",
-                  "degree": "#/$defs/DegreeFilter",
-                  "major": "#/$defs/MajorFilter",
-                  "student_id": "#/$defs/StudentIdFilter",
-                  "student_name": "#/$defs/StudentNameFilter",
-                  "student_number": "#/$defs/StudentNumberFilter",
-                  "year": "#/$defs/YearFilter"
+                  "Accordion": "#/$defs/LayoutNode",
+                  "BarChart": "#/$defs/ChartNode",
+                  "Column": "#/$defs/LayoutNode",
+                  "DataTable": "#/$defs/TableNode",
+                  "DonutChart": "#/$defs/ChartNode",
+                  "Drilldown": "#/$defs/ResultNode",
+                  "Evidence": "#/$defs/ResultNode",
+                  "Followup": "#/$defs/TextNode",
+                  "Grid": "#/$defs/LayoutNode",
+                  "Heading": "#/$defs/TextNode",
+                  "LineChart": "#/$defs/ChartNode",
+                  "Metric": "#/$defs/MetricNode",
+                  "Portrait": "#/$defs/ResultNode",
+                  "Row": "#/$defs/LayoutNode",
+                  "Section": "#/$defs/LayoutNode",
+                  "Text": "#/$defs/TextNode"
                 },
-                "propertyName": "field"
+                "propertyName": "component"
               },
               "oneOf": [
                 {
-                  "$ref": "#/$defs/CampaignYearFilter"
+                  "$ref": "#/$defs/LayoutNode"
                 },
                 {
-                  "$ref": "#/$defs/AwardNameFilter"
+                  "$ref": "#/$defs/TextNode"
                 },
                 {
-                  "$ref": "#/$defs/AwardLevelFilter"
+                  "$ref": "#/$defs/MetricNode"
                 },
                 {
-                  "$ref": "#/$defs/ApplicationStatusFilter"
+                  "$ref": "#/$defs/ChartNode"
                 },
                 {
-                  "$ref": "#/$defs/StudentIdFilter"
+                  "$ref": "#/$defs/TableNode"
                 },
                 {
-                  "$ref": "#/$defs/StudentNameFilter"
-                },
-                {
-                  "$ref": "#/$defs/StudentNumberFilter"
-                },
-                {
-                  "$ref": "#/$defs/YearFilter"
-                },
-                {
-                  "$ref": "#/$defs/DegreeFilter"
-                },
-                {
-                  "$ref": "#/$defs/MajorFilter"
+                  "$ref": "#/$defs/ResultNode"
                 }
               ]
             },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Children",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "component",
+          "children"
+        ],
+        "title": "LayoutNode",
+        "type": "object"
+      },
+      "MetricNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "Metric",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "paper_record_count",
+              "paper_student_count",
+              "paper_published_record_count",
+              "paper_published_student_count",
+              "paper_accepted_record_count",
+              "paper_accepted_student_count",
+              "paper_submitted_record_count",
+              "paper_submitted_student_count",
+              "software_copyright_record_count",
+              "software_copyright_student_count",
+              "research_project_record_count",
+              "research_project_student_count",
+              "competition_record_count",
+              "competition_student_count",
+              "exchange_record_count",
+              "exchange_student_count",
+              "applicant_count",
+              "application_count",
+              "award_application_count",
+              "pending_review_count",
+              "correction_required_count"
+            ],
+            "title": "Metric",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "metric"
+        ],
+        "title": "MetricNode",
+        "type": "object"
+      },
+      "ResultNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "Evidence",
+              "Portrait",
+              "Drilldown"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paper_record_count",
+                  "paper_student_count",
+                  "paper_published_record_count",
+                  "paper_published_student_count",
+                  "paper_accepted_record_count",
+                  "paper_accepted_student_count",
+                  "paper_submitted_record_count",
+                  "paper_submitted_student_count",
+                  "software_copyright_record_count",
+                  "software_copyright_student_count",
+                  "research_project_record_count",
+                  "research_project_student_count",
+                  "competition_record_count",
+                  "competition_student_count",
+                  "exchange_record_count",
+                  "exchange_student_count",
+                  "applicant_count",
+                  "application_count",
+                  "award_application_count",
+                  "pending_review_count",
+                  "correction_required_count"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric"
+          }
+        },
+        "required": [
+          "component",
+          "run"
+        ],
+        "title": "ResultNode",
+        "type": "object"
+      },
+      "TableNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "DataTable",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "fields"
+        ],
+        "title": "TableNode",
+        "type": "object"
+      },
+      "TextBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "Text",
+              "Inference"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+            "title": "Text",
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "maxLength": 10,
+              "pattern": "^r[1-9][0-9]*$",
+              "type": "string"
+            },
             "maxItems": 16,
-            "title": "Filters",
+            "title": "Runs",
             "type": "array"
-          },
-          "group_by": {
-            "items": {
-              "enum": [
-                "award_name",
-                "award_level",
-                "application_status",
-                "degree",
-                "major",
-                "year"
-              ],
-              "type": "string"
-            },
-            "maxItems": 2,
-            "title": "Group By",
-            "type": "array"
-          },
-          "distinct_subject": {
-            "default": "application",
-            "enum": [
-              "applicant",
-              "application",
-              "award_application"
-            ],
-            "title": "Distinct Subject",
-            "type": "string"
-          },
-          "include": {
-            "items": {
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ],
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Include",
-            "type": "array"
-          },
-          "sort": {
-            "$ref": "#/$defs/ScholarshipSort"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
-          }
-        },
-        "title": "ScholarshipQuerySpec",
-        "type": "object"
-      },
-      "ScholarshipSort": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "default": "submitted_at",
-            "enum": [
-              "submitted_at",
-              "student_name",
-              "year"
-            ],
-            "title": "Field",
-            "type": "string"
-          },
-          "direction": {
-            "default": "desc",
-            "enum": [
-              "asc",
-              "desc"
-            ],
-            "title": "Direction",
-            "type": "string"
-          }
-        },
-        "title": "ScholarshipSort",
-        "type": "object"
-      },
-      "ScholarshipTimeRange": {
-        "additionalProperties": false,
-        "properties": {
-          "from": {
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-            "title": "From",
-            "type": "string"
-          },
-          "to": {
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-            "title": "To",
-            "type": "string"
-          },
-          "field": {
-            "default": "submitted_at",
-            "enum": [
-              "submitted_at",
-              "campaign_year",
-              "reviewed_at"
-            ],
-            "title": "Field",
-            "type": "string"
           }
         },
         "required": [
-          "from",
-          "to"
+          "type",
+          "text"
         ],
-        "title": "ScholarshipTimeRange",
+        "title": "TextBlock",
         "type": "object"
       },
-      "SimulationFilter": {
+      "TextNode": {
         "additionalProperties": false,
         "properties": {
-          "field": {
-            "const": "simulation",
-            "default": "simulation",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "eq",
-            "default": "eq",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "title": "Value",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "SimulationFilter",
-        "type": "object"
-      },
-      "StageFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "stage",
-            "default": "stage",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
+          "component": {
             "enum": [
-              "eq",
-              "in"
+              "Heading",
+              "Text",
+              "Followup"
             ],
-            "title": "Operator",
+            "title": "Component",
             "type": "string"
           },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 60,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 60,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "StageFilter",
-        "type": "object"
-      },
-      "StudentIdFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "student_id",
-            "default": "student_id",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 64,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 64,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "StudentIdFilter",
-        "type": "object"
-      },
-      "StudentNameFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "student_name",
-            "default": "student_name",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "contains",
-            "enum": [
-              "eq",
-              "contains"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "maxLength": 100,
+          "text": {
+            "maxLength": 4000,
             "minLength": 1,
-            "title": "Value",
+            "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
+            "title": "Text",
             "type": "string"
           }
         },
         "required": [
-          "value"
+          "component",
+          "text"
         ],
-        "title": "StudentNameFilter",
-        "type": "object"
-      },
-      "StudentNumberFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "student_number",
-            "default": "student_number",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "contains"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "StudentNumberFilter",
-        "type": "object"
-      },
-      "StudentRoleFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "student_role",
-            "default": "student_role",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "eq",
-            "default": "eq",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "enum": [
-              "lead",
-              "core_member",
-              "participant",
-              "other"
-            ],
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "StudentRoleFilter",
-        "type": "object"
-      },
-      "TitleFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "title",
-            "default": "title",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "const": "contains",
-            "default": "contains",
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "maxLength": 300,
-            "minLength": 1,
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "TitleFilter",
-        "type": "object"
-      },
-      "UnsupportedAction": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "const": "unsupported",
-            "default": "unsupported",
-            "title": "Action",
-            "type": "string"
-          },
-          "requested_domain": {
-            "maxLength": 60,
-            "minLength": 1,
-            "title": "Requested Domain",
-            "type": "string"
-          },
-          "message": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Message",
-            "type": "string"
-          }
-        },
-        "required": [
-          "requested_domain",
-          "message"
-        ],
-        "title": "UnsupportedAction",
-        "type": "object"
-      },
-      "YearFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "const": "year",
-            "default": "year",
-            "title": "Field",
-            "type": "string"
-          },
-          "operator": {
-            "default": "eq",
-            "enum": [
-              "eq",
-              "in"
-            ],
-            "title": "Operator",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 30,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 30,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "YearFilter",
+        "title": "TextNode",
         "type": "object"
       }
     },
-    "discriminator": {
-      "mapping": {
-        "clarify": "#/$defs/ClarifyAction",
-        "patch": "#/$defs/PatchSpecAction",
-        "replace": "#/$defs/ReplaceSpecAction",
-        "reply": "#/$defs/ChatReplyAction",
-        "unsupported": "#/$defs/UnsupportedAction"
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "default": "answer",
+        "enum": [
+          "answer",
+          "clarification",
+          "unsupported"
+        ],
+        "title": "Kind",
+        "type": "string"
       },
-      "propertyName": "action"
-    },
-    "oneOf": [
-      {
-        "$ref": "#/$defs/ReplaceSpecAction"
+      "blocks": {
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "Fact": "#/$defs/FactBlock",
+              "Inference": "#/$defs/TextBlock",
+              "Text": "#/$defs/TextBlock"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/TextBlock"
+            },
+            {
+              "$ref": "#/$defs/FactBlock"
+            }
+          ]
+        },
+        "maxItems": 64,
+        "title": "Blocks",
+        "type": "array"
       },
-      {
-        "$ref": "#/$defs/PatchSpecAction"
-      },
-      {
-        "$ref": "#/$defs/ClarifyAction"
-      },
-      {
-        "$ref": "#/$defs/UnsupportedAction"
-      },
-      {
-        "$ref": "#/$defs/ChatReplyAction"
+      "surfaces": {
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "Accordion": "#/$defs/LayoutNode",
+              "BarChart": "#/$defs/ChartNode",
+              "Column": "#/$defs/LayoutNode",
+              "DataTable": "#/$defs/TableNode",
+              "DonutChart": "#/$defs/ChartNode",
+              "Drilldown": "#/$defs/ResultNode",
+              "Evidence": "#/$defs/ResultNode",
+              "Followup": "#/$defs/TextNode",
+              "Grid": "#/$defs/LayoutNode",
+              "Heading": "#/$defs/TextNode",
+              "LineChart": "#/$defs/ChartNode",
+              "Metric": "#/$defs/MetricNode",
+              "Portrait": "#/$defs/ResultNode",
+              "Row": "#/$defs/LayoutNode",
+              "Section": "#/$defs/LayoutNode",
+              "Text": "#/$defs/TextNode"
+            },
+            "propertyName": "component"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/LayoutNode"
+            },
+            {
+              "$ref": "#/$defs/TextNode"
+            },
+            {
+              "$ref": "#/$defs/MetricNode"
+            },
+            {
+              "$ref": "#/$defs/ChartNode"
+            },
+            {
+              "$ref": "#/$defs/TableNode"
+            },
+            {
+              "$ref": "#/$defs/ResultNode"
+            }
+          ]
+        },
+        "maxItems": 8,
+        "title": "Surfaces",
+        "type": "array"
       }
-    ]
+    },
+    "title": "AgentAnswer",
+    "type": "object"
   },
   "metric_catalog": {
     "paper_record_count": {
@@ -19847,6 +19302,62 @@
         "clarification": null,
         "error_code": null,
         "assistant_message": null,
+        "answer": {
+          "kind": "answer",
+          "blocks": [
+            {
+              "type": "Text",
+              "text": "本年度论文申报总数",
+              "runs": [
+                "r1"
+              ]
+            },
+            {
+              "type": "Fact",
+              "run": "r1",
+              "metric": "paper_record_count",
+              "compare_run": null,
+              "operation": null
+            },
+            {
+              "type": "Text",
+              "text": "其中博士生已发表的论文",
+              "runs": [
+                "r2"
+              ]
+            },
+            {
+              "type": "Fact",
+              "run": "r2",
+              "metric": "paper_published_record_count",
+              "compare_run": null,
+              "operation": null
+            }
+          ],
+          "surfaces": [
+            {
+              "component": "Column",
+              "children": [
+                {
+                  "component": "BarChart",
+                  "run": "r1",
+                  "measure": "record_count",
+                  "dimension": "publication_status"
+                },
+                {
+                  "component": "DataTable",
+                  "run": "r2",
+                  "fields": [
+                    "title",
+                    "publication_status"
+                  ]
+                }
+              ],
+              "text": null
+            }
+          ]
+        },
+        "answer_error": null,
         "created_at": "2026-11-19T02:00:00+00:00"
       },
       "result": {
@@ -20268,9 +19779,6 @@
         ],
         "clarification": null
       },
-      "analysis": "本年度有效档案中共有 18 条论文申报记录 [run-demo-04]。其中博士生已发表的申报记录有 2 条 [run-demo-05]。",
-      "analysis_notice": null,
-      "visual": null,
       "results": [
         {
           "schema_version": "teacher-agent-result-1",
@@ -21299,7 +20807,7 @@
         }
       ]
     },
-    "paper_multirun_unverified_analysis": {
+    "paper_multirun_answer_error": {
       "conversation_id": "conv-demo-02",
       "conversation_lock_version": 1,
       "turn": {
@@ -21352,6 +20860,8 @@
         "clarification": null,
         "error_code": null,
         "assistant_message": null,
+        "answer": null,
+        "answer_error": "回答格式无效，查询结果仍可查看。",
         "created_at": "2026-11-19T02:00:00+00:00"
       },
       "result": {
@@ -21773,9 +21283,6 @@
         ],
         "clarification": null
       },
-      "analysis": null,
-      "analysis_notice": "本次分析未能核实，请以结果卡为准。",
-      "visual": null,
       "results": [
         {
           "schema_version": "teacher-agent-result-1",

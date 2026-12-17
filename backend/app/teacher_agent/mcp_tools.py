@@ -111,7 +111,7 @@ class _PortraitInput(_Input):
 
 
 _DEFINITIONS = {
-    MCP_QUERY_TOOL: (PaperInput, "按完整 spec 独立查询论文，支持统计、分组、明细和画像。"),
+    MCP_QUERY_TOOL: (PaperInput, "论文高级查询，支持多维分组、指定日期字段和投影。自然年用 time_range，filters.year 仅表示学生入学年级。include 限定返回内容，省略可取得默认指标和明细。"),
     "summarize_papers": (_SummaryInput, "统计筛选后的论文申报记录数和去重学生数，可按一个维度分组。"),
     "list_papers": (_ListInput, "分页列出论文申报记录或去重学生。查看指定分组时使用该组的 drilldown.arguments。"
                     "items 中的 student_id 可查画像，files 中的 download_url 指向原件。"),
@@ -204,16 +204,22 @@ def _payload(result, params, base_url):
 
 def turn_tool_view(result, params):
     view = agent_tool_view(result)
-    if isinstance(params, PaperInput):
+    if isinstance(params, (PaperInput, _PortraitInput)):
         return view
     payload = _payload(result, params, "")
     if "metrics" in payload:
-        view["breakdown"] = payload["breakdown"]
+        view["breakdown"] = [
+            detail | row for row, detail in zip(view["breakdown"], payload["breakdown"], strict=True)
+        ]
         view["drilldowns"] = {row["key"]: row["drilldown"] for row in payload["metrics"] if "drilldown" in row}
-    if "items" in payload:
-        view["items"] = payload["items"]
-    if "portrait" in payload:
-        view["portrait"] = payload["portrait"]
+    for row, detail in zip(view["items"], payload.get("items", []), strict=True):
+        if row["item_kind"] == "achievement_record":
+            for key, value in row.pop("fields").items():
+                row.setdefault(key, value)
+        if "files" in detail:
+            row["files"] = detail["files"]
+        for application, extra in zip(row.get("applications", []), detail.get("applications", []), strict=True):
+            application["files"] = extra["files"]
     return view
 
 

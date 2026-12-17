@@ -1,25 +1,17 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  Analysis,
   Clarification,
-  Followups,
+  Pagination,
   ResultCard,
   titleFromQuery,
 } from "./ResultBlocks.jsx";
 import { runIdsFor, useTeacherConversation } from "./useTeacherConversation.js";
-import { VisualSandbox } from "./VisualSandbox.jsx";
-import { visualRuns } from "./visual-data.js";
-
-const starterQuestions = [
-  "今年论文发表情况",
-  "今年博士生已发表论文",
-  "查看待审核论文材料",
-  "今年已登记的软著",
-  "查看科研项目",
-  "查看竞赛获奖",
-  "查看学术交流",
-  "按审核状态统计奖学金申请",
-];
+import TeacherAnswer from "./TeacherAnswer.jsx";
+import AssistantPanel, {
+  AssistantMenu,
+  conversationTitle,
+} from "./AssistantPanel.jsx";
+import TurnRuntime from "./TurnRuntime.jsx";
 
 function openTarget(type, id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9-]+$/.test(id)) return;
@@ -36,10 +28,16 @@ function openTarget(type, id) {
   }
 }
 
-function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
-  const visualSources = useMemo(
-    () => visualRuns(turn.visual, results),
-    [turn.visual, results],
+function Turn({ turn, cards, canReplay, available, submit, replay, onAsk }) {
+  const runIds = useMemo(() => runIdsFor(turn), [turn]);
+  const results = useMemo(
+    () =>
+      (cards ?? []).filter(
+        (result) =>
+          runIds.includes(result.query_run_id) &&
+          (!result.turn_id || result.turn_id === turn.id),
+      ),
+    [cards, runIds, turn.id],
   );
   if (turn.access_revoked) {
     return (
@@ -51,7 +49,6 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
     );
   }
 
-  const runIds = runIdsFor(turn);
   const query = turn.resolved_query || results[0]?.applied_query;
   const drilldown = (runId, patch, label) =>
     submit({
@@ -61,30 +58,31 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
       label,
     });
   const turnPrompt = JSON.stringify(turn.clarification);
-  const displayText = turn.displayText ?? turn.user_message;
-  const message = ["", "筛选查询", "更新筛选条件"].includes(
-    displayText?.trim() ?? "",
-  )
-    ? titleFromQuery(query, "查看筛选结果")
-    : displayText;
+  const message =
+    turn.displayText ||
+    (turn.input_mode === "drilldown_patch" ||
+    turn.input_mode === "structured_spec"
+      ? titleFromQuery(query, "查看筛选结果")
+      : turn.user_message);
   const resultCards = results.map((result) => (
-    <ResultCard
-      key={result.query_run_id}
-      result={
-        result.clarification &&
-        JSON.stringify(result.clarification) === turnPrompt
-          ? { ...result, clarification: null }
-          : result
-      }
-      query={result.applied_query || turn.resolved_query}
-      userMessage={turn.user_message}
-      onDrilldown={(patch, label) =>
-        drilldown(result.query_run_id, patch, label)
-      }
-      onAction={submit}
-      onOpen={openTarget}
-      showAnalysis={!turn.analysis}
-    />
+    <React.Fragment key={result.query_run_id}>
+      <ResultCard
+        result={
+          result.clarification &&
+          JSON.stringify(result.clarification) === turnPrompt
+            ? { ...result, clarification: null }
+            : result
+        }
+        query={result.applied_query || turn.resolved_query}
+        userMessage={turn.user_message}
+        onDrilldown={(patch, label) =>
+          drilldown(result.query_run_id, patch, label)
+        }
+        onAction={submit}
+        onOpen={openTarget}
+      />
+      <Pagination result={result} onDrilldown={drilldown} />
+    </React.Fragment>
   ));
 
   return (
@@ -94,32 +92,51 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
         <div className="bubble assistant loading-indicator">正在处理…</div>
       ) : (
         <div className="bubble assistant">
+          {turn.fromHistory && results.length > 0 && (
+            <small className="history-note">历史查询 · 提问时的结果</small>
+          )}
           {turn.assistant_message ? <p>{turn.assistant_message}</p> : null}
-          {turn.analysis ? (
-            <Analysis
-              text={turn.analysis}
-              runIds={results.map((result) => result.query_run_id)}
-            />
-          ) : null}
-          {turn.analysisNotice ? (
-            <p className="analysis-notice">{turn.analysisNotice}</p>
-          ) : null}
+          {!turn.answer &&
+            !turn.answer_error &&
+            !turn.assistant_message &&
+            !turn.clarification &&
+            !turn.access_revoked &&
+            turn.input_mode === "natural_language" &&
+            turn.status === "succeeded" && (
+              <small>为保护隐私，历史记录不保留助手的文字解读。</small>
+            )}
+          {turn.answer_error && (
+            <p className="answer-error" role="status">
+              {turn.answer_error}
+            </p>
+          )}
           {turn.clarification ? (
             <Clarification
               prompt={turn.clarification}
+              hideMessage={
+                Array.isArray(turn.answer?.blocks) &&
+                turn.answer.blocks.some(
+                  (block) =>
+                    block?.type === "Text" &&
+                    block.text === turn.clarification.message,
+                )
+              }
               userMessage={turn.user_message}
               onAction={submit}
             />
           ) : null}
-          {visualSources.length ? (
-            <VisualSandbox
-              visual={turn.visual}
-              sources={visualSources}
+          {turn.answer && !canReplay ? (
+            <TeacherAnswer
+              raw={turn.answer}
+              runIds={runIds}
+              results={results}
               onDrilldown={drilldown}
               onOpen={openTarget}
-              onAsk={submit}
-              fallback={resultCards}
-            />
+              submit={submit}
+              onAsk={onAsk}
+            >
+              {resultCards}
+            </TeacherAnswer>
           ) : (
             resultCards
           )}
@@ -136,27 +153,35 @@ function Turn({ turn, results, canReplay, latest, available, submit, replay }) {
           {!results.length && turn.status === "failed" ? (
             <p>本轮查询失败。</p>
           ) : null}
-          {latest && results.length ? (
-            <Followups
-              result={results.at(-1)}
-              onAction={submit}
-              onDrilldown={drilldown}
-            />
-          ) : null}
         </div>
       )}
     </article>
   );
 }
 
-export function TeacherChat({ session, open, onWidthChange }) {
+export function TeacherChat({
+  session,
+  open,
+  wide,
+  onWidthChange,
+  closeRef,
+  onClose,
+}) {
   const {
     turns,
     cards,
     selectedId,
     summaries,
+    updatingId,
+    updateConversation,
     draft,
     setDraft,
+    contextRun,
+    setContextRun,
+    monitor,
+    canSteer,
+    finishRun,
+    viewRun,
     activity,
     available,
     status,
@@ -166,16 +191,35 @@ export function TeacherChat({ session, open, onWidthChange }) {
     submit,
     replay,
   } = useTeacherConversation(session, open);
-  const [wide, setWide] = useState(false);
+  const [managing, setManaging] = useState(null);
+  const backRef = useRef(null);
+  const moreRef = useRef(null);
+  const current = summaries.find((item) => item.id === selectedId);
+  useLayoutEffect(() => {
+    if (managing) backRef.current?.focus();
+  }, [managing]);
+  function back() {
+    setManaging(null);
+    moreRef.current?.focus();
+  }
+  useLayoutEffect(() => setManaging(null), [session, open]);
   const contentRef = useRef(null);
   const messagesRef = useRef(null);
-  const latest = turns.findLast(
-    (turn) => !turn.pending && !turn.access_revoked,
-  );
-
+  const inputRef = useRef(null);
+  const focusNewChat = useRef(false);
   useLayoutEffect(() => {
-    setWide(false);
-  }, [session]);
+    if (focusNewChat.current && available && !managing && selectedId === "") {
+      inputRef.current?.focus();
+      focusNewChat.current = false;
+    }
+  }, [available, managing, selectedId, scrollTarget]);
+  function ask(result, node) {
+    setContextRun({
+      id: result.query_run_id,
+      label: node.card?.label || result.summary?.headline || "查询结果",
+    });
+    inputRef.current?.focus();
+  }
 
   useLayoutEffect(() => {
     const content = contentRef.current;
@@ -191,70 +235,135 @@ export function TeacherChat({ session, open, onWidthChange }) {
         target.getBoundingClientRect().top -
         content.getBoundingClientRect().top
       : 0;
-  }, [open, scrollTarget]);
+  }, [open, scrollTarget, managing]);
 
   function send(event) {
     event.preventDefault();
-    submit(draft);
+    submit(draft, undefined, contextRun);
   }
 
   return (
-    <div className={`teacher-chat ${wide ? "is-wide" : ""}`}>
-      <div className="teacher-toolbar">
-        <label className="conversation-picker">
-          <span className="sr-only">最近对话</span>
-          <select
-            value={selectedId ?? ""}
-            onChange={(event) => select(event.target.value)}
+    <div
+      className="teacher-chat"
+      data-conversation={selectedId ?? ""}
+      onKeyDown={(event) => {
+        if (managing && event.key === "Escape") {
+          event.stopPropagation();
+          back();
+        } else if (wide && event.key === "Escape") {
+          event.stopPropagation();
+          onWidthChange(false);
+        }
+      }}
+    >
+      <header className="teacher-toolbar">
+        {managing ? (
+          <button
+            type="button"
+            ref={backRef}
+            className="toolbar-button"
+            aria-label="返回对话"
+            onClick={back}
           >
-            <option value="">新对话</option>
-            {selectedId && !summaries.some((item) => item.id === selectedId) ? (
-              <option value={selectedId}>当前对话</option>
-            ) : null}
-            {summaries.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.title === "论文查询" || !item.title
-                  ? "成果查询"
-                  : item.title}{" "}
-                · {item.turn_count || 0}轮
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" className="toolbar-button" onClick={refresh}>
-          刷新对话
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 12H4m7-7-7 7 7 7" />
+            </svg>
+          </button>
+        ) : (
+          <div className="mark" aria-hidden="true">
+            ✦
+          </div>
+        )}
+        <div className="assistant-title">
+          <strong>{managing || "InnoGrad Agent"}</strong>
+          {!managing && (
+            <small>
+              {current
+                ? `${conversationTitle(current)} · ${current.turn_count || 0} 轮`
+                : "学生成果查询"}
+            </small>
+          )}
+        </div>
+        <button
+          type="button"
+          className="toolbar-button"
+          aria-label="新对话"
+          title="新对话"
+          onClick={() => {
+            setManaging(null);
+            focusNewChat.current = true;
+            select("");
+          }}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 4v16M4 12h16" />
+          </svg>
         </button>
         <button
           type="button"
-          className="toolbar-button width-toggle"
-          onClick={() => {
-            setWide(!wide);
-            onWidthChange?.(!wide);
-          }}
-          aria-label={wide ? "恢复默认宽度" : "展开宽浮窗"}
+          className="toolbar-button"
+          aria-label={wide ? "退出全屏" : "全屏"}
+          title={wide ? "退出全屏" : "全屏"}
+          onClick={() => onWidthChange(!wide)}
         >
-          {wide ? "恢复默认宽度" : "展开宽浮窗"}
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d={
+                wide
+                  ? "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"
+                  : "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"
+              }
+            />
+          </svg>
         </button>
-      </div>
-      <div className="teacher-content" ref={contentRef}>
+        <AssistantMenu
+          open={open}
+          moreRef={moreRef}
+          currentId={selectedId}
+          summaries={summaries}
+          navigate={setManaging}
+          select={(id) => {
+            setManaging(null);
+            select(id);
+          }}
+        />
+        <button
+          type="button"
+          ref={closeRef}
+          onClick={onClose}
+          className="close"
+          aria-label="收起对话"
+        >
+          ×
+        </button>
+      </header>
+      {managing && (
+        <AssistantPanel
+          key={managing}
+          page={managing}
+          api={session.api}
+          summaries={summaries}
+          updateConversation={updateConversation}
+          updatingId={updatingId}
+          busyId={activity || monitor ? selectedId : null}
+          select={(id) => {
+            setManaging(null);
+            select(id);
+          }}
+          viewRun={(record) => {
+            setManaging(null);
+            viewRun(record);
+          }}
+        />
+      )}
+      <div hidden={managing} className="teacher-content" ref={contentRef}>
         {available && !turns.length ? (
           <div className="teacher-welcome">
-            <h2>你好，今天想查哪类成果？</h2>
+            <h2>想了解哪些学生成果？</h2>
+            <p>直接输入问题，可指定时间范围、学生或成果类型。</p>
             <p>
-              可以查询论文、软著、科研项目、竞赛获奖、学术交流和奖学金申请。
+              查询仅限你的权限范围。你可以查看数据来源，或引用图表继续追问。
             </p>
-            <div className="starter-questions">
-              {starterQuestions.map((question) => (
-                <button
-                  type="button"
-                  key={question}
-                  onClick={() => submit(question)}
-                >
-                  {question}
-                  <span aria-hidden="true">↗</span>
-                </button>
-              ))}
-            </div>
           </div>
         ) : null}
         <div
@@ -267,9 +376,9 @@ export function TeacherChat({ session, open, onWidthChange }) {
             <Turn
               key={turn.id}
               turn={turn}
-              results={cards.get(turn.id) || []}
+              cards={cards.get(turn.id)}
               canReplay={!cards.has(turn.id)}
-              latest={turn.id === latest?.id}
+              onAsk={ask}
               available={available}
               submit={submit}
               replay={replay}
@@ -282,39 +391,68 @@ export function TeacherChat({ session, open, onWidthChange }) {
           </p>
         ) : null}
       </div>
-      <footer className="teacher-footer">
+      <footer hidden={managing} className="teacher-footer">
         {!activity && status ? (
           <p className="teacher-status" role="status">
             {status}
+            {!available && !monitor && (
+              <button type="button" onClick={refresh}>
+                重试
+              </button>
+            )}
           </p>
         ) : null}
-        <form onSubmit={send}>
-          <textarea
-            aria-label="你的问题"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing
-              )
-                send(event);
-            }}
-            disabled={!available}
-            maxLength={2000}
-            rows={1}
-            placeholder="输入问题或聊一聊…"
-          />
-          <button
-            type="submit"
-            className="send"
-            aria-label={turns.length ? "发送追问" : "发送问题"}
-            disabled={!available || !draft.trim()}
-          >
-            <span aria-hidden="true">↑</span>
-          </button>
-        </form>
+        {contextRun && (
+          <div className="context-run">
+            <span>引用 · {contextRun.label}</span>
+            <button
+              type="button"
+              aria-label="取消引用"
+              onClick={() => {
+                setContextRun(null);
+                inputRef.current?.focus();
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
+        <TurnRuntime
+          key={monitor?.path}
+          api={session.api}
+          monitor={monitor}
+          canSteer={canSteer}
+          finishRun={finishRun}
+        >
+          <form onSubmit={send}>
+            <textarea
+              ref={inputRef}
+              aria-label="你的问题"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing
+                )
+                  send(event);
+              }}
+              disabled={!available}
+              maxLength={2000}
+              rows={1}
+              placeholder={contextRun ? "继续询问这组数据…" : "输入问题…"}
+            />
+            <button
+              type="submit"
+              className="send"
+              aria-label={turns.length ? "发送追问" : "发送问题"}
+              disabled={!available || !draft.trim()}
+            >
+              <span aria-hidden="true">↑</span>
+            </button>
+          </form>
+        </TurnRuntime>
       </footer>
     </div>
   );

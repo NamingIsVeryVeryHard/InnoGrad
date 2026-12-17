@@ -27,6 +27,7 @@ from .db import (
     now,
 )
 from .model_client.innoagent import InnoAgentError
+from .model_client.requests import NATIVE_REVIEW_MODES
 from .submissions.review import Check, analyze
 from .submissions import annual, commands
 
@@ -165,7 +166,7 @@ def run_ai(factory, root=None, processor=None):
         sub = session.get(Submission, job.submission_id)
         is_annual = sub is not None and annual.enabled(sub, pack["snapshot"], job)
         if sub and (
-            is_annual or config.get("mode") == "innoagent" and not is_assessment
+            is_annual or config.get("mode") in NATIVE_REVIEW_MODES and not is_assessment
         ):
             pack = {**pack, "kind": sub.kind}
     started = time.monotonic()
@@ -232,7 +233,7 @@ def run_ai(factory, root=None, processor=None):
             reason = str(exc)
         elif isinstance(exc, httpx.HTTPStatusError):
             reason = f"模型服务拒绝请求（HTTP {exc.response.status_code}）"
-        elif isinstance(exc, httpx.TimeoutException):
+        elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
             reason = "等待模型服务响应超时"
         elif isinstance(exc, httpx.TransportError):
             reason = "无法连接模型服务或连接中断"

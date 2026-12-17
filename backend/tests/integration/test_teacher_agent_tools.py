@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
@@ -17,11 +18,16 @@ from app.teacher_agent.contract import (
 from app.teacher_agent.conversation import ActiveTurnGrant, InMemoryTurnGrantStore, TeacherQueryEngine
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
 from test_teacher_agent_mcp import rpc
-from test_workflow import env, post
+import test_workflow
+from test_workflow import post
+
+
+env = test_workflow.env
 
 
 @pytest.fixture
 def clock(monkeypatch):
+    monkeypatch.delenv("TEACHER_AGENT_TIMEOUT_SECONDS", raising=False)
     clock = SimpleNamespace(now=100.0)
     grants = InMemoryTurnGrantStore(clock=lambda: clock.now)
     monkeypatch.setattr("app.teacher_agent.conversation.InMemoryTurnGrantStore", lambda: grants)
@@ -34,12 +40,26 @@ def agent(clock, env, monkeypatch):
     transport = TestClient(app)
     teacher = clients["teacher"]
     conversation = post(teacher, CONVERSATIONS, {}).json()["id"]
-    monkeypatch.setattr(_ConfiguredPlanner, "mode", "innoagent")
+    monkeypatch.setattr(_ConfiguredPlanner, "mode", "pi")
+    requests, revisions = [], []
 
-    def ask(callback, key="ask", *, message="请比较今年和去年的论文数量", version=0):
-        monkeypatch.setattr(_ConfiguredPlanner, "analyze", lambda self, request, issue_token: callback(issue_token()))
+    def revise(self, question, rejected, error, available):
+        revisions.append((question, rejected, error, available))
+        return rejected
+
+    monkeypatch.setattr(_ConfiguredPlanner, "revise", revise)
+
+    def ask(callback, key="ask", *, message="请比较今年和去年的论文数量", version=0, context_run_id=None):
+        def analyze(self, request, issue_token):
+            requests.append(request)
+            return callback(issue_token())
+
+        monkeypatch.setattr(_ConfiguredPlanner, "analyze", analyze)
+        body = question(message, version)
+        if context_run_id:
+            body["input"]["context_run_id"] = context_run_id
         return post(teacher, f"{CONVERSATIONS}/{conversation}/turns",
-                    question(message, version), key)
+                    body, key)
 
     def query(token, *, name="query_papers", call_id=None, request_id=None, **body):
         params = {"name": name, "arguments": body}
@@ -51,7 +71,7 @@ def agent(clock, env, monkeypatch):
                  "method": "tools/call", "params": params})
 
     return SimpleNamespace(ask=ask, query=query, sessions=app.state.sessions, conversation=conversation,
-                           clients=clients, teacher=teacher, ids=ids)
+                           requests=requests, revisions=revisions, clients=clients, teacher=teacher, ids=ids)
 
 
 def tool_result(response, *, is_error=False):
@@ -59,6 +79,17 @@ def tool_result(response, *, is_error=False):
     payload = response.json()["result"]
     assert payload["isError"] is is_error
     return payload["structuredContent"]
+
+
+def fact_answer(*metrics):
+    return json.dumps({"blocks": [
+        {"type": "Fact", "run": f"r{index}", "metric": metric}
+        for index, metric in enumerate(metrics, 1)
+    ]})
+
+
+def text_answer(text, kind="answer"):
+    return json.dumps({"kind": kind, "blocks": [{"type": "Text", "text": text}]})
 
 
 def assert_persisted(agent, *, turns, runs):
@@ -87,9 +118,10 @@ def test_shared_catalog_and_separate_authorizations(agent):
         headers = {"Authorization": f"Bearer {token}"}
         assert agent.teacher.get("/api/v1/files/unused/download", headers=headers).status_code == 401
         view = tool_result(agent.query(token, name="summarize_papers"))
+        assert view["run"] == "r1"
         tool_result(agent.query(token, name="list_competitions", year=2026))
         tool_result(agent.query(token, name="summarize_scholarships"))
-        return f"论文共 {view['metric_refs']['paper_record_count']} 篇。"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze, message="帮我对照论文、竞赛和奖学金申请")
     assert response.status_code == 200, response.text
@@ -106,14 +138,15 @@ def test_tool_input_correction_does_not_inherit_last_query(agent):
     def analyze(token):
         first = agent.query(token, spec={"group_by": ["degree"]})
         view = tool_result(first)
+        assert view["run"] == "r1"
         failure = agent.query(token, spec={"filters": [{"field": "degree", "value": "PhD-private"}]})
         error = tool_result(failure, is_error=True)
         assert error["code"] == "RETRYABLE_TOOL_INPUT"
         assert all(candidate in error["message"] for candidate in ("degree", "博士", "硕士"))
         assert "PhD-private" not in failure.text
         corrected = agent.query(token, spec={"filters": [{"field": "degree", "value": "博士"}]})
-        tool_result(corrected)
-        return f"论文共 {view['metric_refs']['paper_record_count']} 篇。"
+        assert tool_result(corrected)["run"] == "r2"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
@@ -122,6 +155,20 @@ def test_tool_input_correction_does_not_inherit_last_query(agent):
     assert body["result"]["applied_query"]["group_by"] == []
     assert body["result"]["applied_query"]["filters"] == [{"field": "degree", "operator": "eq", "value": "博士"}]
     assert_persisted(agent, turns=1, runs=2)
+
+
+def test_correction_identifies_known_fields_without_echoing_unknown_input(agent):
+    def analyze(token):
+        args = {"year": 2026, "degree": "博士"}
+        failure = agent.query(token, name="summarize_papers", **args, private_key="private_value")
+        notice = tool_result(failure, is_error=True)["message"]
+        assert "year" in notice and "degree" in notice
+        assert "private" not in failure.text
+        assert tool_result(agent.query(token, name="summarize_papers", **args))["run"] == "r1"
+        return fact_answer("paper_record_count")
+
+    assert agent.ask(analyze).status_code == 200
+    assert_persisted(agent, turns=1, runs=1)
 
 
 def test_outside_and_nonexistent_names_are_indistinguishable_and_correctable(agent):
@@ -144,11 +191,11 @@ def test_outside_and_nonexistent_names_are_indistinguishable_and_correctable(age
             assert outside_name not in response.text and missing_name not in response.text
         view = tool_result(portrait(visible_name))
         assert view["portrait"]["student_id"] == agent.ids["student1"]
-        return f"论文共 {view['metric_refs']['paper_record_count']} 篇。"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
-    assert response.json()["analysis"]
+    assert response.json()["turn"]["answer"]["blocks"][0]["run"] == "r1"
     assert_persisted(agent, turns=1, runs=1)
 
 
@@ -161,7 +208,7 @@ def test_third_tool_input_failure_discards_previews_and_stops_turn(agent):
         exhausted = agent.query(token)
         assert exhausted.status_code == 502, exhausted.text
         assert agent.query(token, spec={}).status_code == 502
-        return "查询已结束"
+        return text_answer("查询已结束")
 
     assert agent.query("turn_invalid").status_code == 404
     response = agent.ask(analyze)
@@ -177,7 +224,7 @@ def test_call_ids_are_unique_within_a_grant_for_standard_and_pi_clients(agent):
         pi = tool_result(agent.query(token, call_id="pi-call", spec={}))
         assert agent.query(token, call_id="pi-call", spec={}).status_code == 502
         assert standard["query_run_id"] != pi["query_run_id"]
-        return f"论文共 {standard['metric_refs']['paper_record_count']} 篇。"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
@@ -196,7 +243,7 @@ def test_transient_turn_retry_revokes_old_grant_and_only_persists_final_attempt(
         run_ids.append(tool_result(preview)["query_run_id"])
         if len(tokens) == 1 or exhausted:
             raise PlannerUnavailableError("连接中断", retry_after_seconds=2)
-        return f"论文共 [{run_ids[-1]}:paper_record_count] 篇。"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze)
     assert len(set(tokens)) == len(set(run_ids)) == 2
@@ -237,8 +284,19 @@ def test_fatal_turn_failures_skip_retry(agent, change):
     assert_persisted(agent, turns=0, runs=0)
 
 
-def test_view_change_rolls_back_before_retrying(agent):
+def test_tool_result_is_final_and_history_never_requeries(agent, monkeypatch):
+    from app.teacher_agent import conversation, query_runs
+
     run_ids = []
+    original = conversation.materialize
+    calls = []
+
+    def count(*args, **kwargs):
+        calls.append(kwargs["run_id"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(conversation, "materialize", count)
+    monkeypatch.setattr(query_runs, "materialize", count)
 
     def analyze(token):
         response = agent.query(token, spec={
@@ -249,13 +307,69 @@ def test_view_change_rolls_back_before_retrying(agent):
             with agent.sessions.begin() as session:
                 profile = session.scalar(select(StudentProfile).where(StudentProfile.user_id == agent.ids["student1"]))
                 profile.major = "新专业"
-        return f"论文共 [{run_ids[-1]}:paper_record_count] 篇。"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
-    assert len(run_ids) == 2
-    assert response.json()["turn"]["run_ids"] == [run_ids[-1]]
-    assert response.json()["result"]["portrait"]["major"] == "新专业"
+    result = response.json()["result"]
+    assert run_ids == [result["query_run_id"]]
+    assert result["portrait"]["major"] != "新专业"
+    assert agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}").json()["latest_result"] == result
+    assert agent.teacher.get(f"{ROOT}/runs/{run_ids[0]}").json() == result
+    assert agent.ask(lambda _: pytest.fail("idempotent replay called agent")).json()["result"] == result
+    assert calls == run_ids
+    assert_persisted(agent, turns=1, runs=1)
+    fresh = agent.ask(analyze, key="fresh", version=1)
+    assert fresh.json()["result"]["portrait"]["major"] == "新专业"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("invalid", [{"summary": None}, {"status": "chat_reply", "summary": None}])
+def test_unreadable_saved_result_never_falls_back_to_a_fresh_query(agent, invalid):
+    def analyze(token):
+        tool_result(agent.query(token, spec={}))
+        return fact_answer("paper_record_count")
+
+    response = agent.ask(analyze)
+    run_id = response.json()["result"]["query_run_id"]
+    with agent.sessions.begin() as session:
+        run = session.get(QueryRun, run_id)
+        run.result = {**run.result, **invalid}
+    assert agent.teacher.get(f"{ROOT}/runs/{run_id}").status_code == 404
+    detail = agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}")
+    assert detail.status_code == 200
+    assert detail.json()["latest_result"] is None
+    assert_persisted(agent, turns=1, runs=1)
+
+
+def test_stop_during_final_transaction_cannot_cancel_a_committing_turn(agent, monkeypatch):
+    from app.teacher_agent import conversation
+    from app.teacher_agent.turn_control import current_turn
+
+    started = Event()
+    original = conversation.save_result
+
+    def stop(control):
+        started.set()
+        return control.update("stop")
+
+    def race(*args, **kwargs):
+        nonlocal stopping
+        stopping = pool.submit(stop, current_turn.get())
+        assert started.wait(2)
+        return original(*args, **kwargs)
+
+    def analyze(token):
+        tool_result(agent.query(token, spec={}))
+        return fact_answer("paper_record_count")
+
+    stopping = None
+    monkeypatch.setattr(conversation, "save_result", race)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        response = agent.ask(analyze)
+        assert response.status_code == 200, response.text
+        with pytest.raises(ConcurrencyConflictError):
+            stopping.result(timeout=2)
     assert_persisted(agent, turns=1, runs=1)
 
 
@@ -270,14 +384,14 @@ def test_ambiguous_commit_uses_receipt_before_retrying(agent, monkeypatch):
     def analyze(token):
         preview = agent.query(token, spec={})
         run_ids.append(tool_result(preview)["query_run_id"])
-        return f"论文共 [{run_ids[-1]}:paper_record_count] 篇。"
+        return fact_answer("paper_record_count")
 
     monkeypatch.setattr(TeacherQueryEngine, "_write_once", lose_commit_acknowledgment)
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
     assert len(run_ids) == 1
     assert response.json()["turn"]["run_ids"] == run_ids
-    assert response.json()["analysis"] is None
+    assert response.json()["turn"]["answer"]["blocks"][0]["metric"] == "paper_record_count"
     assert_persisted(agent, turns=1, runs=1)
 
 
@@ -296,14 +410,14 @@ def test_duplicate_name_has_zero_cards_and_only_visible_candidates(agent):
         assert {candidate["student_id"] for candidate in view["clarification"]["student_candidates"]} == {
             agent.ids["student1"], agent.ids["student2"],
         }
-        return "我已经自行选择了学生"
+        return text_answer("请选择学生。", "clarification")
 
     response = agent.ask(analyze, message="查看同名学生的画像")
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["result"]["status"] == "clarification_needed"
     assert body["results"] == body["turn"]["run_ids"] == []
-    assert body["analysis"] is None and body["result"]["query_run_id"] is None
+    assert body["result"]["query_run_id"] is None
     assert {candidate["student_id"] for candidate in body["result"]["clarification"]["student_candidates"]} == {
         agent.ids["student1"], agent.ids["student2"],
     }
@@ -313,7 +427,8 @@ def test_duplicate_name_has_zero_cards_and_only_visible_candidates(agent):
         result = agent.query(token, spec={
             "operation": "portrait", "filters": [{"field": "student_id", "value": agent.ids["student2"]}],
         })
-        return f"论文共 {tool_result(result)['metric_refs']['paper_record_count']} 篇。"
+        assert tool_result(result)["run"] == "r1"
+        return fact_answer("paper_record_count")
 
     selected = agent.ask(choose, key="choice", version=1, message=f"查看 {agent.ids['student2']} 的画像")
     assert selected.status_code == 200, selected.text
@@ -352,7 +467,7 @@ def test_explicit_scoped_candidate_id_can_be_queried_in_same_turn(agent, argumen
         assert tool_result(portrait(unrelated_id)) == clarification
         view = tool_result(portrait(chosen_id))
         assert view["portrait"]["student_id"] == chosen_id
-        return f"论文共 {view['metric_refs']['paper_record_count']} 篇。"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze, message=f"查看{duplicate_name}的画像")
     assert response.status_code == 200, response.text
@@ -362,14 +477,19 @@ def test_explicit_scoped_candidate_id_can_be_queried_in_same_turn(agent, argumen
     assert {candidate["student_id"] for candidate in body["turn"]["clarification"]["student_candidates"]} == {
         agent.ids["student1"], agent.ids["student2"],
     }
+    history = agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}").json()
+    assert history["turns"][0]["clarification"] == body["turn"]["clarification"]
     assert_persisted(agent, turns=1, runs=1)
     with agent.sessions() as session:
         turn = session.get(QueryConversation, agent.conversation).turns_json[0]
         assert duplicate_name not in turn["user_message"]
         assert set(turn) == {
             "id", "turn_index", "input_mode", "user_message", "resolved_query_spec",
-            "planner_trace", "status", "run_ids", "created_at",
+            "planner_trace", "status", "run_ids", "created_at", "answer", "candidate_tokens", "selection_query",
         }
+        assert len(set(turn["candidate_tokens"])) == 2
+        assert not set(turn["candidate_tokens"]).intersection(agent.ids.values())
+        assert turn["selection_query"]["filters"][0]["value"] == "selected-student"
         assert session.scalar(select(QueryRun)).applied_query["filters"] == [
             {"field": "student_id", "operator": "eq", "value": chosen_id},
         ]
@@ -393,14 +513,14 @@ def test_clarification_preserves_preceding_successful_query(agent):
         clarification = tool_result(second)
         assert clarification["code"] == "CLARIFICATION_NEEDED"
         assert tool_result(agent.query(token, spec={"page_size": 10})) == clarification
-        return f"论文共 [{run_ids[0]}:paper_record_count] 篇。"
+        return fact_answer("paper_record_count")
 
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["turn"]["run_id"] == run_ids[0] and body["turn"]["run_ids"] == run_ids
     assert len(body["results"]) == 1 and body["result"] == body["results"][0]
-    assert body["analysis"]
+    assert body["turn"]["answer"]["blocks"][0]["run"] == "r1"
     assert {candidate["student_id"] for candidate in body["turn"]["clarification"]["student_candidates"]} == {
         agent.ids["student1"], agent.ids["student2"],
     }
@@ -413,23 +533,112 @@ def test_clarification_preserves_preceding_successful_query(agent):
         assert turn["run_ids"] == run_ids
 
 
-@pytest.mark.parametrize(("text", "message"), [
-    ("您想查看今年还是去年的论文？", "您想查看今年还是去年的论文？"),
-    ("请联系校外学生李四。", "请明确查询范围或选择学生。"),
-    ("论文" * 200 + "？", "请明确查询范围或选择学生。"),
+@pytest.mark.parametrize(("kind", "text", "status"), [
+    ("clarification", "您想查看今年还是去年的论文？", "clarification_needed"),
+    ("unsupported", "目前无法查询这个范围。", "unsupported_domain"),
+    ("answer", "可以先看 2026 年，再比较两个学期。", "chat_reply"),
 ])
-def test_zero_call_clarification_uses_only_bounded_safe_planner_text(agent, text, message):
-    response = agent.ask(lambda _: text)
+def test_zero_call_answer_keeps_literal_text_only_in_immediate_response(agent, kind, text, status):
+    response = agent.ask(lambda _: text_answer(text, kind))
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["results"] == body["turn"]["run_ids"] == []
-    assert body["analysis"] is None and body["result"]["query_run_id"] is None
-    assert body["result"]["clarification"]["message"] == body["turn"]["clarification"]["message"] == message
-    replay = agent.ask(lambda _: pytest.fail("clarification replay called the model")).json()
+    assert body["result"]["query_run_id"] is None
+    assert body["result"]["status"] == status
+    answer = body["turn"]["answer"]
+    assert answer["kind"] == kind
+    assert answer["blocks"][0]["text"] == text
+    assert body["turn"]["answer_error"] is None
+    replay = agent.ask(lambda _: pytest.fail("replay called the model")).json()
     assert replay["turn"]["id"] == body["turn"]["id"]
     assert replay["turn"]["run_id"] is None and replay["turn"]["run_ids"] == replay["results"] == []
-    assert replay["analysis"] is None and replay["analysis_notice"] is None
+    assert replay["turn"]["answer"] is None
+    assert text not in json.dumps(replay, ensure_ascii=False)
     assert_persisted(agent, turns=1, runs=0)
+
+
+@pytest.mark.parametrize("invalid", [
+    pytest.param('{"analysis":"旧格式"}', id="legacy"),
+    pytest.param(text_answer("文" * 4001, "clarification"), id="oversized"),
+    pytest.param(text_answer("问题\x00", "clarification"), id="control-character"),
+])
+def test_invalid_output_without_results_exhausts_retry_and_rolls_back(agent, invalid):
+    response = agent.ask(lambda _: invalid)
+    assert response.status_code == 502
+    assert response.json()["code"] == "INVALID_PLANNER_OUTPUT"
+    assert len(agent.requests) == 2
+    assert agent.requests[0].feedback is None and agent.requests[1].feedback
+    assert "无可用 run" in agent.requests[1].feedback and "blocks" in agent.requests[1].feedback
+    assert_persisted(agent, turns=0, runs=0)
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_unanswered_query_retries_with_a_fresh_grant_and_no_extra_history(agent, follow_up):
+    def overview(token):
+        view = tool_result(agent.query(token, name="summarize_papers", year=2026))
+        assert view["run"] == "r1"
+        return fact_answer("paper_record_count")
+
+    if follow_up:
+        assert agent.ask(overview).status_code == 200
+    tokens = []
+
+    def followup(token):
+        tokens.append(token)
+        if len(tokens) == 1:
+            return '{"analysis":"已查看。","views":[]}'
+        assert agent.query(tokens[0], spec={}).status_code == 404
+        view = tool_result(agent.query(token, name="list_papers", year=2026, publication_status="published"))
+        assert view["run"] == "r1"
+        return fact_answer("paper_record_count")
+
+    message = "已发表的是哪几篇？" if follow_up else "请列出今年已发表的论文。"
+    reply = agent.ask(followup, key="followup", message=message, version=int(follow_up))
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["result"]["status"] == "ok"
+    assert len(set(tokens)) == 2
+    expected = 2 if follow_up else 1
+    assert_persisted(agent, turns=expected, runs=expected)
+
+
+@pytest.mark.parametrize("choose_earlier", [False, True])
+def test_selected_student_uses_only_current_or_explicit_query_context(agent, choose_earlier):
+    students = [agent.ids["student1"], agent.ids["student2"]]
+
+    def compare(token):
+        missing = tool_result(agent.query(token, name="list_papers", student_id="selected-student"),
+                              is_error=True)
+        assert missing["code"] == "RETRYABLE_TOOL_INPUT"
+        for student in students:
+            tool_result(agent.query(token, name="list_papers", student_id=student))
+        return fact_answer("paper_record_count", "paper_record_count")
+
+    initial = agent.ask(compare, message="比较演示学生一和演示学生二的论文")
+    assert initial.status_code == 200, initial.text
+    first, second = initial.json()["turn"]["run_ids"]
+    other = post(agent.teacher, CONVERSATIONS, {}).json()["id"]
+    body = question("看看他的申请", 0)
+    body["input"]["context_run_id"] = first
+    assert post(agent.teacher, f"{CONVERSATIONS}/{other}/turns", body).status_code == 404
+    assert len(agent.requests) == 1
+
+    def followup(token):
+        view = tool_result(agent.query(token, name="summarize_scholarships", student_id="selected-student"))
+        assert view["run"] == "r1"
+        return fact_answer("application_count")
+
+    response = agent.ask(followup, key="next", message="看看他的申请", version=1,
+                         context_run_id=first if choose_earlier else None)
+    assert response.status_code == 200, response.text
+    expected = students[0 if choose_earlier else 1]
+    assert response.json()["result"]["applied_query"]["filters"][0]["value"] == expected
+    request = agent.requests[-1]
+    assert request.previous_spec.filters[0].value == "selected-student"
+    entry, = request.history
+    assert len(entry["queries"]) == 2
+    assert all(q["filters"][0]["value"] == "selected-student" for q in entry["queries"])
+    serialized = json.dumps(entry, ensure_ascii=False)
+    assert all(value not in serialized for value in [*students, first, second, "演示学生一", "演示学生二"])
 
 
 def test_multiple_tool_queries_have_one_turn_and_no_reusable_grant(agent):
@@ -440,9 +649,14 @@ def test_multiple_tool_queries_have_one_turn_and_no_reusable_grant(agent):
         for year in (2026, 2025):
             response = agent.query(token, spec={"time_range": {"from": f"{year}-01-01", "to": f"{year}-12-31"}})
             view = tool_result(response)
-            assert set(view) >= {"query_run_id", "metrics", "metric_refs", "items"}
+            assert set(view) >= {"query_run_id", "metrics", "run", "items"}
+            assert "metric_refs" not in view
+            assert view["run"] == f"r{len(run_ids) + 1}"
+            assert view["metrics"]["paper_record_count"] == 0
             run_ids.append(view["query_run_id"])
-        return f"本期论文共 [{run_ids[0]}:paper_record_count] 篇，上期共 [{run_ids[1]}:paper_record_count] 篇。"
+        output = json.loads(fact_answer("paper_record_count", "paper_record_count"))
+        output["blocks"].append({"type": "Inference", "runs": ["r1", "r2"], "text": "建议比较两个学期。"})
+        return json.dumps(output)
 
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
@@ -450,7 +664,12 @@ def test_multiple_tool_queries_have_one_turn_and_no_reusable_grant(agent):
     assert body["turn"]["run_ids"] == run_ids
     assert [result["query_run_id"] for result in body["results"]] == run_ids
     assert body["result"] == body["results"][-1]
-    assert body["analysis"] and "0" in body["analysis"]
+    assert {"analysis", "analysis_notice", "visual"}.isdisjoint(body)
+    facts = body["turn"]["answer"]["blocks"]
+    assert facts[-1] == {"type": "Inference", "runs": ["r1", "r2"], "text": "建议比较两个学期。"}
+    assert [(block["run"], block["metric"]) for block in facts[:-1]] == [
+        ("r1", "paper_record_count"), ("r2", "paper_record_count"),
+    ]
     assert agent.query(tokens[0], spec={}).status_code == 404
     invalid_after_revoke = agent.query(tokens[0], spec={}, patch={})
     assert invalid_after_revoke.status_code == 404
@@ -460,8 +679,11 @@ def test_multiple_tool_queries_have_one_turn_and_no_reusable_grant(agent):
         session.get(QueryRun, run_ids[1]).created_at = "2000-01-01"
     replay = agent.ask(lambda _: pytest.fail("duplicate model call")).json()
     assert replay["turn"]["run_ids"] == run_ids
+    assert replay["turn"]["answer"]["blocks"] == facts[:-1]
     history = agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}").json()
     assert len(history["turns"]) == 1
+    assert history["turns"][0]["answer"] == replay["turn"]["answer"]
+    assert "建议比较两个学期。" not in json.dumps([history, replay], ensure_ascii=False)
     assert [item["query_run_id"] for item in history["latest_results"]] == run_ids
     assert agent.clients["manager"].get(f"{ROOT}/runs/{run_ids[0]}").status_code == 404
     drill = post(agent.teacher, f"{CONVERSATIONS}/{agent.conversation}/turns", {
@@ -485,17 +707,79 @@ def test_failed_agent_turn_rolls_back_calls_and_caps_queries(agent):
     assert_persisted(agent, turns=0, runs=0)
 
 
-def test_unverified_analysis_keeps_verified_cards(agent):
+@pytest.mark.parametrize("invalid", [
+    "导师组已发表 99999 篇论文",
+    '{"blocks":[{"type":"Fact","run":"r1","metric":"paper_record_count","value":99999}]}',
+])
+def test_invalid_answer_keeps_only_final_verified_results(agent, invalid):
+    runs = []
+
     def analyze(token):
-        tool_result(agent.query(token, spec={}))
-        return "导师组已发表 99999 篇论文"
+        runs.append(tool_result(agent.query(token, spec={}))["query_run_id"])
+        return invalid
 
     response = agent.ask(analyze)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["analysis"] is None and body["analysis_notice"]
+    assert len(runs) == len(agent.revisions) == 1
+    _, rejected, error, available = agent.revisions[0]
+    assert rejected == invalid and error
+    assert available[0]["run"] == "r1"
+    assert available[0]["metrics"]["paper_record_count"] == 0
+    assert body["turn"]["run_ids"] == runs
+    assert body["turn"]["answer"] is None and body["turn"]["answer_error"]
+    assert "99999" not in response.text
+    replay = agent.ask(lambda _: pytest.fail("replay called planner")).json()
+    assert replay["turn"]["answer_error"] == body["turn"]["answer_error"]
+    assert_persisted(agent, turns=1, runs=1)
     assert len(body["results"]) == 1
     assert body["results"][0]["query_run_id"] == body["turn"]["run_ids"][0]
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_answer_revision_reuses_verified_query_and_rechecks_scope(agent, monkeypatch, revoke):
+    runs = []
+
+    def analyze(token):
+        runs.append(tool_result(agent.query(token, spec={}))["query_run_id"])
+        return "{}"
+
+    def revise(self, question, rejected, error, available):
+        assert rejected == "{}" and error and available[0]["run"] == "r1"
+        if revoke:
+            with agent.sessions.begin() as session:
+                link = session.scalar(select(Supervision).where(Supervision.teacher_id == agent.ids["teacher"]))
+                link.valid_to = "2000-01-01"
+        return fact_answer("paper_record_count")
+
+    monkeypatch.setattr(_ConfiguredPlanner, "revise", revise)
+    response = agent.ask(analyze)
+    assert len(runs) == 1
+    if revoke:
+        assert response.status_code == 409
+        assert_persisted(agent, turns=0, runs=0)
+    else:
+        assert response.status_code == 200
+        assert response.json()["turn"]["run_ids"] == runs
+        assert response.json()["turn"]["answer"]["blocks"][0]["metric"] == "paper_record_count"
+        assert_persisted(agent, turns=1, runs=1)
+
+
+@pytest.mark.parametrize("change", ["identifier", "value", "dropped", "none"])
+def test_runtime_receipts_match_authorized_calls(agent, change):
+    def analyze(token):
+        view = tool_result(agent.query(token, name="summarize_papers", year=2026))
+        if change == "identifier":
+            view["query_run_id"] = str(uuid4())
+        if change == "value":
+            view["metrics"]["paper_record_count"] = 12345
+        agent.requests[-1].verify_receipts([] if change == "dropped" else [view])
+        return fact_answer("paper_record_count")
+
+    response = agent.ask(analyze)
+    assert response.status_code == (200 if change == "none" else 502)
+    expected = int(change == "none")
+    assert_persisted(agent, turns=expected, runs=expected)
 
 
 def test_tool_portrait_respects_live_teacher_scope(agent):
@@ -508,7 +792,7 @@ def test_tool_portrait_respects_live_teacher_scope(agent):
         response = portrait(agent.ids["student1"])
         view = tool_result(response)
         assert view["portrait"]["student_id"] == agent.ids["student1"]
-        return f"可以打开学生画像核对归档材料 [{view['query_run_id']}]。"
+        return json.dumps({"surfaces": [{"component": "Portrait", "run": view["run"]}]})
 
     assert agent.ask(analyze).status_code == 200
 
@@ -522,19 +806,20 @@ def test_revocation_and_expiry_invalidate_live_callbacks(agent, clock):
         assert agent.query(token, spec={"filters": [
             {"field": "student_name", "value": "未登记合成学生"},
         ]}).status_code == 409
-        return "查询已结束"
+        return text_answer("查询已结束")
 
     assert agent.ask(analyze).status_code == 409
 
     def expire(token):
-        first = agent.query(token, spec={})
-        view = tool_result(first)
+        assert tool_result(agent.query(token, spec={}))["run"] == "r1"
+        clock.now += 60
+        assert tool_result(agent.query(token, spec={}))["run"] == "r2"
         clock.now += 60
         assert agent.query(token, spec={}).status_code == 404
-        return f"本轮结果见卡片 [{view['query_run_id']}]。"
+        return fact_answer("paper_record_count", "paper_record_count")
 
     assert agent.ask(expire, key="expired").status_code == 200
-    assert_persisted(agent, turns=1, runs=1)
+    assert_persisted(agent, turns=1, runs=2)
 
 
 def test_grant_store_serializes_claims_and_keeps_expired_results_for_owner():

@@ -1,14 +1,16 @@
 """Exercise achievement queries through the same conversations and replay API as papers."""
 
-from datetime import date
+import json
 
 import pytest
 
-from app.teacher_agent.planner import PlanRequest, _validate
+from app.teacher_agent.mcp_tools import parse_tool
 from test_dsh_achievement_queries import archive, fixture_form, submit_record
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT
-from test_teacher_agent_tools import agent, assert_persisted, clock, tool_result
-from test_workflow import env
+import test_teacher_agent_tools as tools
+from test_teacher_agent_tools import assert_persisted, tool_result
+
+agent, clock, env = tools.agent, tools.clock, tools.env
 
 
 @pytest.mark.parametrize("domain,tool,path,proof,message,date_field", [
@@ -32,13 +34,14 @@ def test_achievement_chat(env, agent, domain, tool, path, proof, message, date_f
     def ask(text, index, name, **arguments):
         def analyze(token):
             view = tool_result(agent.query(token, name=name, **arguments))
-            return f"查询结果见 [{view['query_run_id']}]。"
+            return json.dumps({"blocks": [{"type": "Text", "text": "查询结果", "runs": [view["run"]]}]})
 
         response = agent.ask(analyze, key=f"turn-{index}", message=text, version=index)
         assert response.status_code == 200, response.text
         body = response.json()
         card, = body["results"]
-        assert body["analysis"] == f"查询结果见 [{card['query_run_id']}]。"
+        assert body["turn"]["answer"]["blocks"] == [{"type": "Text", "text": "查询结果", "runs": ["r1"]}]
+        assert body["turn"]["run_ids"] == [card["query_run_id"]]
         return card
 
     assert ask(message, 0, tool, **filters)["pagination"]["total"] == 0
@@ -69,10 +72,8 @@ def test_achievement_chat(env, agent, domain, tool, path, proof, message, date_f
 
 
 def test_explicit_date_range_and_grade_are_preserved():
-    request = PlanRequest("查询2026年已录用论文", None, date(2026, 10, 20))
     spec = {"domain": "paper", "filters": [{"field": "year", "value": "2026级"}]}
     spec["time_range"] = {"from": "2026-01-01", "to": "2026-10-20", "field": "status_date"}
-    request = PlanRequest("查询2026级学生2026年论文", None, request.today)
-    result = _validate({"action": "replace", "spec": spec}, request)
-    assert result.spec.time_range.date_to == "2026-10-20"
-    assert result.spec.filters[0].value == "2026级"
+    _, result = parse_tool("query_papers", {"spec": spec})
+    assert result.time_range.date_to == "2026-10-20"
+    assert result.filters[0].value == "2026级"

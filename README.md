@@ -340,11 +340,13 @@ python -m app.worker
 | 配置项 | 用途 |
 | --- | --- |
 | `REVIEW_WORKFLOW=agent` | 使用 Agent 自动通过与异常分流流程 |
+| `AI_MODE=pi` 或 `AI_MODE=dsh` | 部署时选定 Pi RPC 或 DSH ACP，教师对话和材料审核使用同一模型连接。见 [安装说明](docs/AI接入说明.md#教师助手接入运行引擎) 和 [业务验收](docs/统一Harness验收.md) |
+| `AI_API` | 共享模型协议，默认为 `openai-completions` |
 | `AI_MODE=agent` | 连接实现项目 `/review` 协议的独立 Agent 服务 |
 | `AI_MODE=chat` | 使用兼容 Chat Completions 的模型服务 |
 | `AI_MODE=rules` | 仅执行本地解析及规则检查，不调用语言模型 |
 | `AI_BASE_URL` | 管理员配置的服务基础地址，不从学生材料读取 |
-| `AI_MODEL` | `chat` 模式使用的模型名称 |
+| `AI_MODEL` | `chat`、`pi` 或 `dsh` 模式使用的模型名称 |
 | `AI_API_KEY` | 服务密钥，按实际服务要求配置 |
 | `AI_ALLOW_INTERNAL_HTTP=1` | 经确认需要使用内网 HTTP 接口时启用 |
 | `DATABASE_URL` | 数据库连接地址；本地默认 SQLite |
@@ -403,6 +405,8 @@ AI_API_KEY=your-local-secret
 ```
 
 再次备份时使用新的目录名。备份工具保存数据库和数据库引用的附件，并校验哈希。恢复命令只写入新的隔离目录，不会替换正在运行的数据库。
+
+启用教师助手后，备份会包含已提交的原生对话，可能含学生资料与查询历史。请按业务数据库的权限要求保管。
 
 **该备份包不包含 `.env`、明文初始密码文件和整个 `output` 目录**，这些文件需要按实际需要单独妥善保存。生产 PostgreSQL／对象存储恢复仍需单独设计与演练。
 

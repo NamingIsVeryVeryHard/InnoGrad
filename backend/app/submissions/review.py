@@ -8,7 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..assessments.rules import ASSESSMENT_KINDS
 from ..materials.parsing import parse_file
-from ..model_client.requests import SEMANTIC_REVIEW_MODES, request_submission_review
+from ..model_client.requests import (
+    NATIVE_REVIEW_MODES,
+    SEMANTIC_REVIEW_MODES,
+    request_submission_review,
+)
 from ..ocr.client import OCR_BUDGET_SECONDS
 from .forms import missing_review_fields
 
@@ -263,8 +267,10 @@ def invoke_model(config, payload, *, annual_files=None):
                 "每个已有 rule_id 只输出一次。优先对照同一事实的全部候选原文，区分其他记录与证据冲突。"
                 "无充分支持时保留疑点，不以批次筛选结果替代原件。"
             )
-    elif config["mode"] == "innoagent" and payload.get("kind") == "annual":
+    elif config["mode"] in NATIVE_REVIEW_MODES and payload.get("kind") == "annual":
         instruction = _ANNUAL_REVIEW
+    elif config["mode"] in ("pi", "dsh"):
+        instruction += "证据只填原文行的 source_id，由服务器回填原句和位置。输出单个 JSON 对象。解释直接说明差异，避免在字符串里使用引号。"
     result = request_submission_review(config, instruction, payload)
     blocks = payload["blocks"]
     block_file_ids = {block["file_id"] for block in blocks}
@@ -725,14 +731,20 @@ def analyze(pack, config, root, progress=None):
             ).model_dump()
         )
     if config["mode"] != "rules" and not is_assessment:
-        native = config["mode"] == "innoagent"
+        native = config["mode"] in NATIVE_REVIEW_MODES
         if native:
             deadline = time.monotonic() + config["timeout_seconds"]
         if annual or (native and kind != "annual"):
             batches = _source_batches(blocks)
             output_schema = _SourceAgentResult.model_json_schema()
             if not annual:
-                output_schema["$defs"]["_SourceAgentCheck"]["properties"].pop("issue_kind")
+                fields = output_schema["$defs"]["_SourceAgentCheck"]["properties"]
+                fields.pop("issue_kind")
+                if config["mode"] in ("pi", "dsh"):
+                    fields["evidence"]["items"] = {"$ref": "#/$defs/_SourceSelection"}
+                    selection = output_schema["$defs"]["_SourceSelection"]
+                    selection["properties"] = {"source_id": selection["properties"]["source_id"]}
+                    output_schema["$defs"].pop("Evidence")
         else:
             batches = review_batches(blocks, part_limit=4000 if native else 60000)
             output_schema = AgentResult.model_json_schema()
