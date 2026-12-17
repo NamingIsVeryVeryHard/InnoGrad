@@ -83,7 +83,8 @@ class ReceiptTrace:
             if identifiers:
                 self.valid &= all(identifiers) and run_id(packet.get('result')) in identifiers
             else:
-                self.valid &= self.suite == 'agent' and bool(packet.get('turn', {}).get('answer'))
+                chat = self.suite == 'rpc' and len(self.turns) in (2, 3)
+                self.valid &= (self.suite == 'agent' or chat) and bool(packet.get('turn', {}).get('answer'))
             self.valid &= self.pending == identifiers == packet.get('turn', {}).get('run_ids')
             self.committed.update(identifiers)
         elif natural:
@@ -120,8 +121,8 @@ class ReceiptTrace:
         if self.invalid_receipt:
             passed = self.valid and self.injected and not self.receipts and self.turns == [(502, "INVALID_PLANNER_OUTPUT")]
         elif self.suite == 'rpc':
-            passed = (self.valid and not self.pending and self.query_turns == 1 and self.receipts > 0
-                      and self.turns == [(200, None), (409, "TURN_CANCELLED")])
+            passed = (self.valid and not self.pending and self.query_turns == 3 and self.receipts > 0
+                      and self.turns == [(200, None), (409, "TURN_CANCELLED"), (200, None), (200, None)])
         elif self.suite == 'agent':
             rows = self.output / 'turns.jsonl'
             completed = [json.loads(line) for line in rows.read_text().splitlines()] if rows.exists() else []

@@ -166,7 +166,7 @@ def _prompt(request: PlanRequest) -> str:
     }
     return (
         f"最多 {budget.max_queries} 次成功查询，最多纠错 {budget.max_tool_retries} 次。"
-        "请先决定是否需要业务数据。若需要，立即调用工具，收到本轮结果后再生成最终答复。"
+        "按需调用工具。无论是否调用工具，最终消息只写一个 AgentAnswer JSON 对象。"
         "\n"
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )

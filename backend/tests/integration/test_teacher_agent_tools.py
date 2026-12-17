@@ -110,11 +110,29 @@ def test_shared_catalog_and_separate_authorizations(agent):
         headers = {"Authorization": f"Bearer {token}"}
         return rpc(agent.teacher, "tools/list", headers=headers).json()["result"]["tools"]
 
-    assert tool_result(agent.query(login, spec={}))["status"] == "ok"
+    legacy = {"filters": [{"field": "year", "value": "2026"}]}
+    public = tool_result(agent.query(login, spec=legacy))
+    assert public["applied_query"]["filters"][0]["value"] == "2026级"
     tokens = []
     def analyze(token):
         tokens.append(token)
-        assert listing(token) == listing(login)
+        tools = {tool["name"]: tool for tool in listing(token)}
+        public = {tool["name"]: tool for tool in listing(login)}
+        def filter_fields(tool):
+            schema = tool["inputSchema"]
+            spec = schema["properties"]["spec"]["$ref"].split("/")[-1]
+            return schema["$defs"][spec]["properties"]["filters"]["items"]["discriminator"]["mapping"].keys()
+
+        agent_fields = filter_fields(tools.pop("query_papers"))
+        public_fields = filter_fields(public.pop("query_papers"))
+        assert agent_fields - public_fields == {"grade"}
+        assert public_fields - agent_fields == {"year"}
+        for name in ("list_papers", "summarize_papers"):
+            internal = tools.pop(name)["inputSchema"]["properties"]
+            external = public.pop(name)["inputSchema"]["properties"]
+            assert internal.keys() - external.keys() == {"title_contains"}
+            assert external.keys() - internal.keys() == {"keyword"}
+        assert tools == public
         headers = {"Authorization": f"Bearer {token}"}
         assert agent.teacher.get("/api/v1/files/unused/download", headers=headers).status_code == 401
         view = tool_result(agent.query(token, name="summarize_papers"))
@@ -132,6 +150,35 @@ def test_shared_catalog_and_separate_authorizations(agent):
         assert replay["applied_query"] == result["applied_query"]
     assert agent.query(tokens[0], name="list_competitions").status_code == 404
     assert_persisted(agent, turns=1, runs=4)
+
+
+def test_paper_calendar_range_and_grade_are_independent(agent):
+    dates = {"from": "2026-01-01", "to": "2026-12-31", "field": "publication_date"}
+
+    def analyze(token):
+        failure = agent.query(token, spec={"filters": [{"field": "year", "value": "2026"}]})
+        error = tool_result(failure, is_error=True)
+        assert error["code"] == "RETRYABLE_TOOL_INPUT"
+        assert "time_range" in error["message"] and "grade" in error["message"]
+        spec = {"time_range": dates, "filters": [{"field": "grade", "operator": "in", "value": ["2023级", "2024级"]}],
+                "group_by": ["grade"], "sort": {"field": "grade"}}
+        receipt = tool_result(agent.query(token, spec=spec))
+        assert receipt["run"] == "r1"
+        scope = receipt["applied_query"]
+        assert scope["time_range"] == dates
+        assert scope["filters"] == spec["filters"]
+        assert scope["group_by"] == ["grade"]
+        assert scope["sort"]["field"] == "grade"
+        return fact_answer("paper_record_count")
+
+    response = agent.ask(analyze)
+    assert response.status_code == 200, response.text
+    query = response.json()["result"]["applied_query"]
+    assert query["time_range"] == dates
+    assert query["filters"] == [{"field": "year", "operator": "in", "value": ["2023级", "2024级"]}]
+    assert query["group_by"] == ["year"]
+    assert query["sort"]["field"] == "year"
+    assert_persisted(agent, turns=1, runs=1)
 
 
 def test_tool_input_correction_does_not_inherit_last_query(agent):
@@ -734,6 +781,42 @@ def test_invalid_answer_keeps_only_final_verified_results(agent, invalid):
     assert_persisted(agent, turns=1, runs=1)
     assert len(body["results"]) == 1
     assert body["results"][0]["query_run_id"] == body["turn"]["run_ids"][0]
+
+
+def test_query_retry_still_allows_one_tool_free_answer_repair(agent, monkeypatch):
+    calls, revisions = [], []
+
+    def analyze(token):
+        if len(agent.requests) == 1:
+            raise PlannerUnavailableError("连接提前断开")
+        calls.append(tool_result(agent.query(token, name="summarize_papers", year=2026))["query_run_id"])
+        return '{"blocks":[{"type":"Text","text":"已收到"}]}],"surfaces":[]}'
+
+    def revise(self, question, rejected, error, available):
+        revisions.append(available)
+        return fact_answer("paper_record_count")
+
+    monkeypatch.setattr(_ConfiguredPlanner, "revise", revise)
+    response = agent.ask(analyze)
+    assert response.status_code == 200, response.text
+    assert len(agent.requests) == 2 and len(calls) == len(revisions) == 1
+    assert response.json()["turn"]["run_ids"] == calls
+    assert response.json()["turn"]["answer_error"] is None
+    assert_persisted(agent, turns=1, runs=1)
+
+
+@pytest.mark.parametrize(("invalid", "notice"), [
+    ('{"blocks": []}]}', "回答格式有误"),
+    (fact_answer("paper_record_count").replace("r1", "r9"), "回答引用"),
+])
+def test_answer_error_identifies_what_failed_without_invalidating_query(agent, invalid, notice):
+    def analyze(token):
+        tool_result(agent.query(token, spec={}))
+        return invalid
+
+    body = agent.ask(analyze).json()
+    assert notice in body["turn"]["answer_error"]
+    assert body["result"]["status"] == "ok"
 
 
 @pytest.mark.parametrize("revoke", [False, True])

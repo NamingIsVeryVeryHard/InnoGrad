@@ -109,7 +109,7 @@ function ResultView({ node }) {
 }
 
 function View({ props, buildChild }) {
-  const { nodes, onAsk, submit } = useContext(TurnData);
+  const { nodes, submit } = useContext(TurnData);
   const node = nodes[props.index];
   const { component, text, result } = node;
   const children = props.children?.map((id) => (
@@ -138,18 +138,7 @@ function View({ props, buildChild }) {
         text && <h3>{text}</h3>
       )}
       {children}
-      {result && (
-        <>
-          <ResultView node={node} />
-          <button
-            type="button"
-            className="ask-run"
-            onClick={() => onAsk(result, node)}
-          >
-            引用追问
-          </button>
-        </>
-      )}
+      {result && <ResultView node={node} />}
     </div>
   );
 }

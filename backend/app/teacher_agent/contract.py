@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated, Any, Final, Literal, Union, get_args
+from typing import Annotated, Any, Final, Literal, TypeVar, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_serializer, field_validator, model_validator
 
@@ -47,9 +47,11 @@ PAPER_STATUS_DATE_FIELD: Final[dict[PublicationStatus, PaperExplicitDateField]] 
     "published": "publication_date",
 }
 
-PaperGroupByField = Literal["publication_status", "review_status", "degree", "major", "year", "stage"]
+PaperGroupDimension = Literal["publication_status", "review_status", "degree", "major"]
+PaperGroupByField = Literal[PaperGroupDimension, "year", "stage"]
 PaperDistinctSubject = Literal["paper_record", "student"]
-PaperSortField = Literal["status_date", "archived_at", "student_name", "year"]
+PaperSortKey = Literal["status_date", "archived_at", "student_name"]
+PaperSortField = Literal[PaperSortKey, "year"]
 IncludeOption = Literal["metrics", "items", "students", "portrait", "sources"]
 
 # Slice 2 scholarship enums (contract frozen upfront; DB tables arrive in Slice 2 after #29)
@@ -308,8 +310,7 @@ class StudentNumberFilter(_StrictModel):
     value: str = Field(min_length=1, max_length=100)
 
 
-class YearFilter(_StrictModel):
-    field: Literal["year"] = "year"
+class _EnrollmentFilter(_StrictModel):
     operator: Literal["eq", "in"] = "eq"
     value: Annotated[str, Field(min_length=1, max_length=30)] | list[Annotated[str, Field(min_length=1, max_length=30)]] = Field(
         description="仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。"
@@ -321,9 +322,17 @@ class YearFilter(_StrictModel):
         return [year_aliases(x)[0] for x in v] if isinstance(v, list) else year_aliases(v)[0]
 
     @model_validator(mode="after")
-    def _shape(self) -> YearFilter:
+    def _shape(self) -> _EnrollmentFilter:
         _check_op_shape(self.operator, self.value)
         return self
+
+
+class YearFilter(_EnrollmentFilter):
+    field: Literal["year"] = "year"
+
+
+class GradeFilter(_EnrollmentFilter):
+    field: Literal["grade"] = "grade"
 
 
 class DegreeFilter(_StrictModel):
@@ -389,14 +398,15 @@ class SimulationFilter(_StrictModel):
     value: bool
 
 
-PaperFilter = Annotated[
+_Enrollment = TypeVar("_Enrollment", YearFilter, GradeFilter)
+PaperFilterWith = Annotated[
     Union[
         PublicationStatusFilter,
         ReviewStatusFilter,
         StudentIdFilter,
         StudentNameFilter,
         StudentNumberFilter,
-        YearFilter,
+        _Enrollment,
         DegreeFilter,
         MajorFilter,
         DirectionFilter,
@@ -408,6 +418,9 @@ PaperFilter = Annotated[
     ],
     Field(discriminator="field"),
 ]
+
+
+PaperFilter = PaperFilterWith[YearFilter]
 
 
 # Slice 2 scholarship filters (reserved without premature DB tables)
@@ -576,18 +589,21 @@ class ScholarshipSort(_StrictModel):
     direction: Literal["asc", "desc"] = "desc"
 
 
-class PaperQuerySpec(_StrictModel):
+class PaperQueryOptions(_StrictModel):
     domain: Literal["paper"] = "paper"
     operation: QueryOperation = "aggregate"
     basis: QueryBasis = "current_effective_archives"
     time_range: PaperTimeRange | None = None
-    filters: list[PaperFilter] = Field(default_factory=list, max_length=16)
-    group_by: list[PaperGroupByField] = Field(default_factory=list, max_length=2)
     distinct_subject: PaperDistinctSubject = "paper_record"
     include: list[IncludeOption] = Field(default_factory=lambda: ["metrics", "items", "sources"], max_length=5)
-    sort: PaperSort = Field(default_factory=PaperSort)
     page: int = Field(default=1, ge=1, le=500)
     page_size: int = Field(default=50, ge=1, le=100)
+
+
+class PaperQuerySpec(PaperQueryOptions):
+    filters: list[PaperFilter] = Field(default_factory=list, max_length=16)
+    group_by: list[PaperGroupByField] = Field(default_factory=list, max_length=2)
+    sort: PaperSort = Field(default_factory=PaperSort)
 
     @model_validator(mode="after")
     def _invariants(self) -> PaperQuerySpec:
@@ -1233,9 +1249,14 @@ AnswerNode = Annotated[
 LayoutNode.model_rebuild()
 
 
+class UIBlock(_StrictModel):
+    type: Literal["UI"]
+    node: AnswerNode
+
+
 class AgentAnswer(_StrictModel):
     kind: Literal["answer", "clarification", "unsupported"] = "answer"
-    blocks: list[Annotated[TextBlock | FactBlock, Field(discriminator="type")]] = Field(
+    blocks: list[Annotated[TextBlock | FactBlock | UIBlock, Field(discriminator="type")]] = Field(
         default_factory=list, max_length=64
     )
     surfaces: list[AnswerNode] = Field(default_factory=list, max_length=8)
@@ -1246,7 +1267,10 @@ class AgentAnswer(_StrictModel):
             raise ValueError("answer must contain blocks or surfaces")
         if self.kind != "answer" and not any(block.type == "Text" for block in self.blocks):
             raise ValueError("clarification and unsupported require a Text block")
-        pending = [(node, 1) for node in self.surfaces]
+        pending = [(block.node, 1) for block in self.blocks if isinstance(block, UIBlock)]
+        pending.extend((node, 1) for node in self.surfaces)
+        if len(pending) > 8:
+            raise ValueError("answer exceeds 8 UI roots")
         size = sum(len(block.text) for block in self.blocks if isinstance(block, TextBlock))
         count = 0
         while pending:
@@ -1263,7 +1287,13 @@ class AgentAnswer(_StrictModel):
         return self
 
 
+class ToolStep(_StrictModel):
+    tool: FieldName
+    status: Literal["running", "completed", "retry", "clarification", "failed"]
+
+
 class TurnTimelineItem(_StrictModel):
+    steps: list[ToolStep] = Field(default_factory=list, exclude_if=lambda steps: not steps)
     id: str
     turn_index: int = Field(ge=1)
     input_mode: Literal["natural_language", "drilldown_patch", "structured_spec"]
@@ -1287,6 +1317,7 @@ class ConversationDetail(_StrictModel):
     conversation: ConversationSummary
     active_query: QuerySpec | None = None
     turns: list[TurnTimelineItem] = Field(default_factory=list)
+    earlier_results: dict[str, list[ResultEnvelope]] = Field(default_factory=dict)
     latest_result: ResultEnvelope | None = None
     latest_results: list[ResultEnvelope] = Field(default_factory=lambda data: (
         [data["latest_result"]] if data["latest_result"] and data["latest_result"].query_run_id else []

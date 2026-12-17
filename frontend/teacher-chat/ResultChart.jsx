@@ -4,12 +4,12 @@ import { formatValue, labelFor } from "./field-labels.js";
 import { chartTypes } from "./answer.js";
 
 const colors = [
-  "#96233a",
-  "#27746e",
-  "#b77b27",
-  "#48649d",
-  "#895b93",
-  "#627a38",
+  "#a63c55",
+  "#4476a0",
+  "#df9e48",
+  "#2a847e",
+  "#7961a2",
+  "#637487",
 ];
 
 export default function ResultChart({ node, drill }) {
@@ -51,28 +51,41 @@ export default function ResultChart({ node, drill }) {
           {
             label: title,
             data: rows.map((row) => row[measure]),
-            backgroundColor: type === "line" ? colors[0] : colors,
+            backgroundColor: type === "doughnut" ? colors : colors[0],
             borderColor: type === "line" ? colors[0] : "white",
-            maxBarThickness: 18,
-            borderRadius: 3,
+            borderWidth: type === "bar" ? 0 : 2,
+            maxBarThickness: 14,
+            borderRadius: 4,
           },
         ],
       },
       options: {
         indexAxis: type === "bar" ? "y" : "x",
+        interaction:
+          type === "bar" ? { mode: "index", axis: "y", intersect: false } : {},
         animation: false,
         maintainAspectRatio: false,
-        plugins: { legend: { display: false } },
+        plugins: {
+          legend: { display: false },
+          tooltip: { enabled: type !== "bar" },
+        },
         scales:
           type === "doughnut"
             ? {}
-            : {
-                [type === "bar" ? "x" : "y"]: {
-                  beginAtZero: true,
-                  ticks: { precision: 0 },
+            : type === "bar"
+              ? {
+                  x: { display: false, beginAtZero: true },
+                  y: { display: false, offset: true },
+                }
+              : {
+                  y: {
+                    beginAtZero: true,
+                    ticks: { precision: 0 },
+                    grid: { color: "#ececf1" },
+                    border: { display: false },
+                  },
+                  x: { grid: { display: false }, ticks: { maxRotation: 0 } },
                 },
-                [type === "bar" ? "y" : "x"]: { grid: { display: false } },
-              },
         onClick(_, [point]) {
           if (point) clicked(rows[point.index]);
         },
@@ -80,12 +93,40 @@ export default function ResultChart({ node, drill }) {
     });
     return () => chart.destroy();
   }, [type, rows, measure, title]);
+  const plot = (
+    <div className="teacher-chart">
+      <canvas ref={canvas} role="img" aria-label={title} />
+    </div>
+  );
+  if (type === "bar")
+    return (
+      <div
+        className="bar-comparison"
+        style={{ gridTemplateRows: `repeat(${rows.length}, 44px)` }}
+      >
+        {plot}
+        {rows.map((row, index) => (
+          <div className="bar-row" key={index} style={{ gridRow: index + 1 }}>
+            <button
+              type="button"
+              title={row.label}
+              aria-label={`${row.label} ${row[measure]}${unit}`}
+              disabled={!row.drilldown_patch}
+              onClick={() => select(row)}
+            >
+              <span>{row.label}</span>
+            </button>
+            <strong aria-hidden="true">
+              {row[measure]}
+              {unit}
+            </strong>
+          </div>
+        ))}
+      </div>
+    );
   return (
     <>
-      <div className="chart-title">{title}</div>
-      <div className="teacher-chart">
-        <canvas ref={canvas} role="img" aria-label={title} />
-      </div>
+      {plot}
       <div className="breakdown-pills">
         {rows.map((row, index) => (
           <button

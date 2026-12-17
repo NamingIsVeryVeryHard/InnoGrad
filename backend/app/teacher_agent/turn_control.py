@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from threading import Event, Lock
 
 from ..harness.runs import RunJournal, recover
+from .answer import preview_text
 from .contract import ConcurrencyConflictError, RetryablePlannerOutputError, TeacherAgentError
 
 
@@ -23,12 +24,68 @@ class TurnControl:
         self.steering = []
         self.sent = 0
         self.delivered = 0
+        self.pending = {}
+        self.phase = "thinking"
+        self.deltas = []
+        self.length = 0
+        self.results = []
+        self.resolve_results = None
 
-    def record_tool(self, name):
+    def _reset(self, phase):
+        self.phase = phase
+        self.deltas.clear()
+        self.length = 0
+
+    def begin_message(self):
+        with self.lock:
+            if self.phase != "revising":
+                self._reset("thinking")
+
+    def reasoning(self):
+        with self.lock:
+            if self.phase == "thinking" and not self.pending:
+                self.phase = "reasoning"
+
+    def stream_text(self, delta):
+        with self.lock:
+            if self.cancelled.is_set() or self.pending or self.phase == "revising" or not delta:
+                return
+            self.phase = "writing"
+            self.length += len(delta)
+            if self.length <= 65536:
+                self.deltas.append(delta)
+            else:
+                self.deltas.clear()
+
+    def preview(self):
+        with self.lock:
+            if self.status not in ("waiting", "running"):
+                return None
+            phase, text, results = self.phase, "".join(self.deltas), self.results
+        return {"phase": phase, "text": preview_text(text, results) if text else ""}
+
+    def record_tool(self, call_id, name):
         with self.lock:
             self.check()
+            self._reset("querying")
+            self.pending[call_id] = len(self.tools)
             self.tools.append(name)
             self.journal.publish(self.status, name)
+
+    def finish_tool(self, call_id, outcome, receipts=None):
+        with self.lock:
+            self.check()
+            if outcome == "completed" and self.resolve_results:
+                self.results = self.resolve_results(receipts)
+            index = self.pending.pop(call_id)
+            self.journal.publish(self.status, completed=(index, outcome))
+            if not self.pending:
+                self._reset("thinking")
+
+    def revising(self):
+        with self.lock:
+            self.check()
+            self._reset("revising")
 
     def check(self):
         if self.cancelled.is_set():
@@ -48,6 +105,7 @@ class TurnControl:
                         raise ConcurrencyConflictError("本轮暂时无法追加指令")
                     if len(self.steering) >= 8 or len(self.question) + len(message) + 1 > 2000:
                         raise TeacherAgentError("本轮追加内容已达上限，请在下一轮继续")
+                    self._reset("querying" if self.pending else "thinking")
                     self.steering.append(message)
                     self.question += "\n" + message
             return {"status": self.status, "tools": self.tools.copy(), "steering": self.steering.copy()}
@@ -56,6 +114,9 @@ class TurnControl:
         with self.lock:
             self.check()
             self.status = "running"
+            self._reset("thinking")
+            self.results = []
+            self.pending.clear()
             self.journal.publish(self.status)
             self.sent = self.delivered = len(self.steering)
             return self.question
@@ -77,6 +138,7 @@ class TurnControl:
         with self.lock:
             self.check()
             self.status = "waiting"
+            self._reset("verifying")
             if self.delivered != len(self.steering):
                 raise RetryablePlannerOutputError("追加指令尚未送达，请按最新完整问题查询。")
 
@@ -115,6 +177,12 @@ class ActiveTurns:
             current_turn.reset(token)
             with self.lock:
                 self.entries.pop(key)
+
+    def preview(self, key, owner):
+        with self.lock:
+            control = self.entries.get(key)
+        if control and control.journal.owner == owner:
+            return control.preview()
 
     def heartbeat(self):
         with self.lock:

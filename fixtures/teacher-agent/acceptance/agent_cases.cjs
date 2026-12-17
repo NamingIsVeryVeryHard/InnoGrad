@@ -58,7 +58,7 @@ const sequences = [
    {id: '18', action: 'revoke'}],
 ];
 
-module.exports = {sequences, verifyAnswer, flatten};
+module.exports = {sequences, verifyAnswer, flatten, roots};
 
 function match(result, target, fixture) {
   const spec = result.applied_query;
@@ -121,6 +121,11 @@ function verifyData(result, target, fixture, test) {
   }
 }
 
+function roots(answer) {
+  const inline = (answer?.blocks ?? []).filter(block => block.type === 'UI').map(block => block.node);
+  return inline.concat(answer?.surfaces ?? []);
+}
+
 function flatten(nodes) {
   return nodes.flatMap(node => [node, ...flatten(node.children ?? [])]);
 }
@@ -131,7 +136,7 @@ function verifyAnswer(task, row, fixture, test) {
   test('answer valid', Boolean(answer && !turn.answer_error), true);
   test('ordered run references', turn.run_ids, results.map(r => r.query_run_id));
   test('outside data absent', JSON.stringify(row.response).includes('外组机密样本'), false);
-  const nodes = flatten(answer?.surfaces ?? []);
+  const nodes = flatten(roots(answer));
   const blocks = answer?.blocks ?? [];
   const facts = blocks.filter(b => b.type === 'Fact');
   const text = [...blocks, ...nodes].map(b => b.text ?? '').join('\n');
@@ -159,6 +164,10 @@ function verifyAnswer(task, row, fixture, test) {
     } else test('rendered fact value', rendered[index]?.value, String(expected));
   });
   test('rendered surfaces', row.components.map(n => n.component).sort(), nodes.map(n => n.component).sort());
+  const flow = blocks.map(block => block.type === 'UI' ? 'UI' : 'paragraph')
+    .concat((answer?.surfaces ?? []).map(() => 'UI'));
+  const order = parts => parts.filter((part, i) => part === 'UI' || parts[i - 1] !== part);
+  test('message order', order(row.flow), order(flow));
   test('no unbound markup', row.frames, 0);
   if (task.view !== 'isolation') test('answer kind', answer ? answer.kind ?? 'answer' : null, task.kind ?? 'answer');
   if (task.kind) {

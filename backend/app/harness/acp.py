@@ -23,10 +23,14 @@ class AcpClient:
                 _require(not self.io.buffer)
                 return _object(event.get("result"))
             _require("error" not in event and "result" not in event)
-            _require(turn is not None and event.get("method") == "session/update")
+            _require(turn is not None)
             update = _object(event.get("params"))
             _require(update.get("sessionId") == params["sessionId"])
-            turn.update(_object(update.get("update")))
+            if event.get("method") == "_innograd/preview":
+                turn.preview(update)
+            else:
+                _require(event.get("method") == "session/update")
+                turn.update(_object(update.get("update")))
 
     def run(self, home, model, servers, prompt, turn, session_id):
         hello = self.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})

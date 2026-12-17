@@ -22,12 +22,13 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
 from ..harness.memory import load_preferences
+from ..harness.runs import snapshot
 from ..harness.native import NativeSession, read_turn
-from .answer import binding_options, history_answer, parse_answer, validate_bindings
+from .answer import AnswerBindingError, binding_options, history_answer, parse_answer, validate_bindings
 from .contract import (
     AgentAnswer, ClarificationPrompt, ConcurrencyConflictError,
     ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError,
-    PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, QuerySpec,
+    MCP_QUERY_TOOL, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, QuerySpec,
     ResourceNotFoundError, ResultEnvelope, RetryablePlannerOutputError, RetryableToolInputError,
     TeacherAgentError, TurnBudget, TurnResponse, TurnTimelineItem, apply_patch, validate_query_spec,
 )
@@ -35,7 +36,7 @@ from .planner import PlanRequest, build_planner
 from .turn_control import ActiveTurns, current_turn
 from .mcp_tools import TOOLS, parse_tool, turn_tool_view
 from .privacy import (
-    SELECTED_STUDENT, has_free_text, planner_view, prepare_question, resolve_agent_spec, resolve_subjects,
+    SELECTED_STUDENT, applied_query_view, has_free_text, planner_view, prepare_question, resolve_agent_spec, resolve_subjects,
     student_ids, with_subject,
 )
 from .queries import materialize, roster, student_clarification
@@ -238,7 +239,7 @@ def _receipt(session, record):
 def _notice(status, message=None):
     if status == "chat_reply":
         return ResultEnvelope(status="chat_reply")
-    if message and status == "clarification_needed":
+    if message and status in ("clarification_needed", "unsupported_domain"):
         return ResultEnvelope(status=status, clarification=ClarificationPrompt(message=message))
     return query_notice(status)
 
@@ -284,7 +285,7 @@ def _stored_notice(session, turn, scope):
                     prompt = prompt.model_copy(update={"selection_query": selection})
             return ResultEnvelope(status="clarification_needed", clarification=prompt)
         return query_notice("clarification_needed")
-    if not turn.run_ids:
+    if not turn.run_ids or turn.status in ("clarification_needed", "unsupported_domain"):
         return _notice(turn.status, turn.clarification_message)
     return None
 
@@ -305,6 +306,7 @@ def _timeline(turn, spec=None, *, revoked=False, clarification=None, results=Non
                             user_message="当时的查询范围已变更" if revoked else turn.user_message,
                             resolved_query=spec, status=status, run_id=run_ids[-1] if run_ids else None,
                             access_revoked=revoked, clarification=clarification, created_at=turn.created_at,
+                            steps=[] if revoked else turn.planner_trace.get("steps", []),
                             answer=answer, answer_error=error,
                             run_ids=run_ids, assistant_message=None if revoked else turn.assistant_message)
 
@@ -353,6 +355,8 @@ def _tool_validation_message(argument, error, body):
                 if known:
                     message += "。请用原工具重试，按原值仅传这几个字段：" + "、".join(known)
                     message += "。不要换用其他工具或改动已识别字段的含义。"
+        elif kind == "union_tag_invalid" and argument == MCP_QUERY_TOOL and context["tag"] == "year":
+            message = "自然年请用 spec.time_range 的 from 和 to，学生入学年级请用 field=grade。"
         elif kind == "union_tag_invalid":
             message = f"请选择合法类型 {context['expected_tags']}"
         elif kind == "literal_error":
@@ -460,6 +464,7 @@ class TeacherQueryEngine:
             rows = [StoredTurn.load(raw) for raw in conversation.turns_json]
             runs_by_id = self._conversation_runs(session, conversation)
             turns, latest, results = [], None, []
+            earlier_results = {}
             for index, turn in enumerate(rows):
                 try:
                     turn, runs = self._turn_with_runs(turn, runs_by_id)
@@ -482,8 +487,10 @@ class TeacherQueryEngine:
                         latest = results[-1] if results else notice.model_copy(
                             update={"conversation_id": conversation.id, "turn_id": turn.id},
                         )
+                    elif saved and turn.answer:
+                        earlier_results[turn.id] = saved
                     turns.append(_timeline(turn, spec, clarification=clarification,
-                                           results=results if index == len(rows) - 1 else None))
+                                           results=results if index == len(rows) - 1 else saved))
                 except ResourceNotFoundError:
                     turns.append(_timeline(turn, revoked=True))
             try:
@@ -491,7 +498,7 @@ class TeacherQueryEngine:
             except ResourceNotFoundError:
                 active = None
             return ConversationDetail(conversation=_summary(conversation), active_query=active, turns=turns,
-                                      latest_result=latest, latest_results=results)
+                                      earlier_results=earlier_results, latest_result=latest, latest_results=results)
 
     def execute_spec(self, actor, spec, *, parent_run_id=None):
         with self.sessions.begin() as session:
@@ -520,7 +527,7 @@ class TeacherQueryEngine:
         runs = [runs_by_id.get(ident) for ident in turn.run_ids]
         if any(run is None or run.turn_id != turn.id for run in runs):
             raise ResourceNotFoundError("记录不存在或无权访问")
-        if turn.status == "unsupported_domain" and runs:
+        if turn.status == "unsupported_domain" and runs and turn.input_mode == "structured_spec":
             return replace(turn, run_ids=[]), []
         return turn, runs
 
@@ -800,9 +807,17 @@ class TeacherQueryEngine:
                 nonlocal observed
                 observed = receipts
 
+            def resolve_results(receipts):
+                with self.grants.claim(key) as active:
+                    calls = active.calls[:len(receipts)]
+                    if receipts != [call["receipt"] for call in calls]:
+                        raise PlannerInvalidOutputError("查询回执内容与授权结果不一致")
+                    return [call["result"] for call in calls]
+
+            control = current_turn.get()
+            control.resolve_results = resolve_results
             try:
                 text = self.planner.analyze(replace(request, verify_receipts=verify_receipts), issue_token)
-                control = current_turn.get()
                 control.settled()
                 marker = request.session.capture(text, control.question) if request.session else None
                 request = replace(request, user_message=control.question)
@@ -825,30 +840,30 @@ class TeacherQueryEngine:
                 try:
                     answer = parse_answer(text, results)
                 except ValueError as exc:
-                    if attempt < request.budget.max_turn_retries and revision is None:
-                        if results:
-                            revision = [
-                                {"run": f"r{index}", "domain": result.applied_query.domain,
-                                 "query": planner_view(result.applied_query).model_dump(
-                                     mode="json", by_alias=True, exclude_defaults=True),
-                                 "pagination": result.pagination.model_dump() if result.pagination else None,
-                                 "item_count": len(result.items),
-                                 "metrics": {m.key: m.value for m in result.summary.metrics if m.group_key is None},
-                                 "breakdown": [row.model_dump(include={"group_key", "record_count", "student_count"})
-                                               for row in result.summary.breakdown[:20]],
-                                 **binding_options(result)}
-                                for index, result in enumerate(results, 1)
-                            ]
-                        if not results:
-                            raise RetryablePlannerOutputError(
-                                f"{exc} 本轮没有成功查询，无可用 run。需要数据请先调用工具。"
-                                '无数据也须遵守协议，例如 {"kind":"clarification","blocks":[{"type":"Text","text":"说明"}]}。'
-                                '按实际意图选择 kind。'
-                            ) from exc
+                    if results and revision is None and request.budget.max_turn_retries > 0:
+                        revision = [
+                            {"run": f"r{index}", "domain": result.applied_query.domain,
+                             "query": applied_query_view(result.applied_query),
+                             "pagination": result.pagination.model_dump() if result.pagination else None,
+                             "item_count": len(result.items),
+                             "metrics": {m.key: m.value for m in result.summary.metrics if m.group_key is None},
+                             "breakdown": [row.model_dump(include={"group_key", "record_count", "student_count"})
+                                           for row in result.summary.breakdown[:20]],
+                             **binding_options(result)}
+                            for index, result in enumerate(results, 1)
+                        ]
                         raise RetryablePlannerOutputError(str(exc)) from exc
+                    if not results and attempt < request.budget.max_turn_retries:
+                        raise RetryablePlannerOutputError(
+                            f"{exc} 本轮没有成功查询，无可用 run。需要数据请先调用工具。"
+                            '无数据也须遵守协议，例如 {"kind":"clarification","blocks":[{"type":"Text","text":"说明"}]}。'
+                            '按实际意图选择 kind。'
+                        ) from exc
                     if not results and not grant.clarification_subjects:
                         raise PlannerInvalidOutputError("助手未能生成有效回答，请重试。") from exc
-                    error = "助手的回答格式或数据引用无效，已保留可核对的查询结果。"
+                    if results:
+                        error = ("回答引用与查询结果不符，请查看下方原始结果。" if isinstance(exc, AnswerBindingError)
+                                 else "查询已完成。回答格式有误，以下是原始结果。")
                 clarification = None
                 status = "succeeded" if results else "chat_reply"
                 if grant.clarification_subjects:
@@ -856,8 +871,7 @@ class TeacherQueryEngine:
                     clarification = clarification.model_copy(update={"selection_query": grant.selection_query})
                     status = "clarification_needed"
                 elif answer and answer.kind != "answer":
-                    if not results:
-                        status = "clarification_needed" if answer.kind == "clarification" else "unsupported_domain"
+                    status = "clarification_needed" if answer.kind == "clarification" else "unsupported_domain"
                     clarification = ClarificationPrompt(message=next(b.text for b in answer.blocks if b.type == "Text"))
                 safe_question, _ = prepare_question(request.user_message, roster(session, scope[0]))
                 if marker and any(student_id in request.user_message for student_id in scope[0]):
@@ -866,10 +880,13 @@ class TeacherQueryEngine:
                     marker["invalid"] = True
                 if marker and revision and answer:
                     request.session.save_revision(text)
+                finished = control.journal.append(session, "finished")
+                steps = snapshot(finished)["steps"]
                 turn = StoredTurn(
                     grant.turn_id, conversation.turn_count + 1, "natural_language",
                     safe_question or "教师查询", raw,
                     {"mode": self.planner.mode, "query_count": grant.query_count, "scope": scope[1],
+                     **({"steps": steps} if steps else {}),
                      **({"native": marker} if marker else {})},
                     status, [item.query_run_id for item in results], now(),
                     answer=history_answer(answer) if answer else None, answer_error=error,
@@ -878,8 +895,8 @@ class TeacherQueryEngine:
                     tokens = [turn.candidate_token(c.student_id) for c in clarification.student_candidates]
                     selection = grant.selection_query.model_dump(mode="json", by_alias=True) if grant.selection_query else None
                     turn = replace(turn, candidate_tokens=tokens, selection_query=selection)
-                control.journal.append(session, "finished")
-                self._append_turn(session, conversation, version, scope, turn, active_query=raw)
+                self._append_turn(session, conversation, version, scope, turn,
+                                  active_query=raw if status == "succeeded" else None)
                 if marker:
                     request.session.publish()
                 final = (results[-1] if results else ResultEnvelope(
@@ -906,6 +923,7 @@ class TeacherQueryEngine:
                     with self.sessions() as session:
                         self._grant_scope(session, grant)
                     try:
+                        control.revising()
                         text = self.planner.revise(request.user_message, text, str(error), revision)
                     except (TimeoutError, PlannerUnavailableError, PlannerInvalidOutputError):
                         text = ""

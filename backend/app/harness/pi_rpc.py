@@ -106,6 +106,15 @@ class _PiTurn(Turn):
                 steering.remove(seq)
             elif kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
                 self.tool_event(event)
+            elif kind == "message_update" and self.control:
+                update = _object(event.get("assistantMessageEvent"))
+                if update.get("type") == "thinking_delta":
+                    self.control.reasoning()
+                elif update.get("type") == "text_delta" and isinstance(update.get("delta"), str):
+                    self.control.stream_text(update["delta"])
+            elif kind == "message_start" and self.control:
+                if _object(event.get("message")).get("role") == "assistant":
+                    self.control.begin_message()
             elif kind == "agent_end":
                 answer = self.answer(event.get("messages"), model, steering)
                 settled = io.read()

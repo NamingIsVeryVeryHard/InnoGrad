@@ -148,12 +148,35 @@ def _metrics(result: ResultEnvelope) -> dict[str, int]:
             if card.key in METRIC_CATALOG and card.group_key is None}
 
 
+def applied_query_view(spec: QuerySpec) -> dict:
+    safe = planner_view(spec)
+    scope = safe.model_dump(mode="json", by_alias=True, include={
+        "domain", "operation", "basis", "time_range", "distinct_subject", "group_by", "sort",
+        "application_filters", "application_group",
+    })
+    visible = {item.field: item for item in safe.filters if item.field not in {"student_name", "student_number"}}
+    scope["filters"] = []
+    for item in spec.filters:
+        predicate = visible[item.field].model_dump() if item.field in visible else item.model_dump(exclude={"value"})
+        if item.field == "year":
+            predicate["field"] = "grade"
+        scope["filters"].append(predicate)
+    if "group_by" in scope:
+        scope["group_by"] = ["grade" if field == "year" else field for field in scope["group_by"]]
+        if scope["sort"]["field"] == "year":
+            scope["sort"]["field"] = "grade"
+    if isinstance(spec, ScholarshipQuerySpec):
+        scope["application_filter_fields"] = list(spec.application_filters.model_dump(exclude_unset=True))
+    return scope
+
+
 def agent_tool_view(result: ResultEnvelope) -> dict:
     if result.status != "ok":
         raise TeacherAgentError("请明确查询范围或选择一位学生")
     detail = result.applied_query.operation != "aggregate"
     return {
         "query_run_id": result.query_run_id,
+        "applied_query": applied_query_view(result.applied_query),
         "metrics": _metrics(result),
         "breakdown": [row.model_dump(include={"group_key", "record_count", "student_count"})
                       for row in result.summary.breakdown],

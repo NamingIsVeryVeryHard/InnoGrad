@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const {execFileSync} = require("node:child_process");
 const {chromium} = require("playwright");
+const {roots} = require("./agent_cases.cjs");
 
 const {accounts, fixture, studentLogin} = JSON.parse(fs.readFileSync(0, "utf8"));
 const root = process.env.TEST_WORKSPACE_URL;
@@ -162,7 +163,7 @@ async function capture(response, panel, started) {
     await turn.waitFor();
     await panel.locator('textarea[aria-label="你的问题"]:enabled').waitFor();
     if (latest.run_ids?.length && !latest.access_revoked) {
-      if (latest.answer?.surfaces?.length) await turn.locator('.teacher-view').first().waitFor();
+      if (roots(latest.answer).length) await turn.locator('.teacher-view').first().waitFor();
       await revealEvidence(turn);
       await turn.locator(`#agent-run-${latest.run_ids[0]}`).waitFor({state: 'attached'});
     }
@@ -390,6 +391,24 @@ async function run() {
         await panel.locator('button.send').click();
         await panel.getByRole('button', {name: '停止查询'}).waitFor({timeout: 10000});
       };
+      await panel.evaluate(element => {
+        window.runtimeFrames = [];
+        const observer = new MutationObserver(() => {
+          const preview = element.querySelector(".runtime-progress");
+          if (!preview) return;
+          const frame = {
+            phase: preview.querySelector(".runtime-phase")?.textContent,
+            length: preview.querySelector(".runtime-text")?.textContent.length ?? 0,
+            steps: preview.querySelectorAll(".runtime-steps li").length,
+          };
+          if (JSON.stringify(frame) !== JSON.stringify(window.runtimeFrames.at(-1))) window.runtimeFrames.push(frame);
+        });
+        observer.observe(element, {subtree: true, characterData: true, childList: true});
+        window.endRuntimeCapture = () => {
+          observer.disconnect();
+          return window.runtimeFrames;
+        };
+      });
       const first = responseFor(page, paths.turns, 'POST');
       const canSteer = process.env.TEST_ENGINE !== 'dsh';
       const extra = '仅统计博士生，给我符合条件的论文记录数。';
@@ -405,12 +424,25 @@ async function run() {
         check('DSH hides steering button', await panel.getByRole('button', {name: '追加指令'}).count(), 0);
       }
       await page.screenshot({path: `${output}/${canSteer ? 'steer' : 'running'}.png`, animations: 'disabled'});
+      const draft = panel.locator(".runtime-text").first();
+      if (await Promise.race([first.then(() => false), draft.waitFor().then(() => true, () => false)])) {
+        await page.screenshot({path: `${output}/streaming.png`, animations: "disabled"});
+      }
       const answer = await (await first).json();
+      observations.runtimeFrames = await page.evaluate(() => window.endRuntimeCapture());
+      check("valid final answer", Boolean(answer.turn?.answer && !answer.turn.answer_error), true);
+      check("completed query in answer", answer.turn?.steps?.some(step => step.status === "completed"), true);
       check('recorded degree request', answer.turn?.user_message.includes(extra), true);
       const narrowed = answer.results?.find(result =>
         result.applied_query.filters.some(f => f.field === 'degree' && f.value === '博士'));
       check('degree filter', Boolean(narrowed), true);
       await input.waitFor();
+      const processDetails = panel.locator(".teacher-turn .runtime-steps").last();
+      await processDetails.locator(":scope > summary").click();
+      check("tool steps shown", await processDetails.locator(":scope > ol > li").count(), answer.turn.steps.length);
+      await panel.getByText("正在加载查询视图…", {exact: true}).waitFor({state: "hidden"});
+      await page.screenshot({path: `${output}/tools.png`, animations: "disabled"});
+      await processDetails.locator(":scope > summary").click();
       const second = responseFor(page, paths.turns, 'POST');
       await launch('继续查一下往年的全部申报情况。');
       await panel.getByRole('button', {name: '停止查询'}).click();
@@ -492,6 +524,29 @@ async function run() {
       check('recent chat restored', await panel.locator('.teacher-chat').getAttribute('data-conversation'), answer.conversation_id);
       await page.setViewportSize({width: 390, height: 844});
       await page.screenshot({path: `${output}/mobile-history.png`, animations:'disabled'});
+      await create.click();
+      const replies = [];
+      for (const question of ["你好，今天有点忙，能陪我聊两句吗？", "我刚结束一场组会，想休息一下。"]) {
+        const response = responseFor(page, paths.turns, "POST");
+        await input.fill(question);
+        await panel.locator("button.send").click();
+        const reply = await (await response).json();
+        check("ordinary chat has no tools", reply.turn?.run_ids, []);
+        check("ordinary chat has no generated panels", roots(reply.turn?.answer), []);
+        const publicText = reply.turn?.answer?.blocks?.filter(b => b.type === "Text").map(b => b.text) ?? [];
+        check("ordinary chat has text", publicText.length > 0, true);
+        replies.push(publicText);
+        await input.waitFor();
+      }
+      await refresh(page, panel);
+      await panel.locator(".teacher-answer").nth(1).waitFor();
+      const messages = await panel.locator(".teacher-turn .bubble.assistant").allTextContents();
+      check("both original replies visible after reopening", replies.every((parts, i) =>
+        parts.every(text => messages[i]?.includes(text))), true);
+      check("plain replies have no tool or source panels",
+        await panel.locator(".teacher-turn :is(details, .agent-result, .teacher-visual)").count(), 0);
+      check("no repeated assistant headings", messages.some(s => /助手解读|加粗数值来自查询/.test(s)), false);
+      await page.screenshot({path: `${output}/chat.png`, animations: "disabled"});
       return;
     }
     if (process.env.TEST_SUITE === 'agent') {

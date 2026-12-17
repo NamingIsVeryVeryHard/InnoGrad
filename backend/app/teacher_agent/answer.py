@@ -2,16 +2,17 @@ import json
 from typing import get_args
 
 from pydantic import ValidationError
+from pydantic_core import from_json
 
 from .contract import (
     AgentAnswer, AnswerNode, ChartNode, FactBlock, LayoutNode, MetricCard, MetricNode,
-    ResultEnvelope, ResultNode, TableNode, TextBlock, TextNode,
+    ResultEnvelope, ResultNode, TableNode, TextBlock, TextNode, UIBlock,
 )
 
 
 _ANSWER_TYPES = {
     tag: model
-    for model in (TextBlock, FactBlock, LayoutNode, TextNode, MetricNode, ChartNode, TableNode, ResultNode)
+    for model in (TextBlock, FactBlock, UIBlock, LayoutNode, TextNode, MetricNode, ChartNode, TableNode, ResultNode)
     for tag in get_args((model.model_fields.get("type") or model.model_fields["component"]).annotation)
 }
 _ANSWER_FIELDS = set(AgentAnswer.model_fields).union(*(model.model_fields for model in _ANSWER_TYPES.values()))
@@ -32,7 +33,7 @@ def _answer_error(error: ValidationError) -> str:
         else:
             path += ".<unknown>"
     if issue["type"] in {"union_tag_invalid", "union_tag_not_found"}:
-        return f"{path} 类型无效。blocks 只能含 Text、Fact 或 Inference，所有组件节点放入 surfaces。"
+        return f"{path} 类型无效。blocks 只允许 Text、Fact、Inference 或 UI，UI 的 node 需要有效的 component。"
     if path.endswith(".metric"):
         return f"{path} 不存在。只能逐字引用该 run 的 metrics 键，metrics 为空则移除该节点。"
     fields = ", ".join(model.model_fields)
@@ -46,6 +47,10 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
+class AnswerBindingError(ValueError):
+    pass
+
+
 def parse_answer(text: str, results: list[ResultEnvelope]) -> AgentAnswer:
     if not isinstance(text, str) or len(text) > 65536:
         raise ValueError("请返回不超过 65536 字符的 JSON 对象。")
@@ -57,8 +62,46 @@ def parse_answer(text: str, results: list[ResultEnvelope]) -> AgentAnswer:
         answer = AgentAnswer.model_validate(payload, strict=True)
     except ValidationError as error:
         raise ValueError(_answer_error(error)) from None
-    validate_bindings(answer, results)
+    try:
+        validate_bindings(answer, results)
+    except ValueError as exc:
+        raise AnswerBindingError(str(exc)) from exc
     return answer
+
+
+def preview_text(text: str, results: list[ResultEnvelope]) -> str:
+    """Project public prose from a streaming AgentAnswer. Never return the wire payload."""
+    try:
+        data = from_json(text, allow_partial="trailing-strings", cache_strings=False)
+        if not isinstance(data, dict) or data.keys() - AgentAnswer.model_fields.keys():
+            return ""
+        blocks = data.get("blocks")
+        if not isinstance(blocks, list) or not blocks or len(blocks) > 64:
+            return ""
+        # The unfinished last object can still acquire a comparison or a group key.
+        last = blocks[-1]
+        if not isinstance(last, dict) or last.get("type") != "Text" or not last.get("text"):
+            blocks = blocks[:-1]
+        if not blocks:
+            return ""
+        answer = AgentAnswer.model_validate({"blocks": blocks}, strict=True)
+        validate_bindings(answer, results)
+        parts = []
+        for block in answer.blocks:
+            if isinstance(block, UIBlock):
+                break
+            if isinstance(block, TextBlock):
+                if block.type == "Inference":
+                    break
+                parts.append(block.text)
+            elif block.compare_run or block.group_key:
+                break
+            else:
+                cards = results[int(block.run[1:]) - 1].summary.metrics
+                parts.append(str(next(m.value for m in cards if m.key == block.metric and m.group_key is None)))
+        return "".join(parts)
+    except (ValueError, RecursionError):
+        return ""
 
 
 def _table_fields(result: ResultEnvelope) -> set[str]:
@@ -104,7 +147,11 @@ def validate_bindings(answer: AgentAnswer, results: list[ResultEnvelope]) -> Non
             raise ValueError("metric 必须对应所引用结果中唯一的汇总指标。")
         return cards[0]
 
+    roots = []
     for block in answer.blocks:
+        if isinstance(block, UIBlock):
+            roots.append(block.node)
+            continue
         if isinstance(block, TextBlock):
             for run in block.runs:
                 resolve(run)
@@ -156,7 +203,7 @@ def validate_bindings(answer: AgentAnswer, results: list[ResultEnvelope]) -> Non
         if node.component == "Evidence" and not result.sources:
             raise ValueError("Evidence 需要有来源的查询结果。")
 
-    for root in answer.surfaces:
+    for root in roots + answer.surfaces:
         visit(root)
 
 
@@ -176,8 +223,13 @@ def history_answer(answer: AgentAnswer) -> dict | None:
 
     if answer.kind != "answer":
         return None
-    blocks = [block.model_dump(exclude_none=True) for block in answer.blocks
-              if isinstance(block, FactBlock) and block.group_key is None]
+    blocks = []
+    for block in answer.blocks:
+        if isinstance(block, FactBlock) and block.group_key is None:
+            blocks.append(block.model_dump(exclude_none=True))
+        elif isinstance(block, UIBlock):
+            for node in skeleton([block.node]):
+                blocks.append({"type": "UI", "node": node})
     surfaces = skeleton(answer.surfaces)
     if not blocks and not surfaces:
         return None

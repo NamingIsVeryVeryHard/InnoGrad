@@ -1,4 +1,11 @@
-import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { runNotices } from "./useTeacherConversation.js";
 
 const toolLabels = new Map([
@@ -18,9 +25,129 @@ export function toolSummary(tools = []) {
   return tools.map((name) => toolLabels.get(name) ?? "查询成果").join(" → ");
 }
 
+const phases = new Map([
+  ["thinking", "正在分析问题"],
+  ["reasoning", "正在思考"],
+  ["querying", "正在查询"],
+  ["writing", "正在撰写回答"],
+  ["verifying", "正在核对数据"],
+  ["revising", "正在修订回答"],
+]);
+const stepLabels = new Map([
+  ["running", "进行中"],
+  ["completed", "已完成"],
+  ["retry", "重试"],
+  ["clarification", "需要补充信息"],
+  ["failed", "未完成"],
+]);
+
+export function ToolSteps({ steps = [], label, children }) {
+  if (!steps.length && !children) return null;
+  return (
+    <details
+      className={
+        children ? "runtime-steps visual-evidence-toggle" : "runtime-steps"
+      }
+    >
+      <summary>
+        {!label && (
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m14 8-5-5a8 8 0 0 1 10 10l-3-3-10 10a1.5 1.5 0 1 1-2-2Z" />
+          </svg>
+        )}
+        {label ? (
+          <>
+            {label}
+            <span>{steps.length} 步</span>
+          </>
+        ) : steps.length ? (
+          `已调用 ${steps.length} 次工具`
+        ) : (
+          "查看来源"
+        )}
+      </summary>
+      {steps.length > 0 && (
+        <ol aria-label="执行步骤">
+          {steps.map(({ tool, status }, index) => (
+            <li key={index}>
+              <span>{toolLabels.get(tool) ?? "查询成果"}</span>
+              <span>{stepLabels.get(status) ?? "状态未知"}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {children}
+    </details>
+  );
+}
+
+function Progress({ runtime, target }) {
+  const { preview, steps, tools, status } = runtime;
+  const waiting = status === "waiting";
+  const text =
+    !waiting && typeof preview?.text === "string" ? preview.text : "";
+  const phase =
+    preview?.phase === "thinking" && steps?.length
+      ? "正在整理结果"
+      : waiting
+        ? "正在等待查询…"
+        : (phases.get(preview?.phase) ?? "正在分析问题…");
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const content = target.parentElement;
+    function track() {
+      follow.current =
+        content.scrollHeight - content.scrollTop - content.clientHeight < 32;
+    }
+    content.addEventListener("scroll", track);
+    return () => content.removeEventListener("scroll", track);
+  }, [target]);
+  useLayoutEffect(() => {
+    if (follow.current)
+      target.parentElement.scrollTop = target.parentElement.scrollHeight;
+  }, [target, text, phase, steps?.length]);
+
+  if (runtime.disconnected)
+    return (
+      <div className="runtime-progress" role="status">
+        正在重新连接…
+      </div>
+    );
+
+  const label = (
+    <span role="status" className="runtime-phase">
+      {text ? "生成中" : phase}
+    </span>
+  );
+  return (
+    <div className="runtime-progress">
+      {steps?.length ? (
+        <ToolSteps steps={steps} label={label} />
+      ) : (
+        <>
+          {waiting || preview || !tools?.length ? label : null}
+          {!!tools?.length && <div>{toolSummary(tools)}</div>}
+        </>
+      )}
+      {text && <div className="runtime-text">{text}</div>}
+    </div>
+  );
+}
+
 export default function TurnRuntime({
   api,
   monitor,
+  progressTarget,
   canSteer,
   finishRun,
   children,
@@ -45,13 +172,25 @@ export default function TurnRuntime({
     function accept(next) {
       if (signal.aborted || next.seq < latest.current?.seq) return;
       if (!latest.current && next.status === "finished") return;
-      latest.current = next;
-      setRuntime(next);
+      // SSE snapshots omit the steering list returned by the runtime endpoint.
+      latest.current = { steering: latest.current?.steering, ...next };
+      setRuntime(latest.current);
       if (next.status === "finished" || runNotices[next.status]) {
         stream?.close();
         if (record) finish(next.status);
         return true;
       }
+    }
+    function disconnect() {
+      const current = latest.current;
+      if (!current?.preview && !current?.steps) return;
+      latest.current = {
+        ...current,
+        disconnected: true,
+        preview: undefined,
+        steps: undefined,
+      };
+      setRuntime(latest.current);
     }
     function connect() {
       const seq = latest.current?.seq;
@@ -62,6 +201,8 @@ export default function TurnRuntime({
       stream = new EventSource(`/api/v1${path}/events?after=${seq}`);
       const reconnect = () => {
         stream.close();
+        if (signal.aborted) return;
+        disconnect();
         timer = setTimeout(update, 800);
       };
       stream.onerror = reconnect;
@@ -88,6 +229,7 @@ export default function TurnRuntime({
         if (accept(next)) return;
       } catch (failure) {
         if (signal.aborted) return;
+        if (!action) disconnect();
         if (action)
           setError(
             action.action === "stop"
@@ -115,9 +257,15 @@ export default function TurnRuntime({
   }, [api, path, record, action, ended]);
 
   if (!runtime) return children;
-  if (ended)
-    return <div role="status">{runNotices[status] || "正在整理结果…"}</div>;
-  if (status === "stopping") return <div role="status">正在停止…</div>;
+  if (ended || status === "stopping" || action?.action === "stop") {
+    const notice = ended ? runNotices[status] || "正在整理结果…" : "正在停止…";
+    const message = (
+      <div role="status" className="runtime-progress">
+        {notice}
+      </div>
+    );
+    return progressTarget ? createPortal(message, progressTarget) : message;
+  }
 
   function steer(event) {
     event.preventDefault();
@@ -128,13 +276,14 @@ export default function TurnRuntime({
 
   return (
     <div className="teacher-runtime">
-      <div role="status">
-        {waiting ? <div>正在等待查询…</div> : null}
-        {toolSummary(runtime.tools) || (!waiting && "正在分析问题…")}
-        {runtime.steering?.length > 0 && (
-          <div>已追加 {runtime.steering.length} 条指令</div>
+      {progressTarget &&
+        createPortal(
+          <Progress runtime={runtime} target={progressTarget} />,
+          progressTarget,
         )}
-      </div>
+      {runtime.steering?.length > 0 && (
+        <div role="status">已追加 {runtime.steering.length} 条指令</div>
+      )}
       {error && <div role="alert">{error}</div>}
       <form onSubmit={steer}>
         {canSteer && runtime.can_steer !== false && (
@@ -166,7 +315,7 @@ export default function TurnRuntime({
             setAction({ action: "stop" });
           }}
         >
-          停止
+          <span aria-hidden="true" />
         </button>
       </form>
     </div>

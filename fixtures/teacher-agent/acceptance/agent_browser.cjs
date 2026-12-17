@@ -1,5 +1,5 @@
 const fs = require('node:fs');
-const {sequences, verifyAnswer, flatten} = require('./agent_cases.cjs');
+const {sequences, verifyAnswer, flatten, roots} = require('./agent_cases.cjs');
 
 function readTrace(output) {
   const path = `${output}/trace.jsonl`;
@@ -19,6 +19,8 @@ async function captureUI(turn, row) {
     type: node.dataset.block, text: node.innerText,
     value: node.dataset.block === 'Fact' ? (node.matches('strong') ? node : node.querySelector('strong'))?.innerText : undefined,
   })));
+  row.flow = await turn.locator('.teacher-answer > [data-block], .teacher-answer > .teacher-visual > .teacher-view')
+    .evaluateAll(nodes => nodes.map(node => node.dataset.block ? 'paragraph' : 'UI'));
   row.uiTree = await turn.ariaSnapshot();
 }
 
@@ -56,6 +58,8 @@ module.exports = async function runAgent({page, panel, fixture, output, check, o
           if (available) {
             const run = await ask.evaluate(node => node.closest('[data-run]').dataset.run);
             row.selectedRun = previous.response.turn.run_ids[Number(run.slice(1)) - 1];
+            const details = panel.locator('.teacher-turn').last().locator('.visual-evidence-toggle:not([open]) > summary');
+            if (await details.count()) await details.click();
             await ask.click();
             await panel.locator('.context-run').waitFor();
             await shot(`${task.id}-reference`);
@@ -86,9 +90,9 @@ module.exports = async function runAgent({page, panel, fixture, output, check, o
         await panel.locator('textarea[aria-label="你的问题"]:enabled').waitFor();
         if (turn.access_revoked) await element.getByText('查询范围已变更，本轮内容不可查看。').waitFor();
         if (turn.answer) await element.locator('.teacher-answer, .answer-error').first().waitFor();
-        if (turn.answer?.surfaces?.length) {
+        if (roots(turn.answer).length) {
           await element.locator('.teacher-view').first().waitFor();
-          if (flatten(turn.answer.surfaces).some(node => node.component.endsWith('Chart'))) {
+          if (flatten(roots(turn.answer)).some(node => node.component.endsWith('Chart'))) {
             await element.locator('.teacher-chart canvas').first().waitFor({state: 'attached'});
           }
         }
@@ -147,7 +151,7 @@ module.exports = async function runAgent({page, panel, fixture, output, check, o
               test('revoked run denied', reply.status(), 404);
             }
           } else {
-            const nodes = flatten(turn.answer?.surfaces ?? []);
+            const nodes = flatten(roots(turn.answer));
             test('replayed chart', nodes.some(n => n.component.endsWith('Chart')), true);
             test('same authorized native answer and layout', turn.answer, previous.response.turn.answer);
             test('no query on replay', readTrace(output).slice(firstEvent).some(e => e.event === 'mcp_response'), false);

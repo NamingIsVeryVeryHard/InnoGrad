@@ -624,7 +624,9 @@ async function openWorkspace(
             }
           : {
               ...turn,
-              answer: replayAnswer(turn.answer),
+              answer: options.inlineHistory
+                ? turn.answer
+                : replayAnswer(turn.answer),
               clarification:
                 turn.answer?.kind === "clarification" &&
                 !turn.clarification?.student_candidates?.length
@@ -632,6 +634,14 @@ async function openWorkspace(
                   : turn.clarification,
             },
       ),
+      earlier_results: options.inlineHistory
+        ? Object.fromEntries(
+            turns
+              .slice(0, -1)
+              .filter(({ turn }) => !isRevoked(turn))
+              .map(({ turn, results }) => [turn.id, results]),
+          )
+        : {},
       latest_results: latestRevoked ? [] : latest?.results?.map(currentScope),
       latest_result:
         latestRevoked || !latest?.result ? null : currentScope(latest.result),
@@ -1320,6 +1330,183 @@ test("提交后收起并重开窗口，运行结束后读取原结果，不重�
   assert.deepEqual(errors, []);
 });
 
+test("同一进度序号更新公开回答，断线清空，最终只保留提交结果", async (t) => {
+  const snapshot = {
+    seq: 3,
+    status: "running",
+    preview: { phase: "querying", text: "" },
+    steps: [
+      { tool: "list_papers", status: "retry" },
+      { tool: "list_papers", status: "completed" },
+      { tool: "private_tool", status: "running", args: "private_args" },
+    ],
+  };
+  const { page, panel, openAgent, sendQuestion, hold, errors } =
+    await openWorkspace(t, "teacher", "/", {
+      runtime: (route) => route.fulfill({ json: snapshot }),
+    });
+  // Control delivery and disconnect independently of the response body ending.
+  await page.evaluate(() => {
+    window.EventSource = class {
+      constructor() {
+        window.progressStream = this;
+      }
+      close() {
+        window.progressStream = null;
+      }
+    };
+  });
+  const emit = (phase, text) =>
+    page.evaluate(
+      (next) => {
+        window.progressStream.onmessage({ data: JSON.stringify(next) });
+      },
+      { ...snapshot, preview: { phase, text } },
+    );
+  await openAgent();
+  const pending = hold("holdTurn");
+  await sendQuestion(firstQuestion);
+  await page.waitForFunction(() => window.progressStream);
+  const progress = panel.locator("summary").filter({ hasText: "正在查询" });
+  assert.doesNotMatch(await panel.innerText(), /正在处理…/);
+  await progress.focus();
+  await page.keyboard.press("Enter");
+  const steps = panel.getByRole("list", { name: "执行步骤" });
+  assert.deepEqual(
+    await steps
+      .getByRole("listitem")
+      .allInnerTexts()
+      .then((items) => items.map((v) => v.replace(/\s/g, ""))),
+    ["查询论文明细重试", "查询论文明细已完成", "查询成果进行中"],
+  );
+  await emit("reasoning", "");
+  await panel.getByText("正在思考", { exact: true }).waitFor();
+  assert.ok(await steps.isVisible());
+  await emit("writing", "今年共");
+  await panel.getByText("今年共", { exact: true }).waitFor();
+  await emit("writing", "今年共发表 12 篇论文。\n其中，博士生发表 8 篇。");
+  await panel.getByText("生成中", { exact: true }).waitFor();
+  await panel
+    .getByText("今年共发表 12 篇论文。 其中，博士生发表 8 篇。", {
+      exact: true,
+    })
+    .waitFor();
+  assert.ok(await steps.isVisible());
+  assert.doesNotMatch(
+    await panel.innerText(),
+    /private_|list_papers|今年共今年共/,
+  );
+  await panel.getByText(/今年共发表/).click();
+  await captureVisual(page, "teacher-stream-desktop.png");
+  await page.setViewportSize({ width: 360, height: 640 });
+  await panel.locator("summary").filter({ hasText: "生成中" }).click();
+  assert.ok(await steps.isHidden());
+  await captureVisual(page, "teacher-stream-mobile.png");
+  await emit("verifying", "");
+  await panel.getByText(/正在核对/).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /今年共/);
+  await emit("revising", unsafeText);
+  await panel.getByText(unsafeText, { exact: true }).waitFor();
+  assert.equal(await panel.locator("[data-untrusted-markup]").count(), 0);
+  assert.ok(
+    await panel.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  );
+  await page.evaluate(() => window.progressStream.onerror());
+  await panel.getByText("正在重新连接…").waitFor();
+  assert.equal(await panel.locator("summary").count(), 0);
+  await panel
+    .getByText(unsafeText, { exact: true })
+    .waitFor({ state: "hidden" });
+  await page.waitForFunction(() => window.progressStream);
+  await emit("writing", "临时回答");
+  await panel.getByText("临时回答").waitFor();
+  pending.release();
+  await resultCard(panel, firstRun).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /临时回答|生成中/);
+  assert.deepEqual(errors, []);
+});
+
+test("完成与重载后可展开查询过程，空步骤和撤权记录不显示", async (t) => {
+  const { page, panel, openAgent, sendQuestion, faults, errors } =
+    await openWorkspace(t, "teacher", "/", {
+      turnResponse(reply) {
+        reply.turn.steps =
+          reply.turn.turn_index === 1
+            ? [
+                { tool: "summarize_papers", status: "completed" },
+                { tool: "private_tool", status: "failed" },
+              ]
+            : [];
+        return reply;
+      },
+    });
+  await openAgent();
+  await sendQuestion(firstQuestion);
+  const summary = panel.locator(".runtime-steps > summary");
+  const list = panel.getByRole("list", { name: "执行步骤" });
+  async function checkSummary() {
+    await summary.waitFor();
+    assert.equal(await summary.innerText(), "已调用 2 次工具");
+    assert.ok(await list.isHidden());
+    await summary.click();
+    await list.getByText("统计论文").waitFor();
+    await list.getByText("未完成").waitFor();
+    assert.doesNotMatch(await list.innerText(), /private_tool/);
+  }
+  await checkSummary();
+  await sendQuestion(secondQuestion);
+  await resultCard(panel, secondRun).waitFor();
+  assert.equal(await summary.count(), 1);
+  await page.reload();
+  await openAgent();
+  await checkSummary();
+  await summary.scrollIntoViewIfNeeded();
+  await captureVisual(page, "teacher-stream-history.png");
+  faults.revoked = true;
+  await page.reload();
+  await openAgent();
+  await panel
+    .getByText(/本轮内容不可查看/)
+    .first()
+    .waitFor();
+  assert.equal(await summary.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("进度失败或切换新对话后不再显示草稿", async (t) => {
+  const run = {
+    status: "running",
+    preview: { phase: "writing", text: "未定稿的内容" },
+  };
+  const { panel, openAgent, sendQuestion, hold, errors } = await openWorkspace(
+    t,
+    "teacher",
+    "/",
+    {
+      runtime: (route) => route.fulfill({ json: run }),
+    },
+  );
+  await openAgent();
+  const pending = hold("holdTurn");
+  await sendQuestion(firstQuestion);
+  const draft = panel.getByText("未定稿的内容");
+  await draft.waitFor();
+  run.status = "failed";
+  await panel.getByText("查询失败，请重新提问。").waitFor();
+  assert.ok(await draft.isHidden());
+  pending.release();
+  await resultCard(panel, firstRun).waitFor();
+  run.status = "running";
+  const next = hold("holdTurn");
+  await sendQuestion(secondQuestion);
+  await draft.waitFor();
+  await panel.getByRole("button", { name: "新对话" }).click();
+  await panel.getByText("有什么可以帮你？").waitFor();
+  next.release();
+  assert.ok(await draft.isHidden());
+  assert.deepEqual(errors, []);
+});
+
 test("教师在手机上查看运行进度、追加指令、停止并重新提问", async (t) => {
   const calls = [];
   const state = { status: "waiting", tools: [], steering: [] };
@@ -1337,6 +1524,8 @@ test("教师在手机上查看运行进度、追加指令、停止并重新提�
           });
         }
         if (body?.action === "stop") state.status = "stopping";
+        if (state.status === "running")
+          state.preview = { phase: "writing", text: "停止前的草稿" };
         if (body?.action === "steer") {
           if (reject) {
             reject = false;
@@ -1367,6 +1556,7 @@ test("教师在手机上查看运行进度、追加指令、停止并重新提�
   assert.ok(await panel.getByRole("button", { name: "停止查询" }).isEnabled());
   assert.ok(await panel.getByRole("button", { name: "追加指令" }).isDisabled());
   await panel.getByText(/查询论文.*查询竞赛.*查询成果/).waitFor();
+  await panel.getByText("停止前的草稿").waitFor();
   const input = panel.getByRole("textbox", { name: "追加指令" });
   await input.fill("只看今年");
   const steer = panel.getByRole("button", { name: "追加指令" });
@@ -1385,6 +1575,7 @@ test("教师在手机上查看运行进度、追加指令、停止并重新提�
   );
   await panel.getByRole("button", { name: "停止查询" }).click();
   await panel.getByText("正在停止…").waitFor();
+  assert.doesNotMatch(await panel.innerText(), /停止前的草稿/);
   const key = writes.at(-1).headers["idempotency-key"];
   assert.ok(
     calls.every(
@@ -1428,6 +1619,7 @@ test("进度读取失败后继续更新，结束后等待原查询结果", async
   await sendQuestion(firstQuestion);
   await panel.getByText("统计论文", { exact: true }).waitFor();
   await panel.getByText("正在整理结果…").waitFor();
+  assert.doesNotMatch(await panel.innerText(), /正在处理…/);
   assert.equal(
     await panel.getByRole("button", { name: "停止查询" }).count(),
     0,
@@ -1442,11 +1634,9 @@ test("进度读取失败后继续更新，结束后等待原查询结果", async
 });
 
 async function assertTurnCount(panel, count) {
-  await panel
-    .locator(".assistant-title small")
-    .filter({ hasText: new RegExp(`\\b${count}\\s*轮`) })
-    .waitFor({ state: "attached" });
-  const selected = await panel.locator(".assistant-title small").innerText();
+  const header = panel.locator(`.assistant-title[title$="· ${count} 轮"]`);
+  await header.waitFor({ state: "visible" });
+  const selected = await header.getAttribute("title");
   assert.match(selected, /成果查询/);
   assert.match(selected, new RegExp(`\\b${count}\\s*轮`));
 }
@@ -1487,7 +1677,7 @@ test("teacher opens the floating popup without a redundant page", async (testCon
   );
   await openAgent();
   await panel
-    .getByRole("heading", { name: "想了解哪些学生成果？", exact: true })
+    .getByRole("heading", { name: "有什么可以帮你？", exact: true })
     .waitFor();
   assert.equal(await panel.locator(".teacher-welcome button").count(), 0);
   assert.equal(new URL(page.url()).hash, "");
@@ -1523,7 +1713,19 @@ test("teacher renders Chinese results, citations, evidence, and material details
   assert.equal(await currentConversation(panel), "c1");
   await assertTurnCount(panel, 1);
   const workspaceHash = new URL(page.url()).hash;
-  await panel.getByRole("link", { name: "依据 1", exact: true }).click();
+  const sources = panel.locator("details.visual-evidence-toggle");
+  const summary = sources.locator(":scope > summary");
+  assert.equal(await summary.innerText(), "查看来源");
+  assert.ok(await card.isHidden());
+  assert.ok(await sources.locator(".ask-run").isHidden());
+  assert.equal(
+    await panel
+      .locator(".teacher-answer .analysis-citation, .teacher-answer .ask-run")
+      .count(),
+    0,
+  );
+  await summary.click();
+  await sources.getByRole("link", { name: "依据 1", exact: true }).click();
   assert.equal(new URL(page.url()).hash, workspaceHash);
   await card.getByText(/截至\s*2026-11-22/).waitFor();
   await card.getByRole("button", { name: /已发表\s*3\s*条.*2\s*人/ }).waitFor();
@@ -1612,8 +1814,13 @@ test("A2UI renders nested nodes in multiple surfaces and drills into the selecte
   }
   const card = resultCard(panel, firstRun);
   assert.equal(await card.isVisible(), false);
+  assert.equal(
+    await panel.locator("[data-block=Fact]").getAttribute("data-run"),
+    "r1",
+  );
+  await panel.locator(".visual-evidence-toggle > summary").click();
   await panel
-    .locator("[data-block=Fact]")
+    .locator(".answer-source[data-run=r1]")
     .getByRole("link", { name: "依据 1", exact: true })
     .click();
   await card.waitFor();
@@ -1642,7 +1849,7 @@ test("A2UI renders nested nodes in multiple surfaces and drills into the selecte
   assert.deepEqual(errors, []);
 });
 
-test("A2UI fits a phone and the legend supports keyboard drilldown", async (t) => {
+test("A2UI fits a phone and direct bar labels support keyboard drilldown", async (t) => {
   const { page, panel, openAgent, sendQuestion, writes } = await openWorkspace(
     t,
     "teacher",
@@ -1661,10 +1868,23 @@ test("A2UI fits a phone and the legend supports keyboard drilldown", async (t) =
         el.getBoundingClientRect().right <= innerWidth,
     ),
   );
-  await visual
-    .getByRole("button", { name: /已发表 3条/ })
-    .first()
-    .press("Enter");
+  const bar = visual.locator("[data-component=BarChart]");
+  const row = bar.getByRole("button", { name: /已发表 3条/ });
+  const plot = await bar.locator("canvas").boundingBox();
+  const label = await row.locator("span").boundingBox();
+  const value = await bar
+    .locator(".bar-row")
+    .filter({ hasText: "已发表" })
+    .locator("strong")
+    .boundingBox();
+  assert.ok(label.x + label.width <= plot.x + 1);
+  assert.ok(value.x >= plot.x + plot.width - 1);
+  assert.ok(
+    value.y >= plot.y && value.y + value.height <= plot.y + plot.height,
+  );
+  await bar.scrollIntoViewIfNeeded();
+  await captureVisual(page, "mobile-bar.png");
+  await row.press("Enter");
   await panel
     .locator(".teacher-turn")
     .nth(1)
@@ -1768,7 +1988,7 @@ test("group facts use the selected breakdown value and label instead of the tota
       .locator(".teacher-answer p")
       .first()
       .textContent({ timeout: 2000 }),
-    "已发表3篇。依据 1",
+    "已发表3篇。",
   );
   assert.match(
     await panel.locator("strong[data-block=Fact]").getAttribute("title"),
@@ -1776,7 +1996,7 @@ test("group facts use the selected breakdown value and label instead of the tota
   );
 });
 
-test("a leading fact and its unit stay together before the citation", async (t) => {
+test("a leading fact and its unit stay together without an inline citation", async (t) => {
   const { panel, openAgent, sendQuestion } = await openWorkspace(
     t,
     "teacher",
@@ -1795,10 +2015,10 @@ test("a leading fact and its unit stay together before the citation", async (t) 
   );
   await openAgent();
   await sendQuestion("今年有几篇论文？");
-  await panel.locator(".analysis-citation").waitFor();
+  await panel.locator(".teacher-answer p").first().waitFor();
   assert.equal(
     await panel.locator(".teacher-answer p").first().textContent(),
-    "3篇论文在 2026 年正式发表。依据 1",
+    "3篇论文在 2026 年正式发表。",
   );
 });
 
@@ -1825,11 +2045,13 @@ test("inline facts join consecutive clauses with one source, then replay as name
   await sendQuestion("2026年正式发表的论文有几篇？只说总数。");
   const paragraph = panel.locator("[data-block=Text] p");
   await paragraph.waitFor();
+  assert.equal(await paragraph.textContent(), "2026年正式发表的论文共3篇。");
   assert.equal(
-    await paragraph.textContent(),
-    "2026年正式发表的论文共3篇。依据 1",
+    await panel
+      .locator(".answer-source[data-run=r1] .analysis-citation")
+      .count(),
+    1,
   );
-  assert.equal(await panel.locator(".analysis-citation").count(), 1);
   assert.equal(
     await paragraph
       .locator("strong[data-block=Fact]")
@@ -1872,7 +2094,20 @@ test("answer facts rebind by run order, retain zero and exclude generated text a
   assert.match(await facts.first().innerText(), /论文申报记录数\s*5/);
   assert.match(await facts.nth(1).innerText(), /=\s*2 条/);
   assert.match(await facts.nth(2).innerText(), /=\s*60%/);
-  await panel.locator("[data-block=Inference]").getByText("依据 2").waitFor();
+  const inference = panel.locator("[data-block=Inference]");
+  assert.equal(await inference.innerText(), "需要再核实统计口径。");
+  assert.equal(await inference.getAttribute("aria-label"), "推断");
+  assert.equal(await inference.getAttribute("data-runs"), "r2");
+  await panel.locator(".visual-evidence-toggle > summary").click();
+  await panel
+    .locator(".answer-source[data-run=r2]")
+    .getByRole("link", { name: "依据 2", exact: true })
+    .click();
+  assert.ok(
+    await resultCard(panel, secondRun).evaluate(
+      (node) => node.getRootNode().activeElement === node,
+    ),
+  );
   await panel.locator("[data-component=Followup]").waitFor();
   await page.reload();
   await openAgent();
@@ -1940,14 +2175,19 @@ test("chart and table references target the selected run and clear on cancel or 
     );
     await captureVisual(page, `03-results-${width}.png`);
   }
-  await panel.locator("[data-component=BarChart] .ask-run").press("Enter");
+  await panel.locator("[data-component=BarChart] canvas").waitFor();
+  assert.doesNotMatch(await panel.innerText(), /助手解读|加粗数值来自查询/);
+  const sources = panel.locator("details.visual-evidence-toggle");
+  assert.equal(await panel.locator(".teacher-answer .ask-run").count(), 0);
+  await sources.locator(":scope > summary").click();
+  await sources.locator(".answer-source[data-run=r1] .ask-run").press("Enter");
   await panel
     .locator(".context-run")
     .getByText(/年度论文统计/)
     .waitFor();
   await panel.getByLabel("取消引用").click();
   assert.equal(await panel.locator(".context-run").count(), 0);
-  await table.locator(".ask-run").click();
+  await sources.locator(".answer-source[data-run=r2] .ask-run").click();
   await panel
     .locator(".context-run")
     .getByText(/博士生论文统计/)
@@ -2050,6 +2290,76 @@ test("A2UI keeps the requested run order and binds clicks to each source", async
   assert.equal(writes.at(-1).body.input.parent_run_id, secondRun);
 });
 
+test("A2UI appears between paragraphs and reopens in place without a new query", async (t) => {
+  const { panel, page, openAgent, sendQuestion, writes } = await openWorkspace(
+    t,
+    "teacher",
+    "/prototype/",
+    {
+      inlineHistory: true,
+      turnResponse: (reply) =>
+        withVisual(
+          {
+            ...reply,
+            turn: {
+              ...reply.turn,
+              steps: [{ tool: "summarize_papers", status: "completed" }],
+            },
+          },
+          [],
+          [
+            { type: "Text", text: "按发表状态分组。" },
+            { type: "UI", node: { component: "BarChart", run: "r1" } },
+            { type: "Text", text: "可以点选分组查看记录。" },
+          ],
+        ),
+    },
+  );
+  await openAgent();
+  await sendQuestion(firstQuestion);
+  const first = panel.locator(".teacher-turn").first();
+  await first.locator("canvas").waitFor();
+  const details = first.locator("details.visual-evidence-toggle");
+  assert.equal(await first.locator("details.runtime-steps").count(), 1);
+  assert.equal(
+    await first
+      .locator("details.visual-evidence-toggle + .teacher-answer")
+      .count(),
+    1,
+  );
+  const summary = details.locator(":scope > summary");
+  assert.equal(await summary.innerText(), "已调用 1 次工具");
+  assert.ok(await resultCard(first, firstRun).isHidden());
+  assert.ok(await details.locator("ol").isHidden());
+  await summary.click();
+  await details
+    .getByRole("list", { name: "执行步骤" })
+    .getByText("统计论文")
+    .waitFor();
+  await details.getByRole("link", { name: "依据 1" }).waitFor();
+  await resultCard(details, firstRun).waitFor();
+  await summary.click();
+  assert.deepEqual(
+    await first
+      .locator("[data-block], .teacher-view [data-component]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.dataset.component ?? node.dataset.block),
+      ),
+    ["Text", "BarChart", "Text"],
+  );
+  await sendQuestion("只看博士生");
+  await panel.locator(".teacher-turn").nth(1).locator("canvas").waitFor();
+  const count = writes.length;
+  await page.reload();
+  await openAgent();
+  await first.locator("canvas").waitFor();
+  assert.equal(await summary.innerText(), "已调用 1 次工具");
+  assert.ok(await resultCard(first, firstRun).isHidden());
+  await summary.click();
+  await resultCard(details, firstRun).waitFor();
+  assert.equal(writes.length, count);
+});
+
 test("A2UI replays only with authorized results and disappears after revocation", async (t) => {
   const { page, panel, openAgent, sendQuestion, faults, errors } =
     await openWorkspace(t, "teacher", "/prototype/", {
@@ -2089,7 +2399,14 @@ test("A2UI replays only with authorized results and disappears after revocation"
   await first
     .getByText("查询范围已变更，本轮内容不可查看。", { exact: true })
     .waitFor();
-  assert.equal(await panel.locator(".teacher-visual,.agent-result").count(), 0);
+  assert.equal(
+    await panel
+      .locator(
+        ".teacher-visual,.agent-result,.visual-evidence-toggle,.answer-source,.ask-run",
+      )
+      .count(),
+    0,
+  );
   assert.deepEqual(errors, []);
 });
 
@@ -3143,7 +3460,8 @@ test("retry keeps the selected source and write key after a lost reply", async (
     });
   await openAgent();
   await sendQuestion(firstQuestion);
-  await panel.locator(".ask-run").click();
+  await panel.locator(".visual-evidence-toggle > summary").click();
+  await panel.locator(".answer-source[data-run=r1] .ask-run").click();
   faults.loseNextReceipt = true;
   await sendQuestion(secondQuestion);
   await panel
@@ -3225,7 +3543,7 @@ test("manager starts a separate paper conversation in the root workspace", async
     await openWorkspace(testContext, "manager", "/");
   await openAgent();
   await panel
-    .getByRole("heading", { name: "想了解哪些学生成果？", exact: true })
+    .getByRole("heading", { name: "有什么可以帮你？", exact: true })
     .waitFor();
   assert.equal(await currentConversation(panel), "");
   assert.deepEqual(reads, ["/teacher-agent/conversations"]);

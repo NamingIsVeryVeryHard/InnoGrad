@@ -40,7 +40,7 @@ from .contract import (
     export_schemas,
 )
 from .conversation import ActorContext, TeacherQueryEngine
-from .mcp_tools import TOOLS, TOOL_NAMES, call_tool
+from .mcp_tools import PUBLIC_TOOLS, TOOLS, TOOL_NAMES, call_tool
 from .planner import QueryPlanner, build_planner, teacher_agent_config
 from .query_runs import query_scope
 
@@ -316,7 +316,14 @@ def _events(engine, identity, token, after):
         if (not conversation or conversation.status != "active" or conversation.teacher_id != user.id
                 or not row or row.scope_digest != query_scope(session, user)[1]):
             raise ResourceNotFoundError("运行记录不可用")
-        return [runs.snapshot(row, i) for i, event in enumerate(row.events, 1) if event["seq"] > after], row.status
+        events = [runs.snapshot(row, i) for i, event in enumerate(row.events, 1) if event["seq"] > after]
+    if row.status in ("waiting", "running") and row.events[-1]["seq"] >= after:
+        preview = engine.active_turns.preview(identity, row.owner)
+        if preview is not None:
+            if not events:
+                events.append(runs.snapshot(row))
+            events[-1]["preview"] = preview
+    return events, row.status
 
 
 @router.get(_RUNTIME)
@@ -341,22 +348,28 @@ async def runtime_events(conversation_id: str, key: str, request: Request, curre
         pending, status = initial
         position = cursor
         ticks = 0
+        previous = None
         while True:
             for event in pending:
+                if event == previous:
+                    continue
+                previous = event
                 position = event["seq"]
-                yield f"id: {position}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                yield f"id: {position}\ndata: {json.dumps(event)}\n\n"
             if status not in runs.ACTIVE or await request.is_disconnected():
                 return
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.12)
             ticks += 1
-            if ticks % 30 == 0:
+            if ticks % 125 == 0:
                 yield ": keepalive\n\n"
             try:
                 pending, status = await run_in_threadpool(_events, engine, identity, token, position)
             except (TeacherAgentError, HTTPException):
                 return
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={
+        "X-Accel-Buffering": "no", "Cache-Control": "no-store",
+    })
 
 
 @router.post(_RUNTIME)
@@ -486,7 +499,7 @@ async def handle_mcp(request: Request, engine: TeacherQueryEngine, token: str | 
     if method == "ping":
         return _result(request_id, {})
     if method == "tools/list":
-        return _result(request_id, {"tools": TOOLS})
+        return _result(request_id, {"tools": TOOLS if token and token.startswith("turn_") else PUBLIC_TOOLS})
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or name not in TOOL_NAMES or not isinstance(arguments, dict):

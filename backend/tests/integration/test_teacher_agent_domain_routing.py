@@ -202,6 +202,28 @@ def test_scholarship_query_survives_refresh_and_retry(env, agent, ongoing):
     assert_persisted(agent, turns=version + 1, runs=version + 1)
 
 
+@pytest.mark.parametrize("kind,status", [("clarification", "clarification_needed"), ("unsupported", "unsupported_domain")])
+def test_unconfirmed_query_keeps_evidence_without_changing_active_scope(agent, kind, status):
+    def confirmed(token):
+        tool_result(agent.query(token, name="summarize_papers", year=2025))
+        return fact_answer("paper_record_count")
+
+    def pending(token):
+        tool_result(agent.query(token, name="list_papers", year=2026))
+        return text_answer("请补充查询范围。", kind)
+
+    first = agent.ask(confirmed, key="first").json()
+    current = agent.ask(pending, key="unconfirmed", version=1).json()
+    retry = agent.ask(lambda _: pytest.fail("replayed via planner"), key="unconfirmed", version=1).json()
+    history = agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}").json()
+    for turn in (current["turn"], retry["turn"], history["turns"][-1]):
+        assert turn["status"] == status
+        assert turn["clarification"]
+        assert turn["run_ids"] == [current["result"]["query_run_id"]]
+    assert history["active_query"] == first["result"]["applied_query"]
+    assert history["latest_results"] == retry["results"] == current["results"]
+
+
 def test_pi_can_query_papers_and_scholarships_in_one_turn(agent):
     def analyze(token):
         papers = tool_result(agent.query(token, spec={

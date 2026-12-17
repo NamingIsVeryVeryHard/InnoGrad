@@ -17,7 +17,7 @@ def _lease():
     return (datetime.now(timezone.utc) + timedelta(seconds=45)).isoformat()
 
 
-def _add(row, status, tool=None):
+def _add(row, status, tool=None, *, completed=None):
     row.status = status
     row.updated_at = now()
     row.lease_until = _lease() if status in ACTIVE else None
@@ -25,16 +25,32 @@ def _add(row, status, tool=None):
     event = {"status": status, "at": row.updated_at, "seq": seq}
     if tool:
         event["tool"] = tool
+    if completed:
+        event["step"], event["outcome"] = completed
     row.events = [*row.events, event]
 
 
 def snapshot(row, index=None):
     events = row.events[:index]
     seq = events[-1]["seq"]
+    steps = []
+    for event in events:
+        if event["status"] == "running" and "tool" not in event and "step" not in event:
+            for step in steps:
+                if step["status"] == "running":
+                    step["status"] = "failed"
+        if "tool" in event:
+            steps.append({"tool": event["tool"], "status": "running"})
+        if "step" in event:
+            steps[event["step"]]["status"] = event["outcome"]
+    if events[-1]["status"] not in ACTIVE:
+        for step in steps:
+            if step["status"] == "running":
+                step["status"] = "completed" if events[-1]["status"] == "finished" else "failed"
     return {
         "conversation_id": row.conversation_id, "key": row.key, "seq": seq,
         "status": events[-1]["status"], "updated_at": events[-1]["at"],
-        "tools": [event["tool"] for event in events if "tool" in event],
+        "tools": [step["tool"] for step in steps], "steps": steps,
         "runtime": row.runtime, "can_steer": can_steer(row.runtime),
     }
 
@@ -98,12 +114,13 @@ class RunJournal:
         except (IntegrityError, StaleDataError):
             raise ConcurrencyConflictError("该请求正在执行") from None
 
-    def append(self, session, status, tool=None):
+    def append(self, session, status, tool=None, *, completed=None):
         row = session.get(AgentRun, self.key)
         if not row or row.owner != self.owner or row.status not in ACTIVE:
             raise ConcurrencyConflictError("本轮已结束")
-        _add(row, status, tool)
+        _add(row, status, tool, completed=completed)
+        return row
 
-    def publish(self, status, tool=None):
+    def publish(self, status, tool=None, *, completed=None):
         with self.sessions.begin() as session:
-            self.append(session, status, tool)
+            self.append(session, status, tool, completed=completed)

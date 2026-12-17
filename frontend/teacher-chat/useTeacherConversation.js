@@ -43,6 +43,10 @@ function readHistory(detail) {
   );
   const latest = turns.at(-1);
   const cards = new Map();
+  for (const turn of turns) {
+    const saved = detail.earlier_results?.[turn.id];
+    if (!turn.access_revoked && saved?.length) cards.set(turn.id, saved);
+  }
   if (latest && !latest.access_revoked) {
     const prompt = legacyPrompt(detail.latest_result);
     if (!latest.clarification && prompt) {

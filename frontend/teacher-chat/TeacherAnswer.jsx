@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { bindAnswer } from "./answer.js";
 import { runAnchor } from "./ResultBlocks.jsx";
+import { ToolSteps } from "./TurnRuntime.jsx";
 
 const TeacherVisual = React.lazy(() => import("./TeacherVisual.jsx"));
 
@@ -89,7 +90,14 @@ function paragraphs(blocks) {
   const groups = [];
   for (let i = 0; i < blocks.length; i++) {
     const group = [blocks[i]];
-    if (i === 0 && blocks[i].type === "Fact" && blocks[i + 1]?.type === "Text") {
+    if (blocks[i].type === "UI") {
+      while (blocks[i + 1]?.type === "UI") group.push(blocks[++i]);
+    }
+    if (
+      (i === 0 || blocks[i - 1]?.type === "UI") &&
+      blocks[i].type === "Fact" &&
+      blocks[i + 1]?.type === "Text"
+    ) {
       group.push(blocks[++i]);
     }
     if (blocks[i].type === "Text") {
@@ -102,15 +110,20 @@ function paragraphs(blocks) {
   return groups;
 }
 
-function Paragraph({ blocks, runIds }) {
+function Paragraph({ blocks }) {
   const { run } = blocks[0];
   const type = blocks.length > 1 ? "Text" : blocks[0].type;
-  const references = new Set(
-    blocks.flatMap((b) => b.runs ?? [b.run, b.compare_run].filter(Boolean)),
-  );
   return (
-    <div data-block={type} data-run={run}>
-      {type === "Inference" && <small>推断</small>}
+    <div
+      data-block={type}
+      data-run={run}
+      data-runs={
+        blocks
+          .flatMap((b) => b.runs ?? [b.run, b.compare_run].filter(Boolean))
+          .join(" ") || undefined
+      }
+      aria-label={type === "Inference" ? "推断" : undefined}
+    >
       <p>
         {blocks.map((block, i) =>
           block.type === "Fact" ? (
@@ -119,9 +132,6 @@ function Paragraph({ blocks, runIds }) {
             block.text
           ),
         )}
-        {[...references].map((ref) => (
-          <Citation key={ref} run={ref} runIds={runIds} />
-        ))}
       </p>
     </div>
   );
@@ -131,6 +141,8 @@ export default function TeacherAnswer({
   raw,
   runIds,
   results,
+  steps,
+  onAsk,
   children,
   ...actions
 }) {
@@ -151,34 +163,45 @@ export default function TeacherAnswer({
       </>
     );
   return (
-    <div className="teacher-answer" data-kind={answer.kind}>
-      {answer.kind !== "answer" && (
-        <strong>
-          {answer.kind === "clarification" ? "需要补充信息" : "暂不支持"}
-        </strong>
-      )}
-      {answer.kind === "answer" &&
-        answer.blocks.some((block) => block.type === "Text") && (
-          <small>
-            {answer.blocks.some((block) => block.type === "Fact")
-              ? "助手解读 · 加粗数值来自查询"
-              : "助手解读"}
-          </small>
+    <>
+      <ToolSteps steps={steps}>
+        {results.length > 0 && (
+          <>
+            {runIds.map((id, index) => {
+              const result = results.find((item) => item.query_run_id === id);
+              if (!result) return null;
+              const run = `r${index + 1}`;
+              return (
+                <span className="answer-source" data-run={run} key={id}>
+                  <Citation run={run} runIds={runIds} />
+                  <button
+                    type="button"
+                    className="ask-run"
+                    onClick={() => onAsk(result)}
+                  >
+                    引用
+                  </button>
+                </span>
+              );
+            })}
+            {children}
+          </>
         )}
-      {paragraphs(answer.blocks).map((blocks, index) => (
-        <Paragraph key={index} blocks={blocks} runIds={runIds} />
-      ))}
-      {answer.surfaces.length > 0 && (
-        <SurfaceBoundary>
-          <TeacherVisual roots={answer.surfaces} {...actions} />
-        </SurfaceBoundary>
-      )}
-      {results.length > 0 && (
-        <details className="visual-evidence-toggle">
-          <summary>查看完整结果与来源（{results.length}）</summary>
-          {children}
-        </details>
-      )}
-    </div>
+      </ToolSteps>
+      <div className="teacher-answer" data-kind={answer.kind}>
+        {paragraphs(answer.blocks).map((blocks, index) =>
+          blocks[0].type === "UI" ? (
+            <SurfaceBoundary key={index}>
+              <TeacherVisual
+                roots={blocks.map((block) => block.node)}
+                {...actions}
+              />
+            </SurfaceBoundary>
+          ) : (
+            <Paragraph key={index} blocks={blocks} />
+          ),
+        )}
+      </div>
+    </>
   );
 }

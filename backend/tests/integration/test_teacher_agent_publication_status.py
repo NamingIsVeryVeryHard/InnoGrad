@@ -53,6 +53,41 @@ def mixed_papers(env, established_supervision):
     return env
 
 
+def test_student_name_overlapping_another_students_title(mixed_papers, agent):
+    with agent.sessions.begin() as session:
+        session.get(User, agent.ids["student2"]).name = "合成乙"
+
+    login = agent.teacher.cookies["session"]
+    public = tool_result(agent.query(login, name="summarize_papers", keyword="合成乙"))
+    drill = next(row["drilldown"] for row in public["metrics"] if row["key"] == "paper_record_count")
+    assert drill["arguments"]["keyword"] == "合成乙"
+    external = tool_result(agent.query(login, name=drill["tool"], **drill["arguments"]))
+    assert [item["student_id"] for item in external["items"]] == [agent.ids["student1"]]
+
+    def analyze(token):
+        for name in ("list_papers", "summarize_papers"):
+            error = tool_result(agent.query(token, name=name, keyword="合成乙"), is_error=True)
+            assert error["code"] == "RETRYABLE_TOOL_INPUT"
+        summary = tool_result(agent.query(token, name="summarize_papers", title_contains="合成乙", year=2026))
+        scope = summary["applied_query"]
+        assert scope["time_range"] == {"from": "2026-01-01", "to": "2026-12-31", "field": "status_date"}
+        assert scope["filters"] == [{"field": "title", "operator": "contains"}]
+        assert "合成乙" not in str(scope)
+        drill = summary["drilldowns"]["paper_record_count"]
+        assert drill["arguments"]["title_contains"] == "合成乙"
+        titles = tool_result(agent.query(token, name=drill["tool"], **drill["arguments"]))
+        assert [item["student_id"] for item in titles["items"]] == [agent.ids["student1"]]
+        student = tool_result(agent.query(token, name="list_papers", student_name="合成乙"))
+        assert [item["title"] for item in student["items"]] == ["合成丙"]
+        assert student["applied_query"]["filters"] == [
+            {"field": "student_id", "operator": "eq", "value": "selected-student"},
+        ]
+        return fact_answer("paper_record_count")
+
+    response = agent.ask(analyze, message="查合成乙同学的论文")
+    assert response.status_code == 200, response.text
+
+
 def check_query(agent, view, card, *, filters, records, students, breakdown):
     assert view["metrics"]["paper_record_count"] == records
     assert view["metrics"]["paper_student_count"] == students

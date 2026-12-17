@@ -19,6 +19,19 @@ def _content(block):
 
 
 class _DshTurn(Turn):
+    streaming = False
+
+    def preview(self, data):
+        _require(self.budget is not None and self.control is not None)
+        if data.get("reasoning") is True:
+            self.control.reasoning()
+        elif "delta" in data:
+            _require(self.streaming and isinstance(data["delta"], str))
+            self.control.stream_text(data["delta"])
+        else:
+            self.streaming = True
+            self.control.begin_message()
+
     @staticmethod
     def matches_model(target, model):
         return json.loads(target) == ["innograd", model]
@@ -31,9 +44,15 @@ class _DshTurn(Turn):
             message_id = _text(event.get("messageId"))
             _require(not self.pending and self.message_id in (None, message_id))
             self.message_id = message_id
-            text = _content(event.get("content"))
             if kind == "agent_message_chunk":
+                text = _content(event.get("content"))
                 self.parts.append(text)
+                if self.control and not self.streaming:
+                    self.control.stream_text(text)
+            else:
+                _content(event.get("content"))
+                if self.control and not self.streaming:
+                    self.control.reasoning()
             return
         _require(self.budget is not None and kind in ("tool_call", "tool_call_update"))
         call_id = _text(event.get("toolCallId"))
@@ -69,6 +88,8 @@ def run_dsh(*, base_url, model, api_key, system_prompt, prompt, timeout_seconds,
                         "headers": [{"name": "Authorization", "value": f"Bearer {token}"}]})
         from ..teacher_agent.mcp_tools import TOOL_NAMES
 
+        for name in TOOL_NAMES:
+            system_prompt = system_prompt.replace(name, _PREFIX + name)
         system_prompt += "\nACP 调用须保留完整命名空间。可调用的函数全名为 " + "、".join(
             _PREFIX + name for name in sorted(TOOL_NAMES)
         )
@@ -83,6 +104,8 @@ def run_dsh(*, base_url, model, api_key, system_prompt, prompt, timeout_seconds,
             "INNOGRAD_URL": base_url, "INNOGRAD_MODEL": model, "INNOGRAD_API": api,
             "INNOGRAD_KEY": api_key, "DSH_SYSTEM_PROMPT": system_prompt,
         }
+        if control and budget is not None:
+            env["INNOGRAD_PREVIEW"] = "1"
         cwd = session_dir.parent / "work" if session_dir else home
         return run_acp(command, env, cwd, model, servers, prompt, _DshTurn(budget, control),
                        timeout_seconds, verify_receipts, session_id=session_id)

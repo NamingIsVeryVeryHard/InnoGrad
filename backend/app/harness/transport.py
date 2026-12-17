@@ -70,7 +70,7 @@ class Turn:
         self.parts.clear()
         self.message_id = None
         if self.control:
-            self.control.record_tool(name)
+            self.control.record_tool(call_id, name)
 
     def finish_tool(self, call_id, failed, result):
         from ..teacher_agent.mcp_tools import parse_tool
@@ -83,6 +83,8 @@ class Turn:
             self.retries += 1
             if self.retries > self.budget.max_tool_retries:
                 raise PlannerInvalidOutputError("本次查询纠错次数超限")
+            if self.control:
+                self.control.finish_tool(call_id, "retry")
             return
         try:
             parse_tool(name, arguments)
@@ -90,6 +92,8 @@ class Turn:
             raise PlannerInvalidOutputError("查询回执的工具参数无效") from None
         if outcome == "query":
             self.receipts.append(result["details"])
+        if self.control:
+            self.control.finish_tool(call_id, "completed" if outcome == "query" else outcome, self.receipts)
 
 
 class ProcessIO:

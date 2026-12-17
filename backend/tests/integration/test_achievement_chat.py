@@ -72,7 +72,7 @@ def test_achievement_chat(env, agent, domain, tool, path, proof, message, date_f
 
 
 def test_explicit_date_range_and_grade_are_preserved():
-    spec = {"domain": "paper", "filters": [{"field": "year", "value": "2026级"}]}
+    spec = {"domain": "paper", "filters": [{"field": "grade", "value": "2026级"}]}
     spec["time_range"] = {"from": "2026-01-01", "to": "2026-10-20", "field": "status_date"}
     _, result = parse_tool("query_papers", {"spec": spec})
     assert result.time_range.date_to == "2026-10-20"

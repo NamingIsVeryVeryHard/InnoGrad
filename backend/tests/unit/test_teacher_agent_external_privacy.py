@@ -25,7 +25,7 @@ def portrait():
     return ResultEnvelope.model_validate(json.loads(FIXTURES.read_text())["mocks"]["student_portrait_trace"])
 
 
-def test_scholarship_context_removes_free_text_and_keeps_explicit_null():
+def test_scholarship_context_removes_free_text_and_keeps_explicit_null(portrait):
     spec = ScholarshipQuerySpec(source="applications", application_filters={
         "title": "学生姓名", "grade": "自定义年级", "degree": None,
     })
@@ -33,6 +33,10 @@ def test_scholarship_context_removes_free_text_and_keeps_explicit_null():
     view = planner_view(spec)
     assert view.model_dump()["application_filters"] == {"degree": None}
     assert not has_free_text(view)
+    scope = agent_tool_view(portrait.model_copy(update={"applied_query": spec}))["applied_query"]
+    assert scope["application_filters"] == {"degree": None}
+    assert set(scope["application_filter_fields"]) == {"title", "grade", "degree"}
+    assert "学生姓名" not in str(scope) and "自定义年级" not in str(scope)
 
 
 def test_scholarship_context_preserves_only_typed_years():
@@ -127,7 +131,7 @@ def test_sentinel_cannot_discard_other_subject_selectors():
 
 def test_view_is_stable_between_preview_and_materialized_turn(portrait):
     view = agent_tool_view(portrait)
-    assert set(view) == {"query_run_id", "metrics", "breakdown", "items", "portrait", "pagination"}
+    assert set(view) == {"query_run_id", "applied_query", "metrics", "breakdown", "items", "portrait", "pagination"}
     assert view["portrait"]["student_id"] == portrait.portrait.student_id
     assert view["items"][0]["student_name"] == portrait.items[0].student_name
     assert view["metrics"] == {card.key: card.value for card in portrait.summary.metrics}
@@ -138,6 +142,22 @@ def test_view_is_stable_between_preview_and_materialized_turn(portrait):
     assert agent_tool_view(stored) == view
     changed = stored.model_copy(update={"portrait": portrait.portrait.model_copy(update={"major": "新专业"})})
     assert agent_tool_view(changed) != view
+
+
+def test_receipt_shows_applied_fields_without_private_values(portrait):
+    spec = PaperQuerySpec(filters=[
+        {"field": "student_id", "value": "private-id"}, {"field": "major", "value": "private-major"},
+        {"field": "year", "value": "private-grade"}, {"field": "degree", "value": "博士"},
+    ])
+    scope = agent_tool_view(portrait.model_copy(update={"applied_query": spec}))["applied_query"]
+    assert scope["basis"] == "current_effective_archives"
+    assert scope["time_range"] is None
+    assert scope["filters"] == [
+        {"field": "student_id", "operator": "eq", "value": "selected-student"},
+        {"field": "major", "operator": "eq"}, {"field": "grade", "operator": "eq"},
+        {"field": "degree", "operator": "eq", "value": "博士"},
+    ]
+    assert "private-" not in str(scope)
 
 
 def test_aggregate_view_suppresses_detail_and_ui_metadata(portrait):

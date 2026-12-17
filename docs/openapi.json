@@ -2829,6 +2829,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/FactBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/UIBlock"
                 }
               ],
               "discriminator": {
@@ -2836,7 +2839,8 @@
                 "mapping": {
                   "Fact": "#/components/schemas/FactBlock",
                   "Inference": "#/components/schemas/TextBlock",
-                  "Text": "#/components/schemas/TextBlock"
+                  "Text": "#/components/schemas/TextBlock",
+                  "UI": "#/components/schemas/UIBlock"
                 }
               }
             },
@@ -3327,6 +3331,16 @@
             },
             "type": "array",
             "title": "Turns"
+          },
+          "earlier_results": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ResultEnvelope"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Earlier Results"
           },
           "latest_result": {
             "anyOf": [
@@ -8081,6 +8095,34 @@
         ],
         "title": "TitleFilter"
       },
+      "ToolStep": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "Tool"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "completed",
+              "retry",
+              "clarification",
+              "failed"
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "status"
+        ],
+        "title": "ToolStep"
+      },
       "TurnRequest": {
         "properties": {
           "expected_lock_version": {
@@ -8162,6 +8204,13 @@
       },
       "TurnTimelineItem": {
         "properties": {
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ToolStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -8318,6 +8367,66 @@
           "created_at"
         ],
         "title": "TurnTimelineItem"
+      },
+      "UIBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "UI",
+            "title": "Type"
+          },
+          "node": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LayoutNode"
+              },
+              {
+                "$ref": "#/components/schemas/TextNode"
+              },
+              {
+                "$ref": "#/components/schemas/MetricNode"
+              },
+              {
+                "$ref": "#/components/schemas/ChartNode"
+              },
+              {
+                "$ref": "#/components/schemas/TableNode"
+              },
+              {
+                "$ref": "#/components/schemas/ResultNode"
+              }
+            ],
+            "title": "Node",
+            "discriminator": {
+              "propertyName": "component",
+              "mapping": {
+                "Accordion": "#/components/schemas/LayoutNode",
+                "BarChart": "#/components/schemas/ChartNode",
+                "Column": "#/components/schemas/LayoutNode",
+                "DataTable": "#/components/schemas/TableNode",
+                "DonutChart": "#/components/schemas/ChartNode",
+                "Drilldown": "#/components/schemas/ResultNode",
+                "Evidence": "#/components/schemas/ResultNode",
+                "Followup": "#/components/schemas/TextNode",
+                "Grid": "#/components/schemas/LayoutNode",
+                "Heading": "#/components/schemas/TextNode",
+                "LineChart": "#/components/schemas/ChartNode",
+                "Metric": "#/components/schemas/MetricNode",
+                "Portrait": "#/components/schemas/ResultNode",
+                "Row": "#/components/schemas/LayoutNode",
+                "Section": "#/components/schemas/LayoutNode",
+                "Text": "#/components/schemas/TextNode"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "node"
+        ],
+        "title": "UIBlock"
       },
       "ValidationError": {
         "properties": {

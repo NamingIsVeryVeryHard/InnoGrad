@@ -1,5 +1,5 @@
 """Flat, independently callable queries for the teacher MCP endpoint."""
-from typing import Annotated, Literal
+from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.orm import Session
@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from ..db import Audit, User, uid
 from .achievements import ACHIEVEMENT_TOOLS, achievement_spec
 from .contract import (
-    ISO_DATE_PATTERN, MCP_QUERY_TOOL, PaperQuerySpec, QuerySpec, PaperTimeRange, PublicationStatus, StudentDegree,
+    GradeFilter, ISO_DATE_PATTERN, MCP_QUERY_TOOL, PaperFilterWith, PaperGroupDimension, PaperQueryOptions,
+    PaperQuerySpec, PaperSortKey, QuerySpec, PaperTimeRange, PublicationStatus, StudentDegree,
     SUBJECT_FIELDS, StudentSelection, TeacherAgentError, VisibleReviewStatus,
 )
 from .privacy import agent_tool_view, resolve_subjects, student_ids
@@ -24,8 +25,32 @@ def _predicates(**fields):
     return [{"field": field, "value": value} for field, value in fields.items() if value is not None]
 
 
-class PaperInput(_Input):
-    spec: PaperQuerySpec
+class _AgentPaperSort(_Input):
+    field: Literal[PaperSortKey, "grade"] = "status_date"
+    direction: Literal["asc", "desc"] = "desc"
+
+
+class _AgentPaperSpec(PaperQueryOptions):
+    filters: list[PaperFilterWith[GradeFilter]] = Field(default_factory=list, max_length=16)
+    group_by: list[Literal[PaperGroupDimension, "grade", "stage"]] = Field(default_factory=list, max_length=2)
+    sort: _AgentPaperSort = Field(default_factory=_AgentPaperSort)
+
+    def query(self) -> PaperQuerySpec:
+        data = self.model_dump()
+        for item in data["filters"]:
+            if item["field"] == "grade":
+                item["field"] = "year"
+        data["group_by"] = ["year" if field == "grade" else field for field in self.group_by]
+        if self.sort.field == "grade":
+            data["sort"]["field"] = "year"
+        return PaperQuerySpec.model_validate(data)
+
+
+_Spec = TypeVar("_Spec", _AgentPaperSpec, PaperQuerySpec)
+
+
+class _PaperInput(_Input, Generic[_Spec]):
+    spec: _Spec
     all_students: bool = Field(False, description="已点名学生时，明确查询整个授权范围作对比。")
 
     @model_validator(mode="after")
@@ -33,6 +58,14 @@ class PaperInput(_Input):
         if self.all_students and any(item.field in SUBJECT_FIELDS for item in self.spec.filters):
             raise ValueError("全体对比不能同时筛选指定学生")
         return self
+
+
+class PaperInput(_PaperInput[_AgentPaperSpec]):
+    pass
+
+
+class _PublicPaperInput(_PaperInput[PaperQuerySpec]):
+    model_config = ConfigDict(title="PaperInput")
 
 
 class _PaperFilters(StudentSelection, _Input):
@@ -94,6 +127,20 @@ class _ListInput(_PaperFilters):
                               include=["metrics", "items", "sources"])
 
 
+_AGENT_PAPER_CONFIG = ConfigDict(
+    alias_generator=lambda field: "title_contains" if field == "keyword" else field,
+    validate_by_name=False,
+)
+
+
+class _AgentSummaryInput(_SummaryInput):
+    model_config = _AGENT_PAPER_CONFIG
+
+
+class _AgentListInput(_ListInput):
+    model_config = _AGENT_PAPER_CONFIG
+
+
 class _PortraitInput(_Input):
     student_id: str | None = Field(None, min_length=1, max_length=64, description="学生 ID，精确匹配。")
     student_name: str | None = Field(None, min_length=1, max_length=100, description="学生姓名，支持部分匹配。")
@@ -110,8 +157,8 @@ class _PortraitInput(_Input):
         return PaperQuerySpec(operation="portrait", filters=_predicates(**self.model_dump()), include=["metrics", "portrait"])
 
 
-_DEFINITIONS = {
-    MCP_QUERY_TOOL: (PaperInput, "论文高级查询，支持多维分组、指定日期字段和投影。自然年用 time_range，filters.year 仅表示学生入学年级。include 限定返回内容，省略可取得默认指标和明细。"),
+_PUBLIC_DEFINITIONS = {
+    MCP_QUERY_TOOL: (_PublicPaperInput, "论文高级查询，支持多维分组、指定日期字段和投影。自然年用 time_range，filters.year 仅表示学生入学年级。include 限定返回内容，省略可取得默认指标和明细。"),
     "summarize_papers": (_SummaryInput, "统计筛选后的论文申报记录数和去重学生数，可按一个维度分组。"),
     "list_papers": (_ListInput, "分页列出论文申报记录或去重学生。查看指定分组时使用该组的 drilldown.arguments。"
                     "items 中的 student_id 可查画像，files 中的 download_url 指向原件。"),
@@ -123,21 +170,35 @@ _DEFINITIONS = {
     "list_scholarships": (ScholarshipListInput, "分页列出奖学金申请或去重学生，并提供最新提交版本、核定总分及原件链接。"
                             "追问时传入完整筛选条件，查看指定分组时使用该组的 drilldown.arguments。"),
 }
+_DEFINITIONS = {
+    **_PUBLIC_DEFINITIONS,
+    MCP_QUERY_TOOL: (PaperInput, "论文高级查询，支持多维分组、指定日期字段和投影。自然年用 spec.time_range 的 from 和 to，grade 仅表示学生入学年级。include 限定返回内容，省略可取得默认指标和明细。"),
+    "summarize_papers": (_AgentSummaryInput, _PUBLIC_DEFINITIONS["summarize_papers"][1]),
+    "list_papers": (_AgentListInput, _PUBLIC_DEFINITIONS["list_papers"][1]),
+}
 TOOL_NAMES = frozenset(_DEFINITIONS)
-TOOLS = [
-    {"name": name, "description": description,
-     "inputSchema": model.model_json_schema()}
-    for name, (model, description) in _DEFINITIONS.items()
-]
 
 
-def parse_tool(name: str, arguments: dict):
-    model, _ = _DEFINITIONS[name]
+def _catalog(definitions):
+    return [
+        {"name": name, "description": description, "inputSchema": model.model_json_schema()}
+        for name, (model, description) in definitions.items()
+    ]
+
+
+TOOLS = _catalog(_DEFINITIONS)
+PUBLIC_TOOLS = _catalog(_PUBLIC_DEFINITIONS)
+
+
+def parse_tool(name: str, arguments: dict, *, public: bool = False):
+    model, _ = (_PUBLIC_DEFINITIONS if public else _DEFINITIONS)[name]
     params = model.model_validate(arguments)
     return params, _spec(name, params)
 
 
 def _spec(name, params) -> QuerySpec:
+    if isinstance(params, PaperInput):
+        return params.spec.query()
     if category := ACHIEVEMENT_TOOLS.get(name):
         return achievement_spec(category, params)
     if isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
@@ -164,12 +225,12 @@ def _payload(result, params, base_url):
     summary = result.summary
     data = {"status": result.status, "summary": summary.headline, "data_as_of": summary.data_as_of,
             "basis": summary.basis}
-    if isinstance(params, PaperInput):
+    if isinstance(params, _PublicPaperInput):
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
     if isinstance(params, (ScholarshipSummaryInput, ScholarshipListInput)):
         return scholarship_payload(result, params, base_url)
     if isinstance(params, _SummaryInput):
-        filters = params.model_dump(exclude={"group_by"}, exclude_defaults=True)
+        filters = params.model_dump(by_alias=True, exclude={"group_by"}, exclude_defaults=True)
         return data | {
             "metrics": [_summary_row(card, filters) for card in summary.metrics],
             "breakdown": [_summary_row(row, filters) for row in summary.breakdown],
@@ -227,7 +288,7 @@ def call_tool(session: Session, user: User, name: str, arguments: dict, base_url
     """The caller owns the transaction and catches input/domain errors inside it."""
     request_id = uid()
     try:
-        params, original = parse_tool(name, arguments)
+        params, original = parse_tool(name, arguments, public=True)
         scope = query_scope(session, user)
         spec = original
         if any(item.field in SUBJECT_FIELDS for item in original.filters):

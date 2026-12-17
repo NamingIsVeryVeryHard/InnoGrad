@@ -90,7 +90,16 @@ for line in sys.stdin:
     elif cmd == 'prompt':
         reply(disposition='started')
         send(type='agent_start')
-        if json.loads(body['message'].splitlines()[-1])['user_message'] != '等待控制':
+        if json.loads(body['message'].splitlines()[-1])['user_message'] == '流式回答':
+            for kind, delta in [('thinking_delta', 'PRIVATE_TRACE'), ('text_delta', '{"blocks":[{"type":"Text","text":"已收到')]:
+                send(type='message_update', assistantMessageEvent={'type':kind,'delta':delta})
+                if kind == 'thinking_delta':
+                    time.sleep(0.4)
+            time.sleep(0.65)
+            send(type='message_update', assistantMessageEvent={'type':'text_delta','delta':'你的问题"}]}'})
+            time.sleep(0.4)
+            answer()
+        elif json.loads(body['message'].splitlines()[-1])['user_message'] != '等待控制':
             answer()
 ''')
     executable.chmod(0o700)
@@ -105,6 +114,38 @@ for line in sys.stdin:
 
 def ask(client, url, key, message):
     return post(client, url, {"input": {"mode": "natural_language", "message": message}}, key)
+
+
+def test_stream_shows_only_public_answer_before_commit_and_resumes_at_same_event(rpc):
+    clients, log = rpc
+    teacher = clients["teacher"]
+    url = f"{ROOT}/{post(teacher, ROOT, {}).json()['id']}/turns"
+    endpoint = f"{url}/live/runtime"
+    with ThreadPoolExecutor() as pool:
+        job = pool.submit(ask, teacher, url, "live", "流式回答")
+        deadline = monotonic() + 2
+        while not log.exists() and monotonic() < deadline:
+            sleep(0.02)
+        state = teacher.get(endpoint).json()
+        while state.get("preview", {}).get("phase") != "reasoning" and monotonic() < deadline:
+            sleep(0.025)
+            state = teacher.get(endpoint).json()
+        assert state["preview"] == {"phase": "reasoning", "text": ""}
+        assert "PRIVATE_TRACE" not in str(state)
+        while not state.get("preview", {}).get("text") and not job.done() and monotonic() < deadline:
+            sleep(0.025)
+            state = teacher.get(endpoint).json()
+        assert state["preview"] == {"phase": "writing", "text": "已收到"}
+        assert not job.done()
+        assert clients["manager"].get(endpoint + "/events").status_code == 404
+        response = teacher.get(endpoint + "/events", headers={"Last-Event-ID": str(state["seq"])})
+        assert job.result(timeout=3).json()["turn"]["answer"]["blocks"][0]["text"] == "已收到"
+    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    texts = [f["preview"]["text"] for f in frames if f.get("preview")]
+    assert "已收到" in texts and "已收到你的问题" in texts
+    assert frames[-1]["status"] == "finished" and "preview" not in frames[-1]
+    assert "PRIVATE_TRACE" not in response.text and "blocks" not in response.text
+    assert "已收到" not in teacher.get(endpoint + "/events").text
 
 
 @pytest.mark.parametrize("action", ["steer", "stop"])
@@ -174,9 +215,15 @@ def test_control_after_scope_change_cannot_read_or_append(rpc, env):
         control.start()
         engine.active_turns.heartbeat()
         control.update("steer", "原追加内容")
+        control.stream_text('{"blocks":[{"type":"Text","text":"未提交的正文')
+        assert teacher.get(path).json()["preview"]["text"] == "未提交的正文"
         with app.state.sessions.begin() as session:
             for row in session.scalars(select(Supervision)):
                 session.delete(row)
+        for url in (path, path + "/events?after=2"):
+            response = teacher.get(url)
+            assert response.status_code == 404
+            assert "未提交的正文" not in response.text
         for body in ({"action": "stop"}, {"action": "steer", "message": "新指令"}):
             response = teacher.post(path, json=body)
             assert response.status_code == 404

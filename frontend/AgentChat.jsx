@@ -8,7 +8,12 @@ import React, {
 import { createPortal } from "react-dom";
 import styles from "./agent-chat.css?inline";
 import { renderMarkdown } from "./chat-markdown.js";
-import { TeacherChat } from "./teacher-chat/TeacherChat.jsx";
+
+const TeacherChat = React.lazy(() =>
+  import("./teacher-chat/TeacherChat.jsx").then(({ TeacherChat }) => ({
+    default: TeacherChat,
+  })),
+);
 
 const guides = [
   [
@@ -50,7 +55,6 @@ export function AgentChat() {
   const host = useRef(null);
   const input = useRef(null);
   const launcher = useRef(null);
-  const close = useRef(null);
   const guideContent = useRef(null);
   const [shadow, setShadow] = useState(null);
   const [open, setOpen] = useState(false);
@@ -97,7 +101,7 @@ export function AgentChat() {
   }, [teacherSession]);
 
   useEffect(() => {
-    if (open) (teacherSession ? close.current : input.current)?.focus();
+    if (open) input.current?.focus();
     else setWide(false);
   }, [open, teacherSession]);
 
@@ -156,14 +160,15 @@ export function AgentChat() {
               hidden={!open}
             >
               {teacherSession ? (
-                <TeacherChat
-                  session={teacherSession}
-                  open={open}
-                  wide={wide}
-                  onWidthChange={setWide}
-                  closeRef={close}
-                  onClose={toggle}
-                />
+                <React.Suspense fallback={<p role="status">正在加载对话…</p>}>
+                  <TeacherChat
+                    session={teacherSession}
+                    open={open}
+                    wide={wide}
+                    onWidthChange={setWide}
+                    onClose={toggle}
+                  />
+                </React.Suspense>
               ) : (
                 <>
                   <header>
@@ -173,7 +178,6 @@ export function AgentChat() {
                       <small>你的研究生成长助手</small>
                     </div>
                     <button
-                      ref={close}
                       onClick={toggle}
                       className="close"
                       aria-label="收起对话"

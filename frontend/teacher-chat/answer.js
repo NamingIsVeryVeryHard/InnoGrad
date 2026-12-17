@@ -8,6 +8,7 @@ const field = z
   .max(100);
 const text = z.string().min(1).max(4000);
 const block = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("UI"), node: z.unknown() }),
   z.strictObject({
     type: z.enum(["Text", "Inference"]),
     text,
@@ -175,7 +176,13 @@ export function bindAnswer(raw, runIds, results) {
     }
     return node;
   }
+  let roots = answer.surfaces.length;
   for (const b of answer.blocks) {
+    if (b.type === "UI") {
+      check(++roots <= 8);
+      b.node = bindNode(b.node, 1);
+      continue;
+    }
     if (b.type !== "Fact") {
       characters -= b.text.length;
       b.runs.forEach(resolve);
@@ -187,13 +194,20 @@ export function bindAnswer(raw, runIds, results) {
       const keys = Object.keys(b.group_key);
       check(keys.length > 0 && keys.length <= 12 && !b.compare_run);
       check(["record_count", "student_count"].includes(b.metric));
-      const matches = result.summary.breakdown.filter(({ group_key }) =>
-        Object.keys(group_key).length === keys.length && keys.every(key =>
-          Object.hasOwn(group_key, key) && group_key[key] === b.group_key[key]),
+      const matches = result.summary.breakdown.filter(
+        ({ group_key }) =>
+          Object.keys(group_key).length === keys.length &&
+          keys.every(
+            (key) =>
+              Object.hasOwn(group_key, key) &&
+              group_key[key] === b.group_key[key],
+          ),
       );
       check(matches.length === 1 && Number.isSafeInteger(matches[0][b.metric]));
       const people = b.metric === "student_count";
-      const label = keys.map(key => formatValue(b.group_key[key])).join(" / ");
+      const label = keys
+        .map((key) => formatValue(b.group_key[key]))
+        .join(" / ");
       b.card = {
         label: label + (people ? "人数" : "记录数"),
         value: matches[0][b.metric],
@@ -208,7 +222,8 @@ export function bindAnswer(raw, runIds, results) {
       check(b.operation !== "ratio" || b.other.value !== 0);
     }
   }
-  answer.surfaces = answer.surfaces.map((node) => bindNode(node, 1));
+  for (const node of answer.surfaces)
+    answer.blocks.push({ type: "UI", node: bindNode(node, 1) });
   check(characters >= 0);
   return answer;
 }

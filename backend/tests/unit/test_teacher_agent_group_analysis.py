@@ -3,7 +3,20 @@ import json
 import pytest
 
 from app.teacher_agent.contract import BreakdownRow, METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
-from app.teacher_agent.answer import parse_answer, validate_bindings
+from app.teacher_agent.answer import history_answer, parse_answer, preview_text, validate_bindings
+
+
+@pytest.mark.parametrize("wire", [
+    '外部文本',
+    '{"reasoning":"不公开"}',
+    '{"surfaces":[{"component":"Text","text":"界面说明"}]}',
+    '{"blocks":[{"type":"Inference","text":"推断"}]}',
+    '{"blocks":[{"type":"Text","runs":["r9"],"text":"错误引用"}]}',
+    '{"blocks":[{"type":"Text","text":"非法字段","secret":"x"}]}',
+    '{"blocks":[{"type":"Fact","run":"r1","metric":"paper_record_count"},{"type":"Text","text":"条"}]}',
+])
+def test_stream_rejects_unbound_or_non_prose_content(wire):
+    assert preview_text(wire, []) == ""
 
 
 def paper_result(run_id, count, student_count, *, group_counts=None, metric="paper_published_record_count"):
@@ -65,6 +78,21 @@ def test_zero_is_valid_for_a_difference_and_as_a_numerator():
         {**FACT, "operation": "ratio", "compare_run": "r2"},
     ]}), results)
     assert len(answer.blocks) == 2
+
+
+def test_ui_inside_answer_preserves_order_bindings_and_limits():
+    result = paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])
+    ui = {"type": "UI", "node": {"component": "BarChart", "run": "r1"}}
+    blocks = [{"type": "Text", "text": "按学位分组。"}, ui, FACT, {"type": "Text", "text": "条。"}]
+    raw = json.dumps({"blocks": blocks}, ensure_ascii=False)
+    answer = parse_answer(raw, [result])
+    assert [block.type for block in answer.blocks] == ["Text", "UI", "Fact", "Text"]
+    assert preview_text(raw, [result]) == "按学位分组。"
+    assert [block["type"] for block in history_answer(answer)["blocks"]] == ["UI", "Fact"]
+    with pytest.raises(ValueError):
+        parse_answer(raw, [])
+    with pytest.raises(ValueError):
+        parse_answer(json.dumps({"blocks": [ui] * 8, "surfaces": [ui["node"]]}), [result])
 
 
 def test_grouped_rows_cannot_substitute_for_summary_metrics():

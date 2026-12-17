@@ -634,6 +634,44 @@
             ],
             "default": null
           },
+          "distinct_subject": {
+            "default": "paper_record",
+            "enum": [
+              "paper_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
+          "include": {
+            "items": {
+              "enum": [
+                "metrics",
+                "items",
+                "students",
+                "portrait",
+                "sources"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Include",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          },
           "filters": {
             "items": {
               "discriminator": {
@@ -720,46 +758,8 @@
             "title": "Group By",
             "type": "array"
           },
-          "distinct_subject": {
-            "default": "paper_record",
-            "enum": [
-              "paper_record",
-              "student"
-            ],
-            "title": "Distinct Subject",
-            "type": "string"
-          },
-          "include": {
-            "items": {
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ],
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Include",
-            "type": "array"
-          },
           "sort": {
             "$ref": "#/$defs/PaperSort"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
           }
         },
         "title": "PaperQuerySpec",
@@ -1632,12 +1632,6 @@
       "YearFilter": {
         "additionalProperties": false,
         "properties": {
-          "field": {
-            "const": "year",
-            "default": "year",
-            "title": "Field",
-            "type": "string"
-          },
           "operator": {
             "default": "eq",
             "enum": [
@@ -1665,6 +1659,12 @@
             ],
             "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
+          },
+          "field": {
+            "const": "year",
+            "default": "year",
+            "title": "Field",
+            "type": "string"
           }
         },
         "required": [
@@ -3037,6 +3037,44 @@
             ],
             "default": null
           },
+          "distinct_subject": {
+            "default": "paper_record",
+            "enum": [
+              "paper_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
+          "include": {
+            "items": {
+              "enum": [
+                "metrics",
+                "items",
+                "students",
+                "portrait",
+                "sources"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Include",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          },
           "filters": {
             "items": {
               "discriminator": {
@@ -3123,46 +3161,8 @@
             "title": "Group By",
             "type": "array"
           },
-          "distinct_subject": {
-            "default": "paper_record",
-            "enum": [
-              "paper_record",
-              "student"
-            ],
-            "title": "Distinct Subject",
-            "type": "string"
-          },
-          "include": {
-            "items": {
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ],
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Include",
-            "type": "array"
-          },
           "sort": {
             "$ref": "#/$defs/PaperSort"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
           }
         },
         "title": "PaperQuerySpec",
@@ -5291,12 +5291,6 @@
       "YearFilter": {
         "additionalProperties": false,
         "properties": {
-          "field": {
-            "const": "year",
-            "default": "year",
-            "title": "Field",
-            "type": "string"
-          },
           "operator": {
             "default": "eq",
             "enum": [
@@ -5324,6 +5318,12 @@
             ],
             "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
+          },
+          "field": {
+            "const": "year",
+            "default": "year",
+            "title": "Field",
+            "type": "string"
           }
         },
         "required": [
@@ -6214,6 +6214,44 @@
             ],
             "default": null
           },
+          "distinct_subject": {
+            "default": "paper_record",
+            "enum": [
+              "paper_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
+          "include": {
+            "items": {
+              "enum": [
+                "metrics",
+                "items",
+                "students",
+                "portrait",
+                "sources"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Include",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          },
           "filters": {
             "items": {
               "discriminator": {
@@ -6300,46 +6338,8 @@
             "title": "Group By",
             "type": "array"
           },
-          "distinct_subject": {
-            "default": "paper_record",
-            "enum": [
-              "paper_record",
-              "student"
-            ],
-            "title": "Distinct Subject",
-            "type": "string"
-          },
-          "include": {
-            "items": {
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ],
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Include",
-            "type": "array"
-          },
           "sort": {
             "$ref": "#/$defs/PaperSort"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
           }
         },
         "title": "PaperQuerySpec",
@@ -7592,12 +7592,6 @@
       "YearFilter": {
         "additionalProperties": false,
         "properties": {
-          "field": {
-            "const": "year",
-            "default": "year",
-            "title": "Field",
-            "type": "string"
-          },
           "operator": {
             "default": "eq",
             "enum": [
@@ -7625,6 +7619,12 @@
             ],
             "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
+          },
+          "field": {
+            "const": "year",
+            "default": "year",
+            "title": "Field",
+            "type": "string"
           }
         },
         "required": [
@@ -8024,7 +8024,8 @@
                 "mapping": {
                   "Fact": "#/$defs/FactBlock",
                   "Inference": "#/$defs/TextBlock",
-                  "Text": "#/$defs/TextBlock"
+                  "Text": "#/$defs/TextBlock",
+                  "UI": "#/$defs/UIBlock"
                 },
                 "propertyName": "type"
               },
@@ -8034,6 +8035,9 @@
                 },
                 {
                   "$ref": "#/$defs/FactBlock"
+                },
+                {
+                  "$ref": "#/$defs/UIBlock"
                 }
               ]
             },
@@ -9406,6 +9410,44 @@
             ],
             "default": null
           },
+          "distinct_subject": {
+            "default": "paper_record",
+            "enum": [
+              "paper_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
+          "include": {
+            "items": {
+              "enum": [
+                "metrics",
+                "items",
+                "students",
+                "portrait",
+                "sources"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Include",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          },
           "filters": {
             "items": {
               "discriminator": {
@@ -9492,46 +9534,8 @@
             "title": "Group By",
             "type": "array"
           },
-          "distinct_subject": {
-            "default": "paper_record",
-            "enum": [
-              "paper_record",
-              "student"
-            ],
-            "title": "Distinct Subject",
-            "type": "string"
-          },
-          "include": {
-            "items": {
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ],
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Include",
-            "type": "array"
-          },
           "sort": {
             "$ref": "#/$defs/PaperSort"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
           }
         },
         "title": "PaperQuerySpec",
@@ -11988,9 +11992,44 @@
         "title": "TitleFilter",
         "type": "object"
       },
+      "ToolStep": {
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "maxLength": 100,
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "Tool",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "completed",
+              "retry",
+              "clarification",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "status"
+        ],
+        "title": "ToolStep",
+        "type": "object"
+      },
       "TurnTimelineItem": {
         "additionalProperties": false,
         "properties": {
+          "steps": {
+            "items": {
+              "$ref": "#/$defs/ToolStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -12154,15 +12193,69 @@
         "title": "TurnTimelineItem",
         "type": "object"
       },
+      "UIBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "UI",
+            "title": "Type",
+            "type": "string"
+          },
+          "node": {
+            "discriminator": {
+              "mapping": {
+                "Accordion": "#/$defs/LayoutNode",
+                "BarChart": "#/$defs/ChartNode",
+                "Column": "#/$defs/LayoutNode",
+                "DataTable": "#/$defs/TableNode",
+                "DonutChart": "#/$defs/ChartNode",
+                "Drilldown": "#/$defs/ResultNode",
+                "Evidence": "#/$defs/ResultNode",
+                "Followup": "#/$defs/TextNode",
+                "Grid": "#/$defs/LayoutNode",
+                "Heading": "#/$defs/TextNode",
+                "LineChart": "#/$defs/ChartNode",
+                "Metric": "#/$defs/MetricNode",
+                "Portrait": "#/$defs/ResultNode",
+                "Row": "#/$defs/LayoutNode",
+                "Section": "#/$defs/LayoutNode",
+                "Text": "#/$defs/TextNode"
+              },
+              "propertyName": "component"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LayoutNode"
+              },
+              {
+                "$ref": "#/$defs/TextNode"
+              },
+              {
+                "$ref": "#/$defs/MetricNode"
+              },
+              {
+                "$ref": "#/$defs/ChartNode"
+              },
+              {
+                "$ref": "#/$defs/TableNode"
+              },
+              {
+                "$ref": "#/$defs/ResultNode"
+              }
+            ],
+            "title": "Node"
+          }
+        },
+        "required": [
+          "type",
+          "node"
+        ],
+        "title": "UIBlock",
+        "type": "object"
+      },
       "YearFilter": {
         "additionalProperties": false,
         "properties": {
-          "field": {
-            "const": "year",
-            "default": "year",
-            "title": "Field",
-            "type": "string"
-          },
           "operator": {
             "default": "eq",
             "enum": [
@@ -12190,6 +12283,12 @@
             ],
             "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
+          },
+          "field": {
+            "const": "year",
+            "default": "year",
+            "title": "Field",
+            "type": "string"
           }
         },
         "required": [
@@ -12579,7 +12678,8 @@
                 "mapping": {
                   "Fact": "#/$defs/FactBlock",
                   "Inference": "#/$defs/TextBlock",
-                  "Text": "#/$defs/TextBlock"
+                  "Text": "#/$defs/TextBlock",
+                  "UI": "#/$defs/UIBlock"
                 },
                 "propertyName": "type"
               },
@@ -12589,6 +12689,9 @@
                 },
                 {
                   "$ref": "#/$defs/FactBlock"
+                },
+                {
+                  "$ref": "#/$defs/UIBlock"
                 }
               ]
             },
@@ -14024,6 +14127,44 @@
             ],
             "default": null
           },
+          "distinct_subject": {
+            "default": "paper_record",
+            "enum": [
+              "paper_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
+          "include": {
+            "items": {
+              "enum": [
+                "metrics",
+                "items",
+                "students",
+                "portrait",
+                "sources"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Include",
+            "type": "array"
+          },
+          "page": {
+            "default": 1,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Page Size",
+            "type": "integer"
+          },
           "filters": {
             "items": {
               "discriminator": {
@@ -14110,46 +14251,8 @@
             "title": "Group By",
             "type": "array"
           },
-          "distinct_subject": {
-            "default": "paper_record",
-            "enum": [
-              "paper_record",
-              "student"
-            ],
-            "title": "Distinct Subject",
-            "type": "string"
-          },
-          "include": {
-            "items": {
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ],
-              "type": "string"
-            },
-            "maxItems": 5,
-            "title": "Include",
-            "type": "array"
-          },
           "sort": {
             "$ref": "#/$defs/PaperSort"
-          },
-          "page": {
-            "default": 1,
-            "maximum": 500,
-            "minimum": 1,
-            "title": "Page",
-            "type": "integer"
-          },
-          "page_size": {
-            "default": 50,
-            "maximum": 100,
-            "minimum": 1,
-            "title": "Page Size",
-            "type": "integer"
           }
         },
         "title": "PaperQuerySpec",
@@ -16606,9 +16709,44 @@
         "title": "TitleFilter",
         "type": "object"
       },
+      "ToolStep": {
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "maxLength": 100,
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "Tool",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "completed",
+              "retry",
+              "clarification",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "status"
+        ],
+        "title": "ToolStep",
+        "type": "object"
+      },
       "TurnTimelineItem": {
         "additionalProperties": false,
         "properties": {
+          "steps": {
+            "items": {
+              "$ref": "#/$defs/ToolStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -16772,15 +16910,69 @@
         "title": "TurnTimelineItem",
         "type": "object"
       },
+      "UIBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "UI",
+            "title": "Type",
+            "type": "string"
+          },
+          "node": {
+            "discriminator": {
+              "mapping": {
+                "Accordion": "#/$defs/LayoutNode",
+                "BarChart": "#/$defs/ChartNode",
+                "Column": "#/$defs/LayoutNode",
+                "DataTable": "#/$defs/TableNode",
+                "DonutChart": "#/$defs/ChartNode",
+                "Drilldown": "#/$defs/ResultNode",
+                "Evidence": "#/$defs/ResultNode",
+                "Followup": "#/$defs/TextNode",
+                "Grid": "#/$defs/LayoutNode",
+                "Heading": "#/$defs/TextNode",
+                "LineChart": "#/$defs/ChartNode",
+                "Metric": "#/$defs/MetricNode",
+                "Portrait": "#/$defs/ResultNode",
+                "Row": "#/$defs/LayoutNode",
+                "Section": "#/$defs/LayoutNode",
+                "Text": "#/$defs/TextNode"
+              },
+              "propertyName": "component"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LayoutNode"
+              },
+              {
+                "$ref": "#/$defs/TextNode"
+              },
+              {
+                "$ref": "#/$defs/MetricNode"
+              },
+              {
+                "$ref": "#/$defs/ChartNode"
+              },
+              {
+                "$ref": "#/$defs/TableNode"
+              },
+              {
+                "$ref": "#/$defs/ResultNode"
+              }
+            ],
+            "title": "Node"
+          }
+        },
+        "required": [
+          "type",
+          "node"
+        ],
+        "title": "UIBlock",
+        "type": "object"
+      },
       "YearFilter": {
         "additionalProperties": false,
         "properties": {
-          "field": {
-            "const": "year",
-            "default": "year",
-            "title": "Field",
-            "type": "string"
-          },
           "operator": {
             "default": "eq",
             "enum": [
@@ -16808,6 +17000,12 @@
             ],
             "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。",
             "title": "Value"
+          },
+          "field": {
+            "const": "year",
+            "default": "year",
+            "title": "Field",
+            "type": "string"
           }
         },
         "required": [
@@ -16861,6 +17059,16 @@
         },
         "title": "Turns",
         "type": "array"
+      },
+      "earlier_results": {
+        "additionalProperties": {
+          "items": {
+            "$ref": "#/$defs/ResultEnvelope"
+          },
+          "type": "array"
+        },
+        "title": "Earlier Results",
+        "type": "object"
       },
       "latest_result": {
         "anyOf": [
@@ -17346,6 +17554,66 @@
         ],
         "title": "TextNode",
         "type": "object"
+      },
+      "UIBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "UI",
+            "title": "Type",
+            "type": "string"
+          },
+          "node": {
+            "discriminator": {
+              "mapping": {
+                "Accordion": "#/$defs/LayoutNode",
+                "BarChart": "#/$defs/ChartNode",
+                "Column": "#/$defs/LayoutNode",
+                "DataTable": "#/$defs/TableNode",
+                "DonutChart": "#/$defs/ChartNode",
+                "Drilldown": "#/$defs/ResultNode",
+                "Evidence": "#/$defs/ResultNode",
+                "Followup": "#/$defs/TextNode",
+                "Grid": "#/$defs/LayoutNode",
+                "Heading": "#/$defs/TextNode",
+                "LineChart": "#/$defs/ChartNode",
+                "Metric": "#/$defs/MetricNode",
+                "Portrait": "#/$defs/ResultNode",
+                "Row": "#/$defs/LayoutNode",
+                "Section": "#/$defs/LayoutNode",
+                "Text": "#/$defs/TextNode"
+              },
+              "propertyName": "component"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LayoutNode"
+              },
+              {
+                "$ref": "#/$defs/TextNode"
+              },
+              {
+                "$ref": "#/$defs/MetricNode"
+              },
+              {
+                "$ref": "#/$defs/ChartNode"
+              },
+              {
+                "$ref": "#/$defs/TableNode"
+              },
+              {
+                "$ref": "#/$defs/ResultNode"
+              }
+            ],
+            "title": "Node"
+          }
+        },
+        "required": [
+          "type",
+          "node"
+        ],
+        "title": "UIBlock",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -17366,7 +17634,8 @@
             "mapping": {
               "Fact": "#/$defs/FactBlock",
               "Inference": "#/$defs/TextBlock",
-              "Text": "#/$defs/TextBlock"
+              "Text": "#/$defs/TextBlock",
+              "UI": "#/$defs/UIBlock"
             },
             "propertyName": "type"
           },
@@ -17376,6 +17645,9 @@
             },
             {
               "$ref": "#/$defs/FactBlock"
+            },
+            {
+              "$ref": "#/$defs/UIBlock"
             }
           ]
         },
@@ -17621,22 +17893,22 @@
           "to": "2026-12-31",
           "field": "status_date"
         },
-        "filters": [],
-        "group_by": [
-          "publication_status"
-        ],
         "distinct_subject": "paper_record",
         "include": [
           "metrics",
           "items",
           "sources"
         ],
+        "page": 1,
+        "page_size": 2,
+        "filters": [],
+        "group_by": [
+          "publication_status"
+        ],
         "sort": {
           "field": "status_date",
           "direction": "desc"
-        },
-        "page": 1,
-        "page_size": 2
+        }
       },
       "summary": {
         "headline": "当前有效归档中有 18 条符合条件的论文申报记录，涉及 12 名学生。",
@@ -18227,6 +18499,14 @@
           "to": "2026-12-31",
           "field": "status_date"
         },
+        "distinct_subject": "paper_record",
+        "include": [
+          "metrics",
+          "items",
+          "sources"
+        ],
+        "page": 1,
+        "page_size": 50,
         "filters": [
           {
             "field": "publication_status",
@@ -18240,18 +18520,10 @@
           }
         ],
         "group_by": [],
-        "distinct_subject": "paper_record",
-        "include": [
-          "metrics",
-          "items",
-          "sources"
-        ],
         "sort": {
           "field": "status_date",
           "direction": "desc"
-        },
-        "page": 1,
-        "page_size": 50
+        }
       },
       "summary": {
         "headline": "当前有效归档中有 2 条符合条件的论文申报记录，涉及 2 名学生。",
@@ -18642,6 +18914,15 @@
         "operation": "portrait",
         "basis": "current_effective_archives",
         "time_range": null,
+        "distinct_subject": "paper_record",
+        "include": [
+          "metrics",
+          "items",
+          "portrait",
+          "sources"
+        ],
+        "page": 1,
+        "page_size": 50,
         "filters": [
           {
             "field": "student_id",
@@ -18650,19 +18931,10 @@
           }
         ],
         "group_by": [],
-        "distinct_subject": "paper_record",
-        "include": [
-          "metrics",
-          "items",
-          "portrait",
-          "sources"
-        ],
         "sort": {
           "field": "status_date",
           "direction": "desc"
-        },
-        "page": 1,
-        "page_size": 50
+        }
       },
       "summary": {
         "headline": "当前有效归档中有 2 条符合条件的论文申报记录，涉及 1 名学生。",
@@ -19266,6 +19538,14 @@
             "to": "2026-12-31",
             "field": "status_date"
           },
+          "distinct_subject": "paper_record",
+          "include": [
+            "metrics",
+            "items",
+            "sources"
+          ],
+          "page": 1,
+          "page_size": 50,
           "filters": [
             {
               "field": "publication_status",
@@ -19279,18 +19559,10 @@
             }
           ],
           "group_by": [],
-          "distinct_subject": "paper_record",
-          "include": [
-            "metrics",
-            "items",
-            "sources"
-          ],
           "sort": {
             "field": "status_date",
             "direction": "desc"
-          },
-          "page": 1,
-          "page_size": 50
+          }
         },
         "status": "succeeded",
         "run_id": "run-demo-05",
@@ -19375,6 +19647,14 @@
             "to": "2026-12-31",
             "field": "status_date"
           },
+          "distinct_subject": "paper_record",
+          "include": [
+            "metrics",
+            "items",
+            "sources"
+          ],
+          "page": 1,
+          "page_size": 50,
           "filters": [
             {
               "field": "publication_status",
@@ -19388,18 +19668,10 @@
             }
           ],
           "group_by": [],
-          "distinct_subject": "paper_record",
-          "include": [
-            "metrics",
-            "items",
-            "sources"
-          ],
           "sort": {
             "field": "status_date",
             "direction": "desc"
-          },
-          "page": 1,
-          "page_size": 50
+          }
         },
         "summary": {
           "headline": "当前有效归档中有 2 条符合条件的论文申报记录，涉及 2 名学生。",
@@ -19795,22 +20067,22 @@
               "to": "2026-12-31",
               "field": "status_date"
             },
-            "filters": [],
-            "group_by": [
-              "publication_status"
-            ],
             "distinct_subject": "paper_record",
             "include": [
               "metrics",
               "items",
               "sources"
             ],
+            "page": 1,
+            "page_size": 2,
+            "filters": [],
+            "group_by": [
+              "publication_status"
+            ],
             "sort": {
               "field": "status_date",
               "direction": "desc"
-            },
-            "page": 1,
-            "page_size": 2
+            }
           },
           "summary": {
             "headline": "当前有效归档中有 18 条符合条件的论文申报记录，涉及 12 名学生。",
@@ -20401,6 +20673,14 @@
               "to": "2026-12-31",
               "field": "status_date"
             },
+            "distinct_subject": "paper_record",
+            "include": [
+              "metrics",
+              "items",
+              "sources"
+            ],
+            "page": 1,
+            "page_size": 50,
             "filters": [
               {
                 "field": "publication_status",
@@ -20414,18 +20694,10 @@
               }
             ],
             "group_by": [],
-            "distinct_subject": "paper_record",
-            "include": [
-              "metrics",
-              "items",
-              "sources"
-            ],
             "sort": {
               "field": "status_date",
               "direction": "desc"
-            },
-            "page": 1,
-            "page_size": 50
+            }
           },
           "summary": {
             "headline": "当前有效归档中有 2 条符合条件的论文申报记录，涉及 2 名学生。",
@@ -20824,6 +21096,14 @@
             "to": "2026-12-31",
             "field": "status_date"
           },
+          "distinct_subject": "paper_record",
+          "include": [
+            "metrics",
+            "items",
+            "sources"
+          ],
+          "page": 1,
+          "page_size": 50,
           "filters": [
             {
               "field": "publication_status",
@@ -20837,18 +21117,10 @@
             }
           ],
           "group_by": [],
-          "distinct_subject": "paper_record",
-          "include": [
-            "metrics",
-            "items",
-            "sources"
-          ],
           "sort": {
             "field": "status_date",
             "direction": "desc"
-          },
-          "page": 1,
-          "page_size": 50
+          }
         },
         "status": "succeeded",
         "run_id": "run-demo-05",
@@ -20879,6 +21151,14 @@
             "to": "2026-12-31",
             "field": "status_date"
           },
+          "distinct_subject": "paper_record",
+          "include": [
+            "metrics",
+            "items",
+            "sources"
+          ],
+          "page": 1,
+          "page_size": 50,
           "filters": [
             {
               "field": "publication_status",
@@ -20892,18 +21172,10 @@
             }
           ],
           "group_by": [],
-          "distinct_subject": "paper_record",
-          "include": [
-            "metrics",
-            "items",
-            "sources"
-          ],
           "sort": {
             "field": "status_date",
             "direction": "desc"
-          },
-          "page": 1,
-          "page_size": 50
+          }
         },
         "summary": {
           "headline": "当前有效归档中有 2 条符合条件的论文申报记录，涉及 2 名学生。",
@@ -21299,22 +21571,22 @@
               "to": "2026-12-31",
               "field": "status_date"
             },
-            "filters": [],
-            "group_by": [
-              "publication_status"
-            ],
             "distinct_subject": "paper_record",
             "include": [
               "metrics",
               "items",
               "sources"
             ],
+            "page": 1,
+            "page_size": 2,
+            "filters": [],
+            "group_by": [
+              "publication_status"
+            ],
             "sort": {
               "field": "status_date",
               "direction": "desc"
-            },
-            "page": 1,
-            "page_size": 2
+            }
           },
           "summary": {
             "headline": "当前有效归档中有 18 条符合条件的论文申报记录，涉及 12 名学生。",
@@ -21905,6 +22177,14 @@
               "to": "2026-12-31",
               "field": "status_date"
             },
+            "distinct_subject": "paper_record",
+            "include": [
+              "metrics",
+              "items",
+              "sources"
+            ],
+            "page": 1,
+            "page_size": 50,
             "filters": [
               {
                 "field": "publication_status",
@@ -21918,18 +22198,10 @@
               }
             ],
             "group_by": [],
-            "distinct_subject": "paper_record",
-            "include": [
-              "metrics",
-              "items",
-              "sources"
-            ],
             "sort": {
               "field": "status_date",
               "direction": "desc"
-            },
-            "page": 1,
-            "page_size": 50
+            }
           },
           "summary": {
             "headline": "当前有效归档中有 2 条符合条件的论文申报记录，涉及 2 名学生。",

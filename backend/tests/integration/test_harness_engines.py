@@ -7,16 +7,19 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 FACT = {"type": "Fact", "run": "r1", "metric": "paper_record_count"}
 REVIEW = {"automatic_approval": False, "checks": []}
+draft_sent = Event()
+finish_answer = Event()
 
 
 @pytest.mark.parametrize("mode,binary", [
@@ -66,9 +69,21 @@ class Gateway(BaseHTTPRequestHandler):
         self.end_headers()
         chunk = {"id": "chatcmpl-synthetic", "model": "simulated", "created": int(time.time()),
                  "object": "chat.completion.chunk"}
-        for data, finish in [(delta, None), ({}, reason)]:
+        frames = [(delta, None), ({}, reason)]
+        streaming = last["role"] == "tool" and len(self.server.calls) == 2
+        if streaming:
+            content = json.loads(delta["content"])
+            content["blocks"] = [{"type": "Text", "text": "共"}, FACT, {"type": "Text", "text": "条记录。"}]
+            prefix, suffix = json.dumps(content, ensure_ascii=False).split("记录。")
+            frames = [({"role": "assistant", "content": prefix}, None),
+                      ({"content": "记录。" + suffix}, None), ({}, reason)]
+        for data, finish in frames:
             chunk["choices"] = [{"index": 0, "delta": data, "finish_reason": finish}]
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            if streaming and data.get("role"):
+                self.wfile.flush()
+                draft_sent.set()
+                finish_answer.wait(8)
         self.wfile.write(b"data: [DONE]\n\n")
 
 
@@ -120,11 +135,30 @@ def check_teacher(calls):
                     updated = request(teacher, "PATCH", f"{root}/{conversation['id']}",
                                       json={"expected_lock_version": version, **change})
                     assert updated["lock_version"] == version + 1 and updated["title"] == "合成对话"
-            turn = submit(index)
+            if index == 0:
+                with ThreadPoolExecutor() as pool:
+                    task = pool.submit(submit, index)
+                    try:
+                        assert draft_sent.wait(30)
+                        deadline = time.monotonic() + 5
+                        while True:
+                            state = request(teacher, "GET", f"{path}/turn-0/runtime")
+                            if state.get("preview", {}).get("text") == "共3条":
+                                break
+                            assert time.monotonic() < deadline, state
+                            time.sleep(0.05)
+                        assert not task.done()
+                        assert state["steps"] == [{"tool": "summarize_papers", "status": "completed"}]
+                        assert "query_run_id" not in str(state)
+                    finally:
+                        finish_answer.set()
+                    turn = task.result()
+            else:
+                turn = submit(index)
             run_id = turn["result"]["query_run_id"]
             assert turn["turn"]["run_ids"] == [run_id]
             assert turn["turn"]["answer_error"] is None
-            fact, = turn["turn"]["answer"]["blocks"]
+            fact, = [block for block in turn["turn"]["answer"]["blocks"] if block["type"] == "Fact"]
             assert {key: fact[key] for key in FACT} == FACT, fact
             metrics = {m["key"]: m["value"] for m in turn["result"]["summary"]["metrics"]}
             assert metrics[fact["metric"]] == 3
@@ -150,6 +184,11 @@ def check_teacher(calls):
         assert repeated["turn"]["answer"]["surfaces"][0]["text"] == "本轮原文 NATIVE_4"
         detail = request(teacher, "GET", f"{root}/{conversation['id']}")
         assert [row["user_message"] for row in detail["turns"]] == questions
+        assert {key: rows[0]["query_run_id"] for key, rows in detail["earlier_results"].items()} == {
+            detail["turns"][i]["id"]: run_ids[i] for i in (0, 1)
+        }
+        assert all(row["steps"] == state["steps"] for row in detail["turns"])
+        assert repeated["turn"]["steps"] == state["steps"]
         assert [row["answer"]["surfaces"][0]["text"] for row in detail["turns"]] == [
             f"本轮原文 NATIVE_{count}" for count in (2, 4, 6)
         ]
