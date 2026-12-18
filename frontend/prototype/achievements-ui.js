@@ -399,12 +399,18 @@ export function renderVersionStructuredFields(kind, form, esc, paperFormat) {
       esc,
     );
   }
-  if (!["paper", "competition", "exchange"].includes(kind)) {
-    return `<pre>${esc(JSON.stringify(form, null, 2))}</pre>`;
-  }
   const { fieldLabels, formatValue } = paperFormat;
   const pairs = Object.entries(form)
-    .filter(([key, value]) => Object.hasOwn(fieldLabels, key) && value)
-    .map(([key, value]) => [fieldLabels[key], formatValue(value)]);
+    .filter(
+      ([key, value]) =>
+        key !== "external_article_key" &&
+        Object.hasOwn(fieldLabels, key) &&
+        value != null &&
+        value !== "",
+    )
+    .map(([key, value]) => [
+      kind === "annual" && key === "title" ? "报告标题" : fieldLabels[key],
+      formatValue(value),
+    ]);
   return renderFactList(pairs, esc);
 }

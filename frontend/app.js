@@ -91,7 +91,7 @@ async function guard(fn) {
   }
 }
 function person(id) {
-  return people.find((p) => p.id === id)?.name || id;
+  return people.find((p) => p.id === id)?.name || "姓名未登记";
 }
 async function refresh() {
   [people, records, tasks, annualOperations] = await Promise.all([
@@ -241,7 +241,7 @@ function render() {
       }),
   );
 }
-async function openRecord(id, fromChat = false) {
+async function openRecord(id) {
   selected = id;
   const r = await api("/submissions/" + id);
   const editable =
@@ -467,30 +467,17 @@ async function openRecord(id, fromChat = false) {
           new Date(v.created_at).toLocaleString("zh-CN"),
       ),
     );
-    if (
-      (fromChat && r.kind === "paper") ||
-      r.kind === "annual" ||
-      r.kind === "competition" ||
-      r.kind === "exchange"
-    ) {
-      const fields = el("dl");
-      const labels =
-        r.kind === "annual"
-          ? { ...fieldLabels, title: "报告标题", summary: "研究进展与总结" }
-          : fieldLabels;
-      for (const [field, value] of Object.entries(v.snapshot.form)) {
-        if (
-          (r.kind === "annual" || Object.hasOwn(labels, field)) &&
-          value != null &&
-          value !== ""
-        )
-          fields.append(
-            el("dt", Object.hasOwn(labels, field) ? labels[field] : field),
-            el("dd", formatValue(value)),
-          );
-      }
-      part.append(fields);
-    } else part.append(el("pre", JSON.stringify(v.snapshot.form, null, 2)));
+    const fields = el("dl");
+    for (const [field, value] of Object.entries(v.snapshot.form)) {
+      if (field === "external_article_key" || value == null || value === "")
+        continue;
+      const label =
+        field === "title" && r.kind !== "paper"
+          ? "材料标题"
+          : fieldLabels[field] || "其他信息";
+      fields.append(el("dt", label), el("dd", formatValue(value)));
+    }
+    part.append(fields);
     for (const fid of v.snapshot.file_ids) {
       if (!/^[A-Za-z0-9-]+$/.test(fid)) continue;
       const name = r.files?.find((file) => file.id === fid)?.name;
@@ -561,7 +548,7 @@ async function openRecord(id, fromChat = false) {
     box.append(
       el(
         "p",
-        "审核已通过，等待后台归档 Worker 处理。启动 Worker 后刷新查看。",
+        "审核已通过，材料正在等待归档。归档服务启动后，请刷新页面查看进度。",
         "muted",
       ),
     );
@@ -570,13 +557,14 @@ window.addEventListener("innograd:open-submission", (event) => {
   const submissionId = event.detail?.submissionId;
   if (!/^[A-Za-z0-9-]+$/.test(submissionId || "")) return;
   guard(async () => {
-    await openRecord(submissionId, true);
+    await openRecord(submissionId);
     $("detail").scrollIntoView({ block: "start" });
   });
 });
 window.addEventListener("innograd:open-portrait", (event) => {
   const studentId = event.detail?.studentId;
-  if (typeof studentId !== "string" || !/^[A-Za-z0-9-]+$/.test(studentId)) return;
+  if (typeof studentId !== "string" || !/^[A-Za-z0-9-]+$/.test(studentId))
+    return;
   window.location.assign(`/prototype/?student=${studentId}#portraits`);
 });
 

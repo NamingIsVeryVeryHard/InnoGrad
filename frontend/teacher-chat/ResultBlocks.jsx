@@ -494,7 +494,7 @@ function PaperItem({
       evidence?.field_pointers?.length ||
       details.some(([, value]) => value != null && value !== "") ? (
         <details>
-          <summary>{isStudent ? "学生信息" : "材料字段"}</summary>
+          <summary>{isStudent ? "学生信息" : "申报信息"}</summary>
           {evidence?.field_pointers?.length ? (
             <SourceFields source={evidence} onOpen={onOpen} />
           ) : null}

@@ -1,3 +1,11 @@
+import {
+  fieldLabels,
+  formatValue,
+  jobLabels,
+  reviewName,
+  reviewConclusions,
+  reviewText,
+} from "./teacher-chat/field-labels.js";
 import { KIND_LABELS } from "./prototype/achievements-labels.js";
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -6,79 +14,12 @@ const el = (tag, text, cls) => {
   return n;
 };
 const labels = {
-  queued: "排队中",
-  running: "执行中",
-  succeeded: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
+  ...jobLabels,
   pending: "待管理处理",
   opened: "更正进行中",
   rejected: "申请已驳回",
   completed: "更正已完成",
 };
-const conclusions = {
-  compliant: "符合",
-  non_compliant: "不符合",
-  unable_to_determine: "无法判断",
-  not_applicable: "不适用",
-};
-const factLabels = {
-  title: "论文标题",
-  publication_status: "申报状态",
-  submission_date: "投稿日期",
-  acceptance_date: "录用日期",
-  publication_date: "发表日期",
-  contribution: "本人贡献",
-  summary: "年度总结",
-  software_name: "软件全称",
-  version: "版本号",
-  copyright_holders: "著作权人",
-  development_work: "学生承担的开发工作",
-  registration_status: "登记状态",
-  registration_number: "登记号",
-  registration_date: "登记日期",
-  project_name: "项目或课题名称",
-  student_role: "学生本人角色",
-  role_description: "角色补充说明",
-  stage_deliverables: "本阶段完成的具体事项",
-  completion_date: "完成时间",
-  linked_artifacts: "关联材料",
-  competition_name: "竞赛名称",
-  organizer: "主办方",
-  award_level: "奖项",
-  award_date: "获奖日期",
-  team_members: "团队成员",
-  my_role: "本人角色",
-  publicity_url: "公示链接",
-  description: "补充说明",
-  activity_name: "会议或实践项目名称",
-  activity_date: "活动日期",
-  end_date: "结束日期",
-  participation_mode: "参与方式",
-  location_or_organizer: "主办单位 / 地点",
-  presentation_title: "报告 / 海报题目",
-  practice_task_description: "承担的具体实践任务",
-  participation_summary: "参与说明",
-  reference_url: "活动链接",
-};
-const modeLabels = {
-  attend: "参会",
-  talk: "作报告",
-  poster: "展示海报",
-  practice_task: "承担具体实践任务",
-};
-function formatFactValue(value) {
-  if (Array.isArray(value))
-    return value
-      .map((item) =>
-        item && typeof item === "object" && "name" in item
-          ? `${item.order ? item.order + ". " : ""}${item.name}`
-          : String(item),
-      )
-      .join("、");
-  if (typeof value === "string" && modeLabels[value]) return modeLabels[value];
-  return String(value ?? "");
-}
 export function renderPortrait(data) {
   const section = el("section", null, "version");
   section.dataset.testid = "evidence-portrait";
@@ -110,7 +51,9 @@ export function renderPortrait(data) {
       ),
     );
   if (!data.records.length)
-    section.append(el("p", "暂无画像快照；材料通过人工复核并归档后更新。"));
+    section.append(
+      el("p", "暂无画像快照。材料通过人工复核并归档后，系统会更新画像快照。"),
+    );
   for (const record of data.records) {
     const item = el("details");
     item.append(
@@ -123,28 +66,10 @@ export function renderPortrait(data) {
           (record.period || "未标注学年"),
       ),
     );
-    item.append(
-      el(
-        "p",
-        "画像规则 " +
-          record.rule_version +
-          " · 材料规则 " +
-          (record.requirements.version || "未标注"),
-      ),
-    );
-    for (const fact of record.facts)
-      item.append(
-        el(
-          "p",
-          (factLabels[fact.field] || fact.field) +
-            "：" +
-            formatFactValue(fact.value),
-        ),
-        el(
-          "small",
-          "来源版本 " + fact.source.version_id + " " + fact.source.pointer,
-        ),
-      );
+    for (const fact of record.facts) {
+      const label = fieldLabels[fact.field] || "材料信息";
+      item.append(el("p", label + "：" + formatValue(fact.value)));
+    }
     for (const file of record.files) {
       const p = el("p"),
         link = el("a", "查看证据原件：" + file.name);
@@ -232,7 +157,7 @@ export async function enhanceRecord({
   }
   for (const c of r.corrections || []) {
     const item = el("div");
-    item.append(el("p", (labels[c.status] || c.status) + "：" + c.reason));
+    item.append(el("p", (labels[c.status] || "待确认") + "：" + c.reason));
     if (c.opinion) item.append(el("p", "处理意见：" + c.opinion));
     if (me.role === "manager" && c.status === "pending") {
       const opinion = el("textarea");
@@ -298,13 +223,13 @@ export async function enhanceRecord({
         body: JSON.stringify({ submission_ids: [r.id] }),
       });
       exportState.replaceChildren(
-        el("p", "导出已排队。运行 Worker 后检查进度。"),
+        el("p", "导出任务已排队。后台服务启动后，可查看导出进度。"),
       );
       const check = el("button", "检查导出进度", "secondary");
       check.onclick = () =>
         guard(async () => {
           const result = await api("/exports/" + job.id);
-          message(labels[result.status] || result.status);
+          message(labels[result.status] || "等待更新");
           if (result.status === "succeeded") {
             const link = el("a", "下载归档清单 JSON");
             link.href = "/api/v1/exports/" + job.id + "/download";
@@ -325,14 +250,14 @@ export async function enhanceRecord({
       cap.mode === "rules"
         ? "当前为本地规则初审，尚未连接校内语言模型。"
         : cap.mode === "configuration_error"
-          ? "模型配置不完整，请联系管理员；人工复核可继续。"
+          ? "模型配置不完整，请联系管理员。您可以继续人工复核。"
           : "已配置校内/自部署接口；执行结果将显示本次调用是否成功。",
     ),
   );
   ai.append(
     el(
       "p",
-      "初审仅提供辅助证据，正式结论由教师决定。图片及扫描件 OCR 尚未配置。",
+      "初审结果仅供参考，正式结论由教师作出。系统尚未配置图片和扫描件的文字识别功能。",
       "muted",
     ),
   );
@@ -356,7 +281,7 @@ export async function enhanceRecord({
     el(
       "p",
       "任务状态：" +
-        (labels[result.status] || result.status) +
+        (labels[result.status] || "等待更新") +
         (result.historical_only ? " · 仅供历史参考" : ""),
     ),
   );
@@ -373,10 +298,15 @@ export async function enhanceRecord({
   for (const c of result.result?.checks || []) {
     const item = el("div", null, "version");
     item.append(
-      el("h3", (conclusions[c.conclusion] || c.conclusion) + " · " + c.rule_id),
-      el("p", c.explanation),
+      el(
+        "h3",
+        (reviewConclusions[c.conclusion] || "待核对") +
+          " · " +
+          reviewName(c.rule_id),
+      ),
+      el("p", reviewText(c.explanation)),
     );
-    if (c.suggestion) item.append(el("p", "建议：" + c.suggestion));
+    if (c.suggestion) item.append(el("p", "建议：" + reviewText(c.suggestion)));
     for (const e of c.evidence) {
       const a = el(
         "a",
@@ -391,7 +321,7 @@ export async function enhanceRecord({
       a.target = "_blank";
       item.append(a, el("blockquote", e.quote));
     }
-    for (const l of c.limitations) item.append(el("p", l, "muted"));
+    for (const l of c.limitations) item.append(el("p", reviewText(l), "muted"));
     ai.append(item);
   }
   if (result.result?.blocks?.length) {

@@ -1907,7 +1907,7 @@ test("teacher renders Chinese results, citations, evidence, and material details
   assert.equal(await panel.evaluate((element) => element.offsetWidth), 420);
   assert.equal(await card.locator(".paper-table-head").isVisible(), false);
   const evidence = card.locator(".paper-item").first();
-  await evidence.getByText("材料字段").click();
+  await evidence.getByText("申报信息").click();
   await evidence.getByText("发表状态", { exact: true }).first().waitFor();
   await evidence
     .locator("details")
@@ -2021,6 +2021,7 @@ test("正文的原始材料入口可打开附件详情，重载后仍可使用",
   });
   const detail = page.locator("#dialog");
   const showAttachment = async () => {
+    await panel.getByText(/^材料来源（\d+）$/).click();
     await material.click();
     await detail
       .getByRole("heading", { name: "论文成果 · 材料详情" })
@@ -3315,6 +3316,7 @@ test("native A2UI reopens between paragraphs without a new query", async (t) => 
   await page.reload();
   await openAgent();
   await assertOrder();
+  await first.getByText(/^材料来源（\d+）$/).click();
   await first
     .getByLabel("材料来源", { exact: true })
     .getByRole("button")
@@ -3359,6 +3361,7 @@ test("native A2UI replays authorized results and disappears after revocation", a
     await first.getByRole("heading", { name: "年度论文统计" }).waitFor();
     await first.getByRole("button", { name: /已发表 3条/ }).waitFor();
     await first.getByRole("button", { name: /论文申报记录数 5条/ }).waitFor();
+    await first.getByText(/^材料来源（\d+）$/).click();
     await first
       .getByLabel("材料来源", { exact: true })
       .getByRole("button")
@@ -3743,7 +3746,7 @@ test("scholarship filters, scores, Shanghai dates and evidence survive history r
   await card.getByText("学业奖学金申请", { exact: true }).first().waitFor();
   await card.getByText("已通过", { exact: true }).waitFor();
   await card.locator(".paper-title .record-link").waitFor();
-  await card.getByText("材料字段").click();
+  await card.getByText("申报信息").click();
   await card.getByText("82", { exact: true }).waitFor();
   assert.doesNotMatch(await card.innerText(), /论文/);
   assert.equal(

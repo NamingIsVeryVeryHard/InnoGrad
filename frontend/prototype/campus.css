@@ -1890,3 +1890,94 @@ dialog::backdrop {
 .member-chip em {
   color: #a51f35;
 }
+
+.material-review {
+  --review-muted: #536174;
+  margin-block: 20px;
+  padding: 16px 20px 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.material-review .review-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+.material-review h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.material-review .review-line span,
+.material-review .review-message,
+.review-tools p {
+  font-size: 13px;
+  color: var(--review-muted);
+}
+.material-review p {
+  margin: 4px 0 0;
+}
+.review-finding {
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+}
+.material-review > .review-finding:first-of-type,
+.material-review > .review-line + .review-finding,
+.review-message + .review-finding {
+  margin-top: 12px;
+}
+.material-review > .review-finding .review-line span {
+  color: #8b4714;
+  font-weight: 600;
+}
+.material-review summary {
+  cursor: pointer;
+  padding-block: 10px;
+  font-size: 13px;
+  color: var(--review-muted);
+}
+.material-review summary:hover,
+.material-review .review-finding summary {
+  color: var(--campus-red-dark);
+}
+.material-review :focus-visible {
+  outline: 2px solid var(--campus-red);
+  outline-offset: 2px;
+}
+.material-review blockquote {
+  margin: 0 0 8px;
+  padding: 12px;
+  background: white;
+  font-size: 13px;
+}
+.material-review blockquote button {
+  display: block;
+  margin-top: 8px;
+}
+.material-review > .btn,
+.material-review .actions {
+  margin-bottom: 16px;
+}
+.material-review .actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.material-review > details {
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 480px) {
+  .material-review {
+    padding-inline: 12px;
+  }
+  dialog:has(.material-review) .dialog-foot,
+  dialog:has(.material-review) .file {
+    flex-wrap: wrap;
+    padding-inline: 12px;
+    overflow-wrap: anywhere;
+  }
+}

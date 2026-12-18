@@ -1,4 +1,12 @@
 const fieldLabels = {
+  papers: "论文成果",
+  competitions: "竞赛成果",
+  grade_stage: "培养阶段",
+  research_application: "科研应用价值",
+  student_service: "学生工作及社会服务",
+  patent_preliminary: "初审专利",
+  patent_application_only: "仅申请专利",
+  software_count: "软著数量",
   task: "任务",
   task_id: "任务编号",
   task_title: "任务名称",
@@ -18,6 +26,12 @@ const fieldLabels = {
   journal: "期刊 / 会议",
   doi: "DOI",
   article_url: "文章链接",
+  external_article: "论文公开信息",
+  external_article_key: "论文索引编号",
+  paper_record_count: "论文申报记录数",
+  published_paper_count: "已发表论文记录数",
+  accepted_paper_count: "已录用论文记录数",
+  submitted_paper_count: "已投稿论文记录数",
   authors: "作者列表",
   author_order: "本人作者顺序",
   author_identity: "本人身份",
@@ -200,11 +214,72 @@ export function formatValue(value) {
           const selfTag = item.is_self ? "（本人）" : "";
           return `${prefix}${item.name}${selfTag}`;
         }
+        if (item && typeof item === "object" && "title" in item)
+          return item.title;
         return formatValue(item);
       })
       .join("、");
   }
+  if (typeof value === "object")
+    return Object.entries(value)
+      .map(
+        ([key, part]) =>
+          (fieldLabels[key] || "其他信息") + "：" + formatValue(part),
+      )
+      .join("、");
   return String(value);
 }
 
 export { enumLabels, fieldLabels };
+
+const reviewLabels = {
+  ...fieldLabels,
+  ATTACHMENT_READABILITY: "附件可读性",
+  FORM_COMPLETENESS: "必填信息",
+  paper_title: "论文标题",
+  authors_order: "作者顺序",
+  doi_and_article_url: "DOI 与文章链接",
+  publication_date_recorded: "发表日期",
+  doi_and_url: "DOI 与文章链接",
+  title_consistency: "论文标题",
+  author_order_and_identity: "作者顺序与身份",
+  journal_and_doi: "期刊与 DOI",
+  contribution_statement: "本人贡献声明",
+  external_article_metadata: "论文公开信息",
+  software_copyright_name: "软件全称",
+  is_self: "本人",
+};
+
+export function reviewText(text) {
+  return String(text || "").replace(
+    /https?:\/\/[^\s]+|[A-Za-z][A-Za-z0-9_]*/g,
+    (word) => {
+      if (Object.hasOwn(reviewLabels, word)) return reviewLabels[word];
+      return Object.hasOwn(enumLabels, word) ? enumLabels[word] : word;
+    },
+  );
+}
+
+export const reviewConclusions = {
+  compliant: "符合",
+  non_compliant: "不符合",
+  unable_to_determine: "无法判断",
+  not_applicable: "不适用",
+};
+
+export function reviewName(id) {
+  if (Object.hasOwn(reviewLabels, id)) return reviewLabels[id];
+  const field = String(id).replace(
+    /^(paper|software_copyright|research_project|exchange|competition)_/,
+    "",
+  );
+  return Object.hasOwn(reviewLabels, field) ? reviewLabels[field] : "材料核对";
+}
+
+export const jobLabels = {
+  queued: "排队中",
+  running: "审核中",
+  succeeded: "审核已完成",
+  failed: "审核失败",
+  cancelled: "已取消",
+};

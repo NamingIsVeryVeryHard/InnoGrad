@@ -7,7 +7,14 @@ import {
   isAssessment,
   ASSESSMENT_LABELS,
 } from "./assessment-ui.js";
-import { fieldLabels, formatValue } from "../teacher-chat/field-labels.js";
+import {
+  jobLabels,
+  reviewName,
+  reviewText,
+  reviewConclusions,
+  fieldLabels,
+  formatValue,
+} from "../teacher-chat/field-labels.js";
 import {
   ALL_FILE_ROLE_LABELS,
   KIND_LABELS,
@@ -122,7 +129,7 @@ const statusLabels = {
     approved: "待后台归档",
   },
   badge = (s, annualReview) =>
-    `<span class="badge ${{ pending: "amber", returned: "red", draft: "gray", archived: "" }[s] || ""}">${esc(annualReviewLabels[annualReview?.state] || statusLabels[s] || s)}</span>`;
+    `<span class="badge ${{ pending: "amber", returned: "red", draft: "gray", archived: "" }[s] || ""}">${esc(annualReviewLabels[annualReview?.state] || statusLabels[s] || "待确认")}</span>`;
 const paperFileRoleLabels = fileRoleLabelsForKind("paper");
 const competitionFileRoleLabels = {
   award_certificate: "获奖证书",
@@ -310,19 +317,87 @@ function hasStudentReviewAdvice(r) {
   if (r.raw.annual_review || isAssessment(r.kind)) return false;
   return queueItemFor(r.id)?.student_action_required === true;
 }
+function reviewFinding(check) {
+  const name = reviewName(check.rule_id);
+  const evidence = check.evidence || [];
+  return `<div class="review-finding">
+    <div class="review-line"><strong>${esc(name)}</strong><span>${esc(reviewConclusions[check.conclusion] || "待核对")}</span></div>
+    <p>${esc(reviewText(check.explanation))}</p>
+    ${check.suggestion ? `<p><strong>建议</strong> ${esc(reviewText(check.suggestion))}</p>` : ""}
+    ${(check.limitations || []).map((note) => `<p>${esc(reviewText(note))}</p>`).join("")}
+    ${
+      evidence.length
+        ? `<details><summary>查看原文依据（${evidence.length}）</summary>
+      ${evidence
+        .map(
+          (item) => `<blockquote>${esc(item.quote)}
+        <button class="linkbtn" data-action="file:${esc(item.file_id)}">下载原件 · ${item.page_number ? "第 " + esc(item.page_number) + " 页" : "段落 " + esc(item.paragraph_id)}</button>
+      </blockquote>`,
+        )
+        .join("")}</details>`
+        : ""
+    }
+  </div>`;
+}
+
+function materialReview(raw, ai, action) {
+  const busy = ["queued", "running"].includes(ai?.status);
+  const findings = [];
+  const other = [];
+  for (const check of ai?.result?.checks || []) {
+    const needsAttention =
+      !["compliant", "not_applicable"].includes(check.conclusion) ||
+      check.limitations?.length;
+    if (needsAttention) findings.push(check);
+    else other.push(check);
+  }
+  const status = ai?.result?.simulation
+    ? "模拟报告 · 未调用真实 Agent"
+    : ai
+      ? jobLabels[ai.status] || "等待更新"
+      : capabilities.model_configured
+        ? "尚未启动"
+        : "待配置";
+  const history = ai?.historical_only && !ai.student_action_required && !busy;
+  const title = ai?.student_action_required
+    ? raw.status === "archived"
+      ? "建议补充证明材料"
+      : "材料待补正"
+    : "材料审核";
+  return `<section class="material-review" aria-label="材料审核">
+    <div class="review-line"><h3>${title}</h3><span role="status">${history ? "历史参考 · " : ""}${esc(status)}</span></div>
+    ${materialReviewNotice(raw, ai)}
+    ${ai?.error ? `<p class="warn">${esc(ai.error)}</p>` : ""}
+    ${findings.map(reviewFinding).join("")}
+    ${action}
+    ${other.length ? `<details class="review-rest"><summary>${findings.length ? "其他核对项" : "查看核对结果"}（${other.length}）</summary>${other.map(reviewFinding).join("")}</details>` : ""}
+    <details class="review-tools" ${busy || ai?.error || !ai ? "open" : ""}><summary>审核任务</summary>
+      ${!ai ? "<p>材料正式提交后将排队审核。</p>" : role === "manager" ? `<p>运行模式 · ${esc(ai.mode)}</p>` : ""}
+      <div class="actions">
+        ${raw.current_version_id && !busy ? btn(capabilities.model_configured ? "启动 / 重试 Agent" : "查看 Agent 配置", "ai:" + raw.id) : ""}
+        ${busy ? btn("取消 Agent 任务", "cancel-ai:" + ai.id + ":" + raw.id) : ""}
+        ${btn("刷新详情", "record:" + raw.id)}
+      </div>
+    </details>
+  </section>`;
+}
+
 function materialReviewNotice(raw, ai) {
   if (!ai) return "";
   const label = ai.material_review?.label || "请核对审核意见";
   const activePending = raw.status === "pending_review" && !ai.historical_only;
   if (ai.student_action_required) {
-    const title =
+    if (me.id !== raw.student_id) {
+      return `<p class="review-message">${raw.status === "archived" ? "已建议学生补充证明。原归档记录仍然有效。" : "等待学生修改并重新提交。"}</p>`;
+    }
+    const message =
       raw.status === "archived"
-        ? "有审核建议，原归档仍有效"
-        : raw.status === "returned"
-          ? "已退回学生补正"
-          : "待学生补正";
-    const advice = ai.student_action?.advice || label;
-    return `<div class="callout amber"><strong>${title}</strong><p style="margin-top:6px">${esc(advice)}</p></div>`;
+        ? "原归档记录仍然有效。如需补充证明，可通过“更新成果进展”提交新版本。"
+        : "请按以下意见修改材料、补充证明后重新提交。";
+    return `<p class="review-message">${message}</p>`;
+  }
+  if (raw.status === "returned" && ai.historical_only && me.id === raw.student_id) {
+    return '<p class="review-message">以下审核意见针对上次提交的版本。请按退回意见修改材料后重新提交。</p>';
   }
   if (ai.institution_required && activePending) {
     return `<div class="callout amber">已转交机构处理：${esc(label)}</div>`;
@@ -500,7 +575,7 @@ function statCards(statusCounts) {
 }
 function recordTable(rr, compact = false) {
   if (!rr.length)
-    return empty("当前没有相关材料", "新的提交或状态变更会显示在这里。");
+    return empty("暂无相关材料", "材料提交后，可在这里查看审核进度。");
   return `<div class="table-wrap"><table><thead><tr><th>学生</th><th>材料类型 / 名称</th>${compact ? "" : "<th>复核教师</th><th>更新时间</th>"}<th>状态</th><th>操作</th></tr></thead><tbody>${rr
     .map((r) => {
       const compactTitle =
@@ -584,9 +659,9 @@ function dashboard() {
   return (
     heading(
       role === "student"
-        ? `${esc(actor())}，向下一程出发。`
+        ? `${esc(actor())}，你好！`
         : "研究生培养工作台",
-      "培养进展、审核待办与学生成长，在这里一目了然。",
+      "查看培养任务、材料审核进度和成长提醒。",
       btn("导出概览", "export:overview", false, "download") +
         btn(
           role === "manager"
@@ -607,7 +682,7 @@ function dashboard() {
           "plus",
         ),
     ) +
-    `<section class="hero"><div class="hero-copy"><div class="eyebrow">EVERY STEP COUNTS</div><h2>每一份积累，都通向更远的未来</h2><p>当前有 ${dashboardTaskCount()} 项培养任务，${pendingCount()} 份材料${role === "student" ? "正在处理" : "待我审核"}。<br>关注研究进展，让审核有依据，让成长被看见。</p><button class="hero-link" data-page="tasks">查看本学年培养任务 ${icon("arrow", 15)}</button></div>${heroArt}<span class="hero-tag">GROWTH, WITH EVIDENCE.</span></section>${statCards(statusCounts)}<div class="dashboard-grid"><div class="stack" style="display:block"><section class="card"><div class="card-head"><h2>我的待办 <span class="badge amber">${todo.count} 项</span></h2><button class="linkbtn" data-page="${role === "student" ? "tasks" : "reviews"}">查看全部 →</button></div><div class="tabs">${[
+    `<section class="hero"><div class="hero-copy"><div class="eyebrow">EVERY STEP COUNTS</div><h2>培养进度概览</h2><p>当前有 ${dashboardTaskCount()} 项培养任务，${pendingCount()} 份材料${role === "student" ? "正在处理" : "待我审核"}。<br>请留意任务截止日期和材料补正要求。</p><button class="hero-link" data-page="tasks">查看本学年培养任务 ${icon("arrow", 15)}</button></div>${heroArt}<span class="hero-tag">GROWTH, WITH EVIDENCE.</span></section>${statCards(statusCounts)}<div class="dashboard-grid"><div class="stack" style="display:block"><section class="card"><div class="card-head"><h2>我的待办 <span class="badge amber">${todo.count} 项</span></h2><button class="linkbtn" data-page="${role === "student" ? "tasks" : "reviews"}">查看全部 →</button></div><div class="tabs">${[
       ["all", "全部待办"],
       ["pending", "待审核"],
       ["returned", "待补证或补正"],
@@ -618,7 +693,7 @@ function dashboard() {
       )
       .join(
         "",
-      )}</div>${recordTable(todo.items, true)}<div class="table-footer"><span>年度报告通过后自动归档，材料缺漏或不一致时由学生补充说明</span><span>显示 ${todo.items.length} / ${todo.count}</span></div></section><section class="card" style="margin-top:22px"><div class="card-head"><div><h2>材料状态分布</h2><p>当前范围内全部材料 · 实时统计</p></div><div class="legend"><span><i style="background:#79a085"></i>材料数量</span></div></div><div class="chart">${distribution(statusCounts)}</div></section></div><div class="stack"><section class="card"><div class="card-head"><h2>培养任务进度</h2><button class="linkbtn" data-page="tasks">全部 ↗</button></div><div class="progress-body">${
+      )}</div>${recordTable(todo.items, true)}<div class="table-footer"><span>年度报告审核通过后自动归档。材料有缺漏或内容不一致时，需由学生补充说明。</span><span>显示 ${todo.items.length} / ${todo.count}</span></div></section><section class="card" style="margin-top:22px"><div class="card-head"><div><h2>材料状态分布</h2><p>当前范围内全部材料 · 实时统计</p></div><div class="legend"><span><i style="background:#79a085"></i>材料数量</span></div></div><div class="chart">${distribution(statusCounts)}</div></section></div><div class="stack"><section class="card"><div class="card-head"><h2>培养任务进度</h2><button class="linkbtn" data-page="tasks">全部 ↗</button></div><div class="progress-body">${
       taskPreview
         .map((t) => {
           const percent = Math.round((t.done / (t.total || 1)) * 100);
@@ -632,8 +707,8 @@ function dashboard() {
             `<div class="notice"><span class="notice-icon">${icon("bell")}</span><div><h3>${esc(student(a.student).name)} · ${esc(a.title)}</h3><p>${esc(a.text)}</p><button class="linkbtn" data-action="${a.automatic ? "warning" : "alert"}:${a.id}">查看并跟进 →</button></div></div>`,
         )
         .join("") ||
-      '<div class="notice"><p>暂无待跟进提醒，培养工作有序进行。</p></div>'
-    }<div class="notice"><span class="notice-icon" style="background:#edf5ff;color:#7596cc">${icon("shield")}</span><div><h3>让每项结论都有据可查</h3><p>画像用于辅助观察，不作为能力定论。</p></div></div></section></div></div>`
+      '<div class="notice"><p>暂无需要跟进的提醒。</p></div>'
+    }<div class="notice"><span class="notice-icon" style="background:#edf5ff;color:#7596cc">${icon("shield")}</span><div><h3>如何解读成长画像</h3><p>成长画像展示材料记录，不能据此判定学生能力。</p></div></div></section></div></div>`
   );
 }
 function distribution(statusCounts) {
@@ -654,7 +729,7 @@ function listing(kind) {
   const meta = {
     papers: {
       title: "论文成果",
-      sub: "记录每一次研究进展，保留成果事实与个人贡献。",
+      sub: "记录论文进展和本人贡献。",
       action: ["登记论文", "new-paper"],
       match: (r) => r.kind === "paper",
     },
@@ -666,7 +741,7 @@ function listing(kind) {
     },
     projects: {
       title: "科研项目",
-      sub: "记录科研项目或课题阶段成果，按需关联实验报告、数据集、代码或原型（关联材料非必填）。",
+      sub: "记录科研项目或课题的阶段性成果，可关联实验报告、数据集、代码或原型。",
       action: ["登记科研项目", "new-project"],
       match: (r) => r.kind === "research_project",
     },
@@ -809,14 +884,14 @@ function correctionPanel() {
     records().some((r) => r.id === c.record),
   );
   return cc.length
-    ? `<section class="card" style="margin-top:22px"><div class="card-head"><h2>档案更正申请</h2></div>${cc.map((c) => `<div class="notice" style="justify-content:space-between"><div><h3>${esc(state.records.find((r) => r.id === c.record).title)}</h3><p>${esc(c.reason)} · ${esc(c.status)}</p></div>${role === "manager" && c.status === "待处理" ? btn("处理申请", "handle-correction:" + c.id) : ""}</div>`).join("")}</section>`
+    ? `<section class="card" style="margin-top:22px"><div class="card-head"><h2>档案更正申请</h2></div>${cc.map((c) => `<div class="notice" style="justify-content:space-between"><div><h3>${esc(state.records.find((r) => r.id === c.record).title)}</h3><p>${esc(c.reason)} · ${esc({ pending: "待处理", opened: "更正中", rejected: "已驳回", completed: "已完成" }[c.status] || "待确认")}</p></div>${role === "manager" && c.status === "待处理" ? btn("处理申请", "handle-correction:" + c.id) : ""}</div>`).join("")}</section>`
     : "";
 }
 function taskView() {
   return (
     heading(
       "培养任务",
-      "围绕培养节点发布要求，跟踪应交名单与材料进展。",
+      "按培养阶段发布任务，查看应提交材料的学生名单和提交进度。",
       role === "manager" ? btn("发布培养任务", "new-task", true, "plus") : "",
     ) +
     `<div class="task-grid">${tasks()
@@ -879,11 +954,75 @@ function rulesView() {
       .reverse()
       .map(
         (r) =>
-          `<section class="card task-card"><div class="tagline"><span class="badge">${esc(r.id.slice(0, 12))}</span><small>${esc(r.date)}</small></div><h2>${esc(r.title)}</h2><p>${esc(r.content)}</p><div class="task-bottom"><small>已发布 · 不可覆盖</small><button class="linkbtn" data-action="rule:${r.id}">查看要求 →</button></div></section>`,
+          `<section class="card task-card"><div class="tagline"><span class="badge">${r.date ? "已发布" : "内置规则"}</span><small>${esc(r.date)}</small></div><h2>${esc(r.title)}</h2><p>${esc(r.content)}</p><div class="task-bottom"><small>已发布 · 不可覆盖</small><button class="linkbtn" data-action="rule:${r.id}">查看要求 →</button></div></section>`,
       )
       .join("")}</div>`
   );
 }
+const auditLabels = {
+  login: "登录",
+  logout: "退出登录",
+  "submission.created": "创建申报",
+  "draft.saved": "保存草稿",
+  "version.submitted": "提交材料",
+  "file.uploaded": "上传附件",
+  "file.downloaded": "下载附件",
+  "reviewer.reassigned": "调整复核教师",
+  "review.approved": "审核通过",
+  "review.returned": "退回补正",
+  "agent.review_approved": "自动审核通过",
+  "agent.review_returned": "自动退回补正",
+  "ai.requested": "发起材料审核",
+  "ai.cancelled": "取消材料审核",
+  "portrait.snapshot_created": "更新成长画像",
+  "correction.requested": "申请更正",
+  "correction.opened": "同意更正",
+  "correction.rejected": "驳回更正申请",
+  "export.requested": "申请导出档案",
+  "export.downloaded": "下载档案",
+  "student.created": "新增学生",
+  "student.profile_updated": "更新学生档案",
+  "student_import.previewed": "预览学生导入结果",
+  "student_import.committed": "导入学生",
+  "rule.published": "发布规则",
+  "task.published": "发布培养任务",
+  "assessment.export": "导出评审结果",
+  "assessment.scored": "核定评分",
+  "assessment.returned": "退回评审材料",
+  "assessment.passed": "考核合格",
+  "assessment.failed": "考核不合格",
+  "annual_review.supplemented": "补交年度报告证明",
+  "annual_review.appealed": "申请复核年度报告",
+  "annual_review.decided": "裁定年度报告",
+  "annual_review.operations_retried": "重试年度报告审核",
+  "growth.goal": "设置阶段目标",
+  "growth.milestone": "记录研究节点",
+  "growth.feedback": "填写阶段反馈",
+  "growth.reflection": "填写研究反思",
+  "growth.plan_revised": "修改阶段计划",
+  "growth.status_updated": "更新研究进度",
+  "reminder.created": "创建提醒",
+  "reminder.updated": "更新提醒",
+  "warning.tracking": "跟进提醒",
+  "warning.resolved": "处理提醒",
+  "warning.dismissed": "排除提醒",
+  "teacher_agent.create": "新建教师对话",
+  "teacher_agent.rename": "重命名教师对话",
+  "teacher_agent.archive": "归档教师对话",
+  "teacher_agent.restore": "恢复教师对话",
+  "teacher_agent.turn": "提交教师提问",
+  "teacher_agent.query.error": "教师查询失败",
+  "teacher_agent.query.clarification": "请求补充查询条件",
+  "simulation.material_loaded": "载入模拟材料",
+  "simulation.rich_cohort_loaded": "载入模拟学生数据",
+};
+function auditLabel(action) {
+  if (Object.hasOwn(auditLabels, action)) return auditLabels[action];
+  if (action.startsWith("teacher_agent.")) return "教师助手查询";
+  if (action.endsWith(".update_opened")) return "更新成果进展";
+  return "其他操作";
+}
+
 function logsView() {
   return (
     heading(
@@ -895,7 +1034,7 @@ function logsView() {
       .slice(0, 100)
       .map(
         (l) =>
-          `<tr><td>${esc(l.time)}</td><td>${esc(l.actor)}</td><td style="white-space:normal">${esc(l.action)}</td><td>${esc({ success: "成功", failure: "失败" }[l.result] || "—")}</td></tr>`,
+          `<tr><td>${esc(l.time)}</td><td>${esc(l.actor)}</td><td style="white-space:normal">${esc(auditLabel(l.action))}</td><td>${esc({ success: "成功", failure: "失败" }[l.result] || "—")}</td></tr>`,
       )
       .join("")}</tbody></table></div></section>`
   );
@@ -990,7 +1129,7 @@ async function openTask(id) {
   );
 }
 function taskTemplate(requirements) {
-  return `${ASSESSMENT_LABELS[requirements.kind] || "年度报告"} · ${requirements.version}`;
+  return ASSESSMENT_LABELS[requirements.kind] || "年度报告";
 }
 function taskDialog(t, students, materials) {
   const ids = (t.students || t.student_ids).filter((s) =>
@@ -1628,7 +1767,33 @@ function recordDetailBody(r) {
   }
   return "";
 }
-async function showRecord(record) {
+function followReview(record, job, element) {
+  const dialog = $("#dialog");
+  const active = () => dialog.open && element.isConnected;
+  async function poll() {
+    if (!active()) return;
+    try {
+      const latest = await api("/ai-jobs/" + job.id);
+      if (!active()) return;
+      if (!["queued", "running"].includes(latest.status)) {
+        await showRecord(record, element);
+        return;
+      }
+      element.textContent = jobLabels[latest.status];
+    } catch (error) {
+      if (!active()) return;
+      if ([401, 403, 404].includes(error.status)) {
+        dialog.close();
+        return;
+      }
+      element.textContent = "正在重新获取审核进度";
+    }
+    setTimeout(poll, 3000);
+  }
+  setTimeout(poll, 3000);
+}
+
+async function showRecord(record, progress) {
   const sessionUser = me;
   const isDashboardPreview = Boolean(workbench);
   const [raw, currentCapabilities, currentPeople] = await Promise.all([
@@ -1636,7 +1801,7 @@ async function showRecord(record) {
     isDashboardPreview ? api("/ai/capabilities") : capabilities,
     isDashboardPreview ? api("/people") : people,
   ]);
-  if (me !== sessionUser) return;
+  if (me !== sessionUser || (progress && !progress.isConnected)) return;
   capabilities = currentCapabilities;
   people = currentPeople;
   if (isAssessment(raw.kind)) return openAssessment(raw, assessmentContext());
@@ -1658,6 +1823,11 @@ async function showRecord(record) {
     isDashboardPreview && r.task ? api("/me/tasks") : tasks(),
   ]);
   if (me !== sessionUser) return;
+  if (progress && (!progress.isConnected || !$("#dialog").open)) return;
+  if (progress && ($("#opinion")?.value || $("#confirm-evidence")?.checked)) {
+    progress.textContent = "审核已结束，请保存意见后刷新详情";
+    return;
+  }
   const studentName =
     currentPeople.find((p) => p.id === r.student)?.name ||
     student(r.student).name;
@@ -1677,21 +1847,8 @@ async function showRecord(record) {
     ? `<div class="callout" style="margin-top:17px"><strong>更正批准意见</strong><p style="white-space:pre-wrap">${esc(correction.opinion)}</p></div>`
     : "";
   const duplicateBanner = duplicates.length
-    ? `<div class="callout amber" style="margin-top:14px">检测到同学生存在 ${duplicates.length} 条相同标识的申报记录：${duplicates.map((d) => `<button class="linkbtn" data-action="record:${d.id}">${esc(d.title)}（${esc(statusLabels[d.status] || d.status)}）↗</button>`).join("、")}。</div>`
+    ? `<div class="callout amber" style="margin-top:14px">该学生有 ${duplicates.length} 条申报记录使用了相同的标识：${duplicates.map((d) => `<button class="linkbtn" data-action="record:${d.id}">${esc(d.title)}（${esc(statusLabels[d.status] || "待确认")}）↗</button>`).join("、")}。</div>`
     : "";
-  const conclusions = {
-      compliant: "符合",
-      non_compliant: "不符合",
-      unable_to_determine: "无法判断",
-      not_applicable: "不适用",
-    },
-    jobNames = {
-      queued: "排队中",
-      running: "执行中",
-      succeeded: "已完成",
-      failed: "失败",
-      cancelled: "已取消",
-    };
   const customDetail = renderAchievementDetail(r.kind, r.form, r.files, esc);
   const taskPeriod = detailTasks.find((t) => t.id === r.task)?.period || "";
   const isAchievement = [
@@ -1702,20 +1859,26 @@ async function showRecord(record) {
     "exchange",
   ].includes(r.kind);
   const canUpdate = mine && r.status === "archived" && isAchievement;
-  const aiBusy = Boolean(ai && ["queued", "running"].includes(ai.status));
-  const reviewNotice = materialReviewNotice(raw, ai);
+  const editAction = editable
+    ? btn("编辑材料", "edit:" + r.id, true)
+    : canUpdate
+      ? btn("更新成果进展", "update:" + r.id, true)
+      : "";
+  const reviewSection = raw.annual_review
+    ? ""
+    : materialReview(raw, ai, ai?.student_action_required ? editAction : "");
   modal(
     (KIND_LABELS[r.kind] || "培养材料") + " · 材料详情",
-    `<div class="actions" style="margin-bottom:18px">${badge(r.status, raw.annual_review)}<span class="muted">${esc(studentName)} · ${esc(r.reviewer)}复核 · ${r.versions.length ? "V" + r.versions.length : "工作稿"}</span></div><h2>${esc(r.title)}</h2>${raw.annual_review ? '<div id="annual-review-detail"></div>' : ""}${r.effective ? `<div class="callout" style="margin-top:17px">有效认定 V${r.effective.number} · ${esc(r.effective.title)} · ${date(r.effective.time)}。新版本归档前，此认定持续有效。</div>` : ""}${correctionOpinion}${!raw.annual_review && r.status === "approved" ? '<div class="callout amber" style="margin-top:17px">审核已通过，正在自动归档并更新画像。点击“刷新详情”查看真实处理状态。</div>' : ""}<dl class="facts"><div><dt>材料类别</dt><dd>${esc(KIND_LABELS[r.kind] || "培养材料")}</dd></div><div><dt>${raw.annual_review ? "培养周期" : "当前状态"}</dt><dd>${esc(achievementStatusSummary(r.kind, r.form, taskPeriod))}</dd></div></dl>${duplicateBanner}${["competition", "exchange"].includes(r.kind) ? recordDetailBody(r) : customDetail || `<h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`}${r.refs.length ? `<h3>引用成果</h3>${r.refs.map((ref) => `<div class="evidence">${esc(achievementTitle(ref.kind || "paper", ref.form))} · ${ref.recognition === "archived" ? "已认定" : "待核验"}<small> · 固定版本 ${esc(ref.version_id.slice(0, 8))}</small></div>`).join("")}` : ""}<h3>证明材料</h3>${r.files.map((f) => `<div class="file"><span>${icon("paper", 15)} ${esc(f.name)} <small>${esc(allFileRoleLabels[f.role] || "其他证明材料")} · ${Math.ceil(f.size / 1024)} KB</small></span><button class="linkbtn" data-action="file:${f.id}">下载原件</button></div>`).join("") || '<p class="muted">尚无附件。</p>'}${raw.annual_review ? "" : `<div class="evidence" style="margin-top:23px"><h4>${icon("spark")} Agent 材料审核 · ${ai?.result?.simulation ? "模拟报告 · 未调用真实 Agent" : !capabilities.model_configured ? "待配置" : ai ? esc(jobNames[ai.status] || ai.status) : "尚未启动"}</h4><p>${ai ? "运行模式：" + esc(ai.mode) : "正式提交后自动进入 Agent 审核队列。"} ${ai?.historical_only && !ai?.student_action_required ? "此结果仅供历史参考。" : ""}</p>${reviewNotice}${ai?.error ? `<p class="warn">${esc(ai.error)}</p>` : ""}${(ai?.result?.checks || []).map((c) => `<div style="border-top:1px solid #dfe8d9;margin-top:10px;padding-top:10px"><strong>${esc(conclusions[c.conclusion] || c.conclusion)} · ${esc(c.rule_id)}</strong><p>${esc(c.explanation)}</p>${c.suggestion ? `<p>建议：${esc(c.suggestion)}</p>` : ""}${(c.evidence || []).map((e) => `<blockquote>${esc(e.quote)}</blockquote><button class="linkbtn" data-action="file:${e.file_id}">原件 ${e.page_number ? "第 " + e.page_number + " 页" : "段落 " + esc(e.paragraph_id)}</button>`).join("")}${(c.limitations || []).map((l) => `<p class="muted">${esc(l)}</p>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px">${raw.current_version_id && !aiBusy ? btn(capabilities.model_configured ? "启动 / 重试 Agent" : "查看 Agent 配置", "ai:" + r.id) : ""}${aiBusy ? btn("取消 Agent 任务", "cancel-ai:" + ai.id + ":" + r.id) : ""}${btn("刷新详情", "record:" + r.id)}</div></div>`}${canConfirm ? `<h3 style="margin-top:20px">机构异常处理意见</h3><textarea id="opinion" aria-label="机构异常处理意见" style="width:100%;margin:12px 0" placeholder="填写复核依据或明确的补正要求"></textarea><label style="display:flex;gap:8px;margin-bottom:15px"><input id="confirm-evidence" type="checkbox">我已核对异常项与原件，确认此次处理意见</label><div class="actions">${btn("退回补正", "decide:" + r.id + ":returned")}${btn("异常核验通过并归档", "decide:" + r.id + ":approved", true, "check")}</div>` : ""}<h3 style="margin-top:25px">流转记录</h3><div class="timeline">${r.history.map((h) => `<div class="timeline-item"><p>${esc(h.text)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("")}</div><div class="version-list">${[
+    `<div class="actions" style="margin-bottom:18px">${badge(r.status, raw.annual_review)}<span class="muted">${esc(studentName)} · ${esc(r.reviewer)}复核 · ${r.versions.length ? "V" + r.versions.length : "工作稿"}</span></div><h2>${esc(r.title)}</h2>${reviewSection}${raw.annual_review ? '<div id="annual-review-detail"></div>' : ""}${r.effective ? `<div class="callout" style="margin-top:17px">有效认定 V${r.effective.number} · ${esc(r.effective.title)} · ${date(r.effective.time)}。新版本归档前，此认定持续有效。</div>` : ""}${correctionOpinion}${!raw.annual_review && r.status === "approved" ? '<div class="callout amber" style="margin-top:17px">审核已通过，正在自动归档并更新画像。点击“刷新详情”查看最新进度。</div>' : ""}<dl class="facts"><div><dt>材料类别</dt><dd>${esc(KIND_LABELS[r.kind] || "培养材料")}</dd></div><div><dt>${raw.annual_review ? "培养周期" : "当前状态"}</dt><dd>${esc(achievementStatusSummary(r.kind, r.form, taskPeriod))}</dd></div></dl>${duplicateBanner}${["competition", "exchange"].includes(r.kind) ? recordDetailBody(r) : customDetail || `<h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`}${r.refs.length ? `<h3>引用成果</h3>${r.refs.map((ref) => `<div class="evidence">${esc(achievementTitle(ref.kind || "paper", ref.form))} · ${ref.recognition === "archived" ? "已认定" : "待核验"}<small> · 已固定引用版本</small></div>`).join("")}` : ""}<h3>证明材料</h3>${r.files.map((f) => `<div class="file"><span>${icon("paper", 15)} ${esc(f.name)} <small>${esc(allFileRoleLabels[f.role] || "其他证明材料")} · ${Math.ceil(f.size / 1024)} KB</small></span><button class="linkbtn" data-action="file:${f.id}">下载原件</button></div>`).join("") || '<p class="muted">尚无附件。</p>'}${canConfirm ? `<h3 style="margin-top:20px">机构异常处理意见</h3><textarea id="opinion" aria-label="机构异常处理意见" style="width:100%;margin:12px 0" placeholder="请说明复核依据或学生需要补正的内容"></textarea><label style="display:flex;gap:8px;margin-bottom:15px"><input id="confirm-evidence" type="checkbox">我已核对异常项与原件，确认此次处理意见</label><div class="actions">${btn("退回补正", "decide:" + r.id + ":returned")}${btn("异常核验通过并归档", "decide:" + r.id + ":approved", true, "check")}</div>` : ""}<h3 style="margin-top:25px">流转记录</h3><div class="timeline">${r.history.map((h) => `<div class="timeline-item"><p>${esc(h.text)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("")}</div><div class="version-list">${[
       ...r.versions,
     ]
       .reverse()
       .map(
         (v) =>
-          `<details><summary>冻结版本 V${v.number} · ${date(v.created_at)}</summary>${versionFields(r.kind, v.snapshot.form)}${v.snapshot.file_ids.map((fid) => `<button class="linkbtn" data-action="file:${fid}">下载原件 · ${esc(raw.files.find((f) => f.id === fid)?.name || fid)} · ${esc(allFileRoleLabels[raw.files.find((f) => f.id === fid)?.role] || "其他证明材料")}</button><br>`).join("")}</details>`,
+          `<details><summary>冻结版本 V${v.number} · ${date(v.created_at)}</summary>${versionFields(r.kind, v.snapshot.form)}${v.snapshot.file_ids.map((fid) => `<button class="linkbtn" data-action="file:${fid}">下载原件 · ${esc(raw.files.find((f) => f.id === fid)?.name || "附件")} · ${esc(allFileRoleLabels[raw.files.find((f) => f.id === fid)?.role] || "其他证明材料")}</button><br>`).join("")}</details>`,
       )
       .join("")}</div>`,
-    `${editable ? btn("编辑材料", "edit:" + r.id, true) : ""}${canUpdate ? btn("更新成果进展", "update:" + r.id) : ""}${r.effective ? btn("生成归档导出", "export-record:" + r.id) : ""}${r.status === "archived" ? btn("申请更正", "correct:" + r.id) : ""}${role === "manager" && ["pending", "returned"].includes(r.status) ? btn("调整复核教师", "reassign:" + r.id) : ""}<button class="btn" data-close>关闭</button>`,
+    `${ai?.student_action_required ? "" : editAction}${r.effective ? btn("生成归档导出", "export-record:" + r.id) : ""}${r.status === "archived" ? btn("申请更正", "correct:" + r.id) : ""}${role === "manager" && ["pending", "returned"].includes(r.status) ? btn("调整复核教师", "reassign:" + r.id) : ""}<button class="btn" data-close>关闭</button>`,
   );
   if (raw.annual_review) {
     $("#annual-review-detail").append(
@@ -1733,6 +1896,9 @@ async function showRecord(record) {
         isVisible: () => $("#dialog").open,
       }),
     );
+  }
+  if (["queued", "running"].includes(ai?.status)) {
+    followReview(record, ai, $("#dialog .material-review [role=status]"));
   }
   detailFiles = raw.files;
   $("#dialog").dataset.record = JSON.stringify({
@@ -2353,7 +2519,7 @@ async function action(raw) {
           )}</select></label><label class="full">已发布规则版本<select name="rule_id">${orderedRules
           .map(
             (r) =>
-              `<option value="${r.id}"${r.id === defaultRule ? " selected" : ""}>${esc(r.title)} · ${esc(r.id.slice(0, 8))}</option>`,
+              `<option value="${r.id}"${r.id === defaultRule ? " selected" : ""}>${esc(r.title)} · ${r.date ? esc(new Date(r.date).toLocaleString("zh-CN")) : "内置规则"}</option>`,
           )
           .join(
             "",
@@ -2542,7 +2708,7 @@ async function action(raw) {
       "发布年度报告规则新版本",
       field("规则名称", "title", "", "text", true) +
         area("材料要求与审核说明", "content") +
-        `<div class="full"><p>服务端必填校验字段</p><div class="checklist"><label><input type="checkbox" checked disabled>研究总结（始终必填）</label><label><input type="checkbox" name="required_fields" value="title" checked>材料标题</label><label><input type="checkbox" name="required_fields" value="plan">下一阶段计划</label></div></div>`,
+        `<div class="full"><p>提交时必填的内容</p><div class="checklist"><label><input type="checkbox" checked disabled>研究总结（始终必填）</label><label><input type="checkbox" name="required_fields" value="title" checked>材料标题</label><label><input type="checkbox" name="required_fields" value="plan">下一阶段计划</label></div></div>`,
       async (d) => {
         await post("/rules", {
           title: d.get("title"),
@@ -2557,7 +2723,7 @@ async function action(raw) {
     const r = state.rules.find((r) => r.id === arg);
     modal(
       r.title,
-      `<div class="callout">规则版本 ${esc(r.id)} · 必填字段 ${esc(r.requirements.required_fields.join("、"))}</div><p>${esc(r.content)}</p>`,
+      `<div class="callout">必填内容：${esc(r.requirements.required_fields.map((key) => ({ title: "材料标题", summary: "研究总结", plan: "下一阶段计划" })[key] || fieldLabels[key] || "其他材料信息").join("、"))}</div><p>${esc(r.content)}</p>`,
     );
   }
 }
@@ -2652,12 +2818,12 @@ function agentReviewView() {
   return (
     heading(
       "Agent 审核",
-      "材料解析 → 规则检查 → 证据核验 → 审核报告，全程保留版本与执行记录。",
+      "可查看材料版本和各次审核的执行记录。",
       btn("服务配置", "agent-config", false, "settings") +
         btn("刷新任务", "refresh", true, "history"),
     ) +
     (!capabilities.model_configured
-      ? '<div class="callout amber">Agent 服务待配置。材料和历史记录已保存在服务器；接口就绪后可逐项启动审核。既有规则检查不作为 Agent 审核结果。</div>'
+      ? '<div class="callout amber">材料和历史记录已保存。配置好 Agent 服务后，可逐项启动审核。已有的规则检查结果仅供参考，不能代替 Agent 审核结果。</div>'
       : '<div class="callout">Agent 审核通过后自动归档并更新学生画像；年度报告仅在学生主动申诉后进入审核待办。</div>') +
     `<section class="card"><div class="review-flow"><span>01 材料解析</span> → <span>02 规则与证据核验</span> → <span>03 Agent 报告</span> → <span>04 自动归档与画像更新</span></div><div class="toolbar"><input id="list-query" aria-label="筛选材料" placeholder="搜索学生或材料标题" value="${esc(query)}"><select id="status-filter" aria-label="任务状态"><option value="all">全部任务</option><option value="exceptions" ${filter === "exceptions" ? "selected" : ""}>仅机构异常</option>${[
       ["queued", "排队中"],
@@ -2735,14 +2901,14 @@ async function growthAction(a, arg, extra) {
   if (a === "growth-method") {
     modal(
       "材料观察的指标口径",
-      `<div class="callout">参考页的六类方向用于组织材料，不替代历史八维量表，也不计算隐性能力分。</div><p>雷达图展示每类方向的可追溯来源条数。年度报告中的研究总结/计划关联“年度目标”；论文状态与竞赛奖项关联“科研训练”；论文个人贡献与竞赛本人角色关联“课题与贡献”；学术交流的参会/作报告/展示海报关联“学术交流”，承担具体实践任务关联“实践落地”。其他方向由授权教师引用已归档字段原文添加观察记录。</p><p style="margin-top:14px">相同版本、字段和引用文字只计一次；更正后的旧版本仍可追溯，但不继续计入当前覆盖。学年仅使用任务或记录中明确填写的周期，未标注学年的材料不自动推断。</p><p style="margin-top:14px">归档月份分布仅表示有效记录的归档时间。它不表示科研能力提升，也不用于学生排名。</p>`,
+      `<div class="callout">参考页的六类方向用于组织材料，不替代历史八维量表，也不计算隐性能力分。</div><p>雷达图展示每类方向的可追溯来源条数。年度报告中的研究总结/计划关联“年度目标”；论文状态与竞赛奖项关联“科研训练”；论文个人贡献与竞赛本人角色关联“课题与贡献”；学术交流的参会/作报告/展示海报关联“学术交流”，承担具体实践任务关联“实践落地”。其他方向由授权教师引用归档材料中的原文添加观察记录。</p><p style="margin-top:14px">相同版本、字段和引用文字只计一次；更正后的旧版本仍可追溯，但不继续计入当前覆盖。学年仅使用任务或记录中明确填写的周期，未标注学年的材料不自动推断。</p><p style="margin-top:14px">归档月份分布仅表示有效记录的归档时间。它不表示科研能力提升，也不用于学生排名。</p>`,
     );
     return;
   }
   if (a === "warning-method") {
     modal(
       "自动预警规则",
-      `<div class="callout">规则版本 growth-alerts-1 · 只提示可核验事项，不判定学生能力或学业资格。</div><div class="evidence"><h4>材料与任务</h4><p>截止时间已过且没有正式提交：优先核验；未来 7 天内截止且未提交：提醒准备；材料退回或重开：提醒补正。</p></div><div class="evidence"><h4>Agent 审核</h4><p>当前版本的最新任务出现异常、无法判断、执行失败或取消时提示核验。Agent 尚未配置不会被解释为学生的问题。</p></div><div class="evidence"><h4>研究计划</h4><p>用户明确填写的目标/里程碑日期已过、状态仍为计划中时，提示沟通进展或调整安排。</p></div><p>同一来源版本只显示一个事项。条件消除后从待跟进队列移除，已有跟进历史仍保留。处理意见向学生和授权教师开放。</p>`,
+      `<div class="callout">成长提醒列出需要核实的事项，不能据此判定学生能力或学业资格。</div><div class="evidence"><h4>材料与任务</h4><p>已过截止时间仍未正式提交的任务，需优先核实。任务将在 7 天内截止且尚未提交时，系统会提醒学生准备材料。材料退回或重开时，系统会提醒学生补正。</p></div><div class="evidence"><h4>Agent 审核</h4><p>当前版本最近一次审核出现异常、无法得出结论、执行失败或被取消时，系统会提示核验。Agent 尚未配置的情况不归因于学生。</p></div><div class="evidence"><h4>研究计划</h4><p>研究目标或里程碑超过填写的日期后，若状态仍为“计划中”，系统会提醒师生沟通进展或调整安排。</p></div><p>同一来源的同一版本只显示一条提醒。触发条件消失后，提醒会从待跟进列表中移除，跟进记录仍会保留。学生和授权教师可查看处理意见。</p>`,
     );
     return;
   }
@@ -2750,7 +2916,7 @@ async function growthAction(a, arg, extra) {
     const d = current.dimensions.find((d) => d.key === arg);
     modal(
       d.label + " · 材料依据",
-      `<div class="callout">${esc(d.description)}。当前有 ${d.count} 条去重来源；暂无能力评分。</div>${d.evidence.map((ref) => `<div class="evidence"><h4>${esc(ref.title)}</h4><p>${ref.origin === "observation" ? "教师关联的观察依据" : "已归档材料字段"}</p><blockquote style="white-space:pre-wrap">${esc(ref.quote)}</blockquote><small>提交版本 ${esc(ref.version_id)} · 字段 ${esc(ref.field)}</small><br><button class="linkbtn" data-action="record:${ref.submission_id}">查看材料与原件 ↗</button></div>`).join("") || empty("尚未关联此方向的材料", "缺少材料不表示该项能力不足。")}`,
+      `<div class="callout">${esc(d.description)}。去除重复项后，共有 ${d.count} 条来源记录。暂无能力评分。</div>${d.evidence.map((ref) => `<div class="evidence"><h4>${esc(ref.title)}</h4><p>${ref.origin === "observation" ? "教师关联的观察依据" : "归档材料"}</p><blockquote style="white-space:pre-wrap">${esc(ref.quote)}</blockquote><small>引用自${esc(fieldLabels[ref.field] || "提交材料")}</small><br><button class="linkbtn" data-action="record:${ref.submission_id}">查看材料与原件 ↗</button></div>`).join("") || empty("尚未关联此方向的材料", "缺少材料不表示该项能力不足。")}`,
     );
     return;
   }
@@ -2802,7 +2968,7 @@ async function growthAction(a, arg, extra) {
     const dims = current.dimensions;
     formModal(
       names[arg],
-      `<div class="full callout">记录向该学生和授权教师开放；计划和反思不会自动变成已认定成果。</div>${field("记录标题", "title", "", "text", true)}${field("所属学年 / 周期", "period", growthPeriod || current.periods[0] || String(new Date().getFullYear()))}${["goal", "milestone"].includes(arg) ? '<label>计划完成日期（选填）<input name="due_date" type="date"></label>' : ""}${area(arg === "feedback" ? "具体反馈与下一步建议" : arg === "observation" ? "观察内容与关联理由" : "具体内容", "body")}<label class="full">材料观察方向${arg === "observation" ? "（必选）" : "（选填）"}<select name="dimension" ${arg === "observation" ? "required" : ""}><option value="">不关联方向</option>${dims.map((d) => `<option value="${d.key}">${esc(d.label)}</option>`).join("")}</select></label><label class="full">来源档案${arg === "observation" ? "（必选）" : "（选填）"}<select id="growth-source" name="source_submission_id" ${arg === "observation" ? "required" : ""}><option value="">不关联档案</option>${current.sources.map((s) => `<option value="${s.submission_id}">${esc(s.title)} · V${s.number}</option>`).join("")}</select></label><div class="full" id="growth-source-fields"></div>`,
+      `<div class="full callout">该学生和授权教师可查看记录。计划和反思不会自动认定为成果。</div>${field("记录标题", "title", "", "text", true)}${field("所属学年 / 周期", "period", growthPeriod || current.periods[0] || String(new Date().getFullYear()))}${["goal", "milestone"].includes(arg) ? '<label>计划完成日期（选填）<input name="due_date" type="date"></label>' : ""}${area(arg === "feedback" ? "具体反馈与下一步建议" : arg === "observation" ? "观察内容与关联理由" : "具体内容", "body")}<label class="full">材料观察方向${arg === "observation" ? "（必选）" : "（选填）"}<select name="dimension" ${arg === "observation" ? "required" : ""}><option value="">不关联方向</option>${dims.map((d) => `<option value="${d.key}">${esc(d.label)}</option>`).join("")}</select></label><label class="full">来源档案${arg === "observation" ? "（必选）" : "（选填）"}<select id="growth-source" name="source_submission_id" ${arg === "observation" ? "required" : ""}><option value="">不关联档案</option>${current.sources.map((s) => `<option value="${s.submission_id}">${esc(s.title)} · V${s.number}</option>`).join("")}</select></label><div class="full" id="growth-source-fields"></div>`,
       async (d) => {
         const body = {
           kind: arg,
@@ -2831,7 +2997,7 @@ async function growthAction(a, arg, extra) {
       const fields = Object.entries(source.form).filter(
         ([k, v]) => typeof v === "string" && v.trim(),
       );
-      box.innerHTML = `<label style="display:block;margin-bottom:10px">引用字段<select id="growth-source-field" name="source_field" style="width:100%;margin-top:8px">${fields.map(([k, v]) => `<option value="${esc(k)}">${esc(fieldLabels[k] || { title: "标题", summary: "研究总结", plan: "下一阶段计划" }[k] || k)}</option>`).join("")}</select></label><label>原文摘录（须与所选字段原文一致）<textarea id="growth-source-quote" name="source_quote" required style="width:100%;margin-top:8px">${esc(fields[0]?.[1].slice(0, 4000) || "")}</textarea></label>`;
+      box.innerHTML = `<label style="display:block;margin-bottom:10px">引用内容<select id="growth-source-field" name="source_field" style="width:100%;margin-top:8px">${fields.map(([k, v]) => `<option value="${esc(k)}">${esc(fieldLabels[k] || { title: "标题", summary: "研究总结", plan: "下一阶段计划" }[k] || "其他材料信息")}</option>`).join("")}</select></label><label>原文摘录（须与所选字段原文一致）<textarea id="growth-source-quote" name="source_quote" required style="width:100%;margin-top:8px">${esc(fields[0]?.[1].slice(0, 4000) || "")}</textarea></label>`;
       $("#growth-source-field").onchange = (e) => {
         $("#growth-source-quote").value = source.form[e.target.value].slice(
           0,
@@ -2852,7 +3018,7 @@ async function growthAction(a, arg, extra) {
       dismissed: "已排除",
       cleared: "条件已消除",
     };
-    const body = `<div class="callout ${w.active ? "amber" : ""}">${esc(student(w.student).name)} · ${statusText[w.status]}<br>${esc(w.text)}</div><p class="muted">来源规则 ${esc(w.rule_version)} · 当前条件${w.active ? "仍存在" : "已消除"}</p><div class="actions" style="margin:15px 0">${btn("查看来源依据", "growth-warning-source:" + w.id)}</div><h3 style="margin:20px 0 12px">跟进历史</h3>${w.history.map((h) => `<div class="evidence"><h4>${statusText[h.status]} · ${esc(h.actor)}</h4><p style="white-space:pre-wrap">${esc(h.note)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("") || '<p class="muted">尚未记录跟进。</p>'}`;
+    const body = `<div class="callout ${w.active ? "amber" : ""}">${esc(student(w.student).name)} · ${statusText[w.status]}<br>${esc(w.text)}</div><p class="muted">${w.active ? "这条提醒仍然有效。" : "触发这条提醒的情况已消除。"}</p><div class="actions" style="margin:15px 0">${btn("查看来源依据", "growth-warning-source:" + w.id)}</div><h3 style="margin:20px 0 12px">跟进历史</h3>${w.history.map((h) => `<div class="evidence"><h4>${statusText[h.status]} · ${esc(h.actor)}</h4><p style="white-space:pre-wrap">${esc(h.note)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("") || '<p class="muted">暂无跟进记录。</p>'}`;
     if (role === "student" || !w.active) {
       modal(w.title, body);
       return;
