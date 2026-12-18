@@ -239,8 +239,8 @@ export async function editAssessment(raw, c) {
             "沿用年度报告八项指标和四套权重模板。上传年度报告内容即可；AI写作只做风险提示，不计分。",
           )
     }
-    <h3>报告与附件</h3><p>PDF / DOCX / JPG / PNG，每份不超过50 MB。扫描件无法识别时须人工查看原件。</p>
-    <input type="file" id="assessment-upload" accept=".pdf,.docx,.jpg,.jpeg,.png" multiple aria-label="上传评审附件"><div id="assessment-files"></div>
+    <h3>报告与附件</h3><p id="assessment-upload-rules">PDF / DOCX / JPG / PNG，每份不超过50 MB。扫描件无法识别时须人工查看原件。</p>
+    <button type="button" class="btn" id="assessment-upload-trigger" aria-describedby="assessment-upload-rules">上传评审附件</button><input type="file" id="assessment-upload" accept=".pdf,.docx,.jpg,.jpeg,.png" multiple hidden aria-label="上传评审附件"><div id="assessment-files"></div>
     <h3>关联本人已有成果（可选）</h3><div class="checklist">${refs.map((r) => `<label><input name="reference_ids" type="checkbox" value="${e(r.id)}" ${(raw.draft.reference_ids || []).includes(r.id) ? "checked" : ""}>${e(r.title)}</label>`).join("") || "暂无可引用成果"}</div>
     <p class="muted">关联成果仅供核对来源，系统不会将其重复计入奖学金论文列表。</p>
     <div class="actions"><button class="btn" type="submit" value="save" formnovalidate>保存草稿</button><button class="btn primary" type="submit" value="submit">正式提交</button></div></form>`,
@@ -262,6 +262,10 @@ export async function editAssessment(raw, c) {
     if (file && !busy) {
       files = files.filter((x) => x.id !== file.dataset.removeFile);
       showFiles();
+    }
+    if (event.target.closest("#assessment-upload-trigger") && !busy) {
+      const uploadInput = root.querySelector("#assessment-upload");
+      if (uploadInput && !uploadInput.disabled) uploadInput.click();
     }
     if (event.target.id === "add-assessment-paper" && !busy) {
       if (root.querySelectorAll("[data-paper]").length >= 50)

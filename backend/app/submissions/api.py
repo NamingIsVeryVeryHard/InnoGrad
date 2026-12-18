@@ -34,6 +34,7 @@ from ..db import (
     AIJob,
     AnnualReview,
     Assignment,
+    AttachmentAnalysis,
     ExportJob,
     File,
     Outbox,
@@ -45,8 +46,10 @@ from ..db import (
     uid,
 )
 from . import annual, commands
+from .attachment_analysis import normalize_candidates, suggest_kind
 from .commands import cas
 from .forms import (
+    ACHIEVEMENT_KINDS,
     AttachmentRole,
     SubmissionKind,
     normalize_file_roles,
@@ -250,6 +253,7 @@ async def upload(
     ident: str,
     request: Request,
     file: UploadFile = Upload(...),
+    use_agent: bool = False,
     user=Depends(authenticated),
     session=Depends(get_session),
 ):
@@ -299,11 +303,45 @@ async def upload(
     session.add(row)
     audit(session, user, "file.uploaded", row.id)
     try:
+        if sub.kind in ACHIEVEMENT_KINDS:
+            session.flush()
+            session.add(
+                AttachmentAnalysis(
+                    file_id=row.id, use_agent=use_agent and sub.kind == "paper"
+                )
+            )
         session.commit()
     except Exception:
         path.unlink(missing_ok=True)
         raise
     return {"id": row.id, "name": row.name, "status": row.status, "size": row.size}
+
+
+@router.get("/api/v1/files/{ident}/analysis")
+def attachment_analysis(
+    ident: str,
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, object]:
+    result = session.scalar(
+        select(AttachmentAnalysis)
+        .join(File)
+        .join(Submission, Submission.id == File.submission_id)
+        .where(
+            File.id == ident, File.owner_id == user.id, Submission.student_id == user.id
+        )
+    )
+    if result is None:
+        error(404, "没有可用的附件解析结果")
+    return {
+        "file_id": result.file_id,
+        "status": result.status,
+        "error": result.error,
+        "suggested_kind": (
+            suggest_kind(result.blocks) if result.status == "ready" else None
+        ),
+        "candidates": normalize_candidates(result.candidates),
+    }
 
 
 @router.get("/api/v1/files/{ident}/download")

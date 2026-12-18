@@ -1,22 +1,23 @@
 from __future__ import annotations
 
-from io import BytesIO
 import hashlib
-from pathlib import Path
 import re
 import tempfile
 import time
-from typing import Any
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Mapping, Sequence
+from io import BytesIO
+from pathlib import Path
+from typing import Any, cast
 
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pypdf import PdfReader
 
 from ..ocr import client as document_ocr
 from ..ocr import mineru
 from ..ocr.tesseract import recognize_page
 from .facts import PipelineError
-
 
 _UUID_TEXT = re.compile(
     r"\b(?:[0-9a-f]\s*){8}-\s*(?:(?:[0-9a-f]\s*){4}-\s*){3}"
@@ -37,8 +38,13 @@ def parse_pdf(
     if reader.is_encrypted or len(reader.pages) < 1 or len(reader.pages) > 40:
         raise PipelineError("PDF 页数必须为 1—40，且不能加密")
     deadline = time.monotonic() + document_ocr.OCR_BUDGET_SECONDS
-    remote = mineru.extract_pages(pdf, "application/pdf", len(reader.pages),
-                                  document_ocr.OCR_BUDGET_SECONDS, force_ocr=force_ocr)
+    remote = mineru.extract_pages(
+        pdf,
+        "application/pdf",
+        len(reader.pages),
+        document_ocr.OCR_BUDGET_SECONDS,
+        force_ocr=force_ocr,
+    )
     native_pages = {}
     for number, page in enumerate(reader.pages, 1):
         if number in remote:
@@ -47,15 +53,23 @@ def parse_pdf(
             native_pages[number] = (page.extract_text() or "").strip()
         except Exception:
             native_pages[number] = ""
-    local_pages = [number for number, text in native_pages.items() if force_ocr or len(text) < 40]
+    local_pages = [
+        number for number, text in native_pages.items() if force_ocr or len(text) < 40
+    ]
     rapid = {}
     if local_pages and document_ocr.ocr_available():
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "material.pdf"
             path.write_bytes(pdf)
             try:
-                results = document_ocr.recognize(path, local_pages, timeout=max(0, deadline - time.monotonic()))
-                rapid = {page["page_number"]: page for page in results if page["text"].strip()}
+                results = document_ocr.recognize(
+                    path, local_pages, timeout=max(0, deadline - time.monotonic())
+                )
+                rapid = {
+                    page["page_number"]: page
+                    for page in results
+                    if page["text"].strip()
+                }
             except document_ocr.DocumentTextError:
                 pass
     pages: list[dict[str, Any]] = []
@@ -130,7 +144,9 @@ def parse_file(meta, root, ocr_timeout=document_ocr.OCR_BUDGET_SECONDS, progress
                 if progress:
                     progress("ocr", file_id=meta["id"], pages=len(scanned_pages))
                 results = document_ocr.recognize(
-                    Path(root) / meta["storage_key"], scanned_pages, timeout=max(0, deadline - time.monotonic())
+                    Path(root) / meta["storage_key"],
+                    scanned_pages,
+                    timeout=max(0, deadline - time.monotonic()),
                 )
                 by_page = {r["page_number"]: r for r in results}
                 for number in scanned_pages:
@@ -195,7 +211,8 @@ def parse_file(meta, root, ocr_timeout=document_ocr.OCR_BUDGET_SECONDS, progress
             if progress:
                 progress("ocr", file_id=meta["id"], pages=1)
             result = document_ocr.recognize(
-                Path(root) / meta["storage_key"], timeout=max(0, deadline - time.monotonic())
+                Path(root) / meta["storage_key"],
+                timeout=max(0, deadline - time.monotonic()),
             )[0]
             if len(re.sub(r"\W", "", result["text"])) >= 8:
                 blocks.append(
@@ -230,3 +247,98 @@ def _mineru_block(file_id, number, text):
         "text": text,
         "parser": mineru.PARSER_VERSION,
     }
+
+
+class AttachmentText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str
+    page_number: int | None = Field(ge=1)
+    paragraph_id: str | None = Field(min_length=1)
+    file_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    parser: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    ocr_confidence: float | None = Field(
+        default=None, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+    ocr_enhanced: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reusable: bool = False
+
+
+class _FileMeta(BaseModel):
+    id: str = Field(min_length=1)
+    sha256: str = Field(min_length=1)
+    storage_key: str = Field(min_length=1)
+
+
+_ATTACHMENT_TEXT_LIST = TypeAdapter(list[AttachmentText])
+
+
+def attachment_text(meta: dict[str, str], root: str | Path) -> list[AttachmentText]:
+    """Parse an attachment and mark complete, warning-free blocks reusable."""
+    blocks, limitations = cast(
+        tuple[list[dict[str, Any]], list[str]], parse_file(meta, root)
+    )
+    reusable = not limitations
+    return _ATTACHMENT_TEXT_LIST.validate_python(
+        [
+            {
+                **block,
+                "sha256": meta["sha256"] if reusable else None,
+                "reusable": reusable,
+            }
+            for block in blocks
+        ]
+    )
+
+
+def _is_reusable_block(
+    block: AttachmentText, file_id: str, expected_sha256: str
+) -> bool:
+    if (
+        not block.reusable
+        or block.file_id != file_id
+        or block.sha256 != expected_sha256
+        or not block.text.strip()
+        or (block.page_number is None and block.paragraph_id is None)
+    ):
+        return False
+    if block.ocr_confidence is not None:
+        return (
+            block.ocr_confidence >= 0.85
+            and block.ocr_enhanced is not None
+            and block.parser is not None
+        )
+    return block.ocr_enhanced is None
+
+
+def reusable_blocks(
+    meta: Any,
+    root: Any,
+    cached_by_file: Mapping[str, Sequence[object]] | None,
+) -> list[dict[str, object]] | None:
+    """Return verified parse_file-shaped blocks if cached blocks are complete and intact."""
+    if not cached_by_file or not isinstance(root, (str, Path)):
+        return None
+    try:
+        file_meta = _FileMeta.model_validate(meta, strict=True)
+    except ValidationError:
+        return None
+    cached = cached_by_file.get(file_meta.id)
+    if not cached:
+        return None
+    try:
+        validated = _ATTACHMENT_TEXT_LIST.validate_python(cached, strict=True)
+    except ValidationError:
+        return None
+    if not validated or not all(
+        _is_reusable_block(block, file_meta.id, file_meta.sha256) for block in validated
+    ):
+        return None
+    data = (Path(root) / file_meta.storage_key).read_bytes()
+    if hashlib.sha256(data).hexdigest() != file_meta.sha256:
+        raise ValueError("附件完整性检查失败")
+    return [block.model_dump(exclude={"sha256", "reusable"}) for block in validated]

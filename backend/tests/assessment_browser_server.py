@@ -20,6 +20,7 @@ def main():
     from app.db import Base
     from app.seed import seed
     from app.worker import drain
+    from app.submissions.attachment_analysis import run_analysis
 
     with tempfile.TemporaryDirectory(prefix="innograd-assessment-browser-") as directory:
         root = Path(directory)
@@ -35,6 +36,7 @@ def main():
         def worker():
             while not stopping.wait(.2):
                 drain(app.state.sessions)
+                run_analysis(app.state.sessions, app.state.file_root)
 
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()

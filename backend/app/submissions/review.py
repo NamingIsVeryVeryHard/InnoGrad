@@ -2,12 +2,13 @@
 
 import re
 import time
-from typing import Any, Literal
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..assessments.rules import ASSESSMENT_KINDS
-from ..materials.parsing import parse_file
+from ..materials.parsing import parse_file, reusable_blocks
 from ..model_client.requests import (
     NATIVE_REVIEW_MODES,
     SEMANTIC_REVIEW_MODES,
@@ -745,7 +746,20 @@ def _at_location(block, location):
     )
 
 
+CACHED_BLOCKS_KEY = "_cached_blocks"
+
+
+def _pop_cached_blocks(pack: Any) -> Mapping[str, Sequence[object]] | None:
+    if not isinstance(pack, dict) or CACHED_BLOCKS_KEY not in pack:
+        return None
+    cached = cast(dict[str, Any], pack).pop(CACHED_BLOCKS_KEY)
+    if isinstance(cached, Mapping):
+        return cast(Mapping[str, Sequence[object]], cached)
+    return None
+
+
 def analyze(pack, config, root, progress=None):
+    cached_blocks = _pop_cached_blocks(pack)
     snapshot = pack["snapshot"]
     kind = pack.get("kind") or snapshot["requirements"].get("kind")
     is_assessment = snapshot["requirements"].get("kind") in ASSESSMENT_KINDS
@@ -765,12 +779,18 @@ def analyze(pack, config, root, progress=None):
         try:
             if progress:
                 progress("parsing", file_id=meta["id"])
-            extracted, problems = parse_file(
-                meta,
-                root,
-                ocr_timeout=max(0, ocr_deadline - time.monotonic()),
-                progress=progress,
+            cached = (
+                reusable_blocks(meta, root, cached_blocks) if cached_blocks else None
             )
+            if cached is not None:
+                extracted, problems = cached, []
+            else:
+                extracted, problems = parse_file(
+                    meta,
+                    root,
+                    ocr_timeout=max(0, ocr_deadline - time.monotonic()),
+                    progress=progress,
+                )
             blocks.extend(extracted)
             limitations.extend(f"{meta['name']}: {p}" for p in problems)
         except Exception:
@@ -831,7 +851,9 @@ def analyze(pack, config, root, progress=None):
                 if config["mode"] in ("pi", "dsh"):
                     fields["evidence"]["items"] = {"$ref": "#/$defs/_SourceSelection"}
                     selection = output_schema["$defs"]["_SourceSelection"]
-                    selection["properties"] = {"source_id": selection["properties"]["source_id"]}
+                    selection["properties"] = {
+                        "source_id": selection["properties"]["source_id"]
+                    }
                     output_schema["$defs"].pop("Evidence")
         else:
             batches = review_batches(blocks, part_limit=4000 if native else 60000)

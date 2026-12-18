@@ -47,6 +47,10 @@ import {
   renderAnnualOperations,
   renderAnnualReview,
 } from "../annual-review.js";
+import {
+  ACHIEVEMENT_KINDS,
+  createAttachmentAnalysis,
+} from "./attachment-analysis.js";
 const $ = (s) => document.querySelector(s),
   esc = (v) =>
     String(v ?? "").replace(
@@ -261,7 +265,8 @@ let refreshSeq = 0,
   recordSeq = 0,
   connectionLost = false,
   autoPollTick = 0,
-  lastRenderKey = "";
+  lastRenderKey = "",
+  activeEditCleanup = null;
 let page = location.hash.slice(1) || "dashboard",
   filter = "all",
   subFilter = "all",
@@ -1397,6 +1402,8 @@ function assessmentContext() {
   };
 }
 function modal(title, body, foot = "") {
+  activeEditCleanup?.();
+  activeEditCleanup = null;
   const d = $("#dialog");
   recordSeq++;
   delete d.dataset.record;
@@ -2421,7 +2428,7 @@ async function editRecord(record) {
     : isProject
       ? renderResearchProjectFields(form, files, esc)
       : isPaper
-        ? field("材料标题", "title", form.title || "", "text", true) +
+        ? field("论文题目", "title", form.title || "", "text", true) +
           `<label>论文状态<select name="publication_status">${[
             ["submitted", "已投稿"],
             ["accepted", "已录用"],
@@ -2500,15 +2507,32 @@ async function editRecord(record) {
                   )
                   .join("") || "<small>暂无可引用成果</small>"
               }</div></div>`;
-  const uploadPrompt = isProject
-    ? "证明或关联附件（选填，PDF / DOCX / JPG / PNG，单份 ≤ 50 MB）"
+  const uploadMeta = isProject
+    ? {
+        title: "证明或关联附件（选填）",
+        hint: "支持拖放或点击选择 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
+      }
     : isSoftware
-      ? "证明材料（已登记时需上传登记证书或证明附件，单份 ≤ 50 MB）"
+      ? {
+          title: "证明材料",
+          hint: "已登记时需上传登记证书或证明附件 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
+        }
       : isCompetition
-        ? "证明材料（获奖证书 PDF / DOCX / JPG / PNG，与公示链接至少提供一项，单份 ≤ 50 MB）"
+        ? {
+            title: "证明材料",
+            hint: "获奖证书与公示链接至少提供一项 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
+          }
         : isExchange
-          ? "参与证明材料（参会 / 报告 / 海报 / 实践任务证明，PDF / DOCX / JPG / PNG，单份 ≤ 50 MB）"
-          : "证明材料（PDF / DOCX / JPG / PNG，单份 ≤ 50 MB）";
+          ? {
+              title: "参与证明材料",
+              hint: "参会 / 报告 / 海报 / 实践任务证明 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
+            }
+          : {
+              title: "证明材料",
+              hint: "支持拖放或点击选择 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
+            };
+  const uploadIconSvg =
+    '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13V4"/><path d="M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.25A1.25 1.25 0 0 0 5.25 16h9.5A1.25 1.25 0 0 0 16 14.75V13.5"/></svg>';
   const review = raw.annual_review;
   const openIssues =
     review?.issues.filter((issue) =>
@@ -2517,11 +2541,61 @@ async function editRecord(record) {
   const supplementFields = openIssues.length
     ? `<label class="full">新版回应的疑点（选填）<select name="supplement_issue_id"><option value="">不附说明</option>${openIssues.map((issue) => `<option value="${esc(issue.id)}">${esc(annualIssueName(issue))}</option>`).join("")}</select></label>${area("新版补证说明", "supplement_note", "", false)}`
     : "";
+  const isAchievement = ACHIEVEMENT_KINDS.has(raw.kind);
+  const uploadControl = isPaper
+    ? `<section class="full paper-upload-card" id="upload-dropzone" aria-label="上传论文并自动填写"><input type="file" id="attachments" class="upload-native-input" multiple accept=".pdf,.docx,.jpg,.jpeg,.png" tabindex="-1"><div class="paper-upload-main"><div class="paper-upload-copy"><h3 class="paper-upload-title">上传论文，自动填写</h3><p class="paper-upload-desc">可填写题目、期刊或会议、作者和 DOI。也可直接手填。</p><p class="paper-upload-meta">支持拖放或点击选择 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB</p></div><div class="paper-upload-actions"><button type="button" class="btn primary upload-trigger" data-upload-trigger>${uploadIconSvg}<span>上传论文</span></button></div></div><label class="analysis-consent paper-upload-consent"><input type="checkbox" id="attachment-use-agent"><span>允许将附件中的部分文字发给 AI，辅助识别（可选）</span></label><div class="paper-upload-status" id="paper-upload-status" hidden><span class="paper-upload-status-text" id="paper-upload-status-text"></span><button type="button" class="linkbtn paper-upload-jump" data-jump-analysis>核对识别结果</button></div><div class="attached-list" id="attached"></div></section>`
+    : `<div class="full upload-field" id="upload-dropzone"><input type="file" id="attachments" class="upload-native-input" multiple accept=".pdf,.docx,.jpg,.jpeg,.png" tabindex="-1"><div class="upload-field-bar"><div class="upload-field-copy"><strong class="upload-field-title">${esc(uploadMeta.title)}</strong><p class="upload-field-hint">${esc(uploadMeta.hint)}</p></div><button type="button" class="btn upload-trigger" data-upload-trigger>${uploadIconSvg}<span>选择附件</span></button></div><div class="attached-list" id="attached"></div></div>`;
+  const analysisPanel = isAchievement
+    ? '<section class="full attachment-analysis" id="attachment-analysis" aria-label="附件解析与核对" aria-live="polite"></section>'
+    : "";
   modal(
     "编辑" + (KIND_LABELS[raw.kind] || "材料"),
-    `<form id="edit-form"><div class="form-grid">${formBody}${supplementFields}<label class="full">${uploadPrompt}<input type="file" id="attachments" multiple accept=".pdf,.docx,.jpg,.jpeg,.png"></label><div class="full" id="attached"></div></div><div class="actions" style="justify-content:flex-end;margin-top:22px"><button type="button" class="btn" data-close>取消</button><button class="btn" value="draft" formnovalidate>保存草稿</button><button class="btn primary" value="submit">${review ? "提交新版并复审" : "确认并提交"}</button></div></form>`,
+    `<form id="edit-form"><div class="form-grid">${isPaper ? `${uploadControl}${formBody}${supplementFields}${analysisPanel}` : `${formBody}${supplementFields}${uploadControl}${analysisPanel}`}</div><div class="actions" style="justify-content:flex-end;margin-top:22px"><button type="button" class="btn" data-close>取消</button><button class="btn" value="draft" formnovalidate>保存草稿</button><button class="btn primary" value="submit">${review ? "提交新版并复审" : "确认并提交"}</button></div></form>`,
   );
   const editFormEl = $("#edit-form");
+  let latestAnalysisState = null;
+  const syncPaperUploadStatus = (analysisState = latestAnalysisState) => {
+    if (!isPaper) return;
+    latestAnalysisState = analysisState;
+    const statusBar = editFormEl.querySelector("#paper-upload-status");
+    const statusText = editFormEl.querySelector("#paper-upload-status-text");
+    const jumpBtn = editFormEl.querySelector("[data-jump-analysis]");
+    if (!statusBar || !statusText) return;
+    if (uploading) {
+      statusBar.hidden = false;
+      statusBar.classList.remove("is-warn");
+      statusText.textContent = "正在上传论文附件…";
+      if (jumpBtn) jumpBtn.hidden = true;
+      return;
+    }
+    if (!files.length) {
+      statusBar.hidden = true;
+      statusBar.classList.remove("is-warn");
+      statusText.textContent = "";
+      return;
+    }
+    const hasWarn = Boolean(
+      analysisState?.conflictCount || analysisState?.failedCount,
+    );
+    statusBar.hidden = false;
+    statusBar.classList.toggle("is-warn", hasWarn);
+    statusText.textContent = `已上传 ${files.length} 份 · ${analysisState?.summary || "附件已解析"}`;
+    if (jumpBtn) jumpBtn.hidden = false;
+  };
+  const attachmentAnalysis = isAchievement
+    ? createAttachmentAnalysis({
+        form: editFormEl,
+        panel: $("#attachment-analysis"),
+        fileInput: $("#attachments"),
+        kind: raw.kind,
+        api,
+        esc,
+        getFiles: () => files,
+        onStateChange: isPaper ? syncPaperUploadStatus : undefined,
+      })
+    : null;
+  if (attachmentAnalysis)
+    activeEditCleanup = () => attachmentAnalysis.destroy();
   if (isSoftware) bindSoftwareCopyrightForm(editFormEl);
   if (isProject) bindResearchProjectForm(editFormEl, () => files, esc);
   const syncCompetitionHints = () => {
@@ -2555,7 +2629,7 @@ async function editRecord(record) {
               : "请至少上传一份获奖证书附件，或填写有效的公示链接";
     }
   };
-  const renderFiles = () => {
+  const renderFiles = (uploadedIds = []) => {
     const fallbackRole = defaultFileRole();
     $("#attached").innerHTML = files
       .map((f) => {
@@ -2593,6 +2667,7 @@ async function editRecord(record) {
       );
     if (isProject) syncResearchProjectFileOptions(editFormEl, files, esc);
     syncCompetitionHints();
+    attachmentAnalysis?.syncFiles({ uploadedIds });
   };
   const syncExchangeMode = () => {
     if (!isExchange) return;
@@ -2647,31 +2722,101 @@ async function editRecord(record) {
       });
   }
   renderFiles();
-  $("#attachments").onchange = async (e) => {
+  const attachmentInput = editFormEl.querySelector("#attachments");
+  const uploadDropzone = editFormEl.querySelector("#upload-dropzone");
+  const uploadTrigger = editFormEl.querySelector("[data-upload-trigger]");
+  const jumpAnalysisBtn = editFormEl.querySelector("[data-jump-analysis]");
+  const uploadSelectedFiles = async (selectedFiles) => {
+    const incoming = Array.from(selectedFiles || []);
+    if (uploading || !incoming.length) return;
+    const replaceId = attachmentInput.dataset.replace;
+    delete attachmentInput.dataset.replace;
+    attachmentInput.disabled = true;
     uploading = true;
-    const buttons = $("#edit-form").querySelectorAll("button");
+    uploadDropzone?.classList.add("is-uploading");
+    const agentCheckbox = editFormEl.querySelector("#attachment-use-agent");
+    if (agentCheckbox) agentCheckbox.disabled = true;
+    const buttons = editFormEl.querySelectorAll("button");
     buttons.forEach((b) => (b.disabled = true));
+    syncPaperUploadStatus();
+    const uploadedIds = [];
     try {
-      for (const f of e.target.files) {
+      const useAgent = isPaper && Boolean(agentCheckbox?.checked);
+      const uploadPath =
+        "/submissions/" +
+        raw.id +
+        "/files" +
+        (useAgent ? "?use_agent=true" : "");
+      for (const f of incoming) {
         const data = new FormData();
         data.append("file", f);
-        files.push(
-          await api("/submissions/" + raw.id + "/files", {
-            method: "POST",
-            body: data,
-          }),
-        );
+        const uploaded = await api(uploadPath, { method: "POST", body: data });
+        if (!editFormEl.isConnected) return;
+        if (replaceId) files = files.filter((file) => file.id !== replaceId);
+        files.push(uploaded);
+        uploadedIds.push(uploaded.id);
       }
-      toast("上传完成，请保存草稿或正式提交");
+      if (!isPaper) toast("上传完成，请保存草稿或正式提交");
     } catch (e) {
       showError(e);
     } finally {
       uploading = false;
-      e.target.value = "";
+      attachmentInput.disabled = false;
+      attachmentInput.value = "";
+      uploadDropzone?.classList.remove("is-uploading");
+      if (agentCheckbox) agentCheckbox.disabled = false;
       buttons.forEach((b) => (b.disabled = false));
-      renderFiles();
+      if (editFormEl.isConnected) {
+        renderFiles(uploadedIds);
+        syncPaperUploadStatus();
+      }
     }
   };
+  uploadTrigger?.addEventListener("click", () => {
+    if (uploading) return;
+    delete attachmentInput.dataset.replace;
+    attachmentInput.click();
+  });
+  jumpAnalysisBtn?.addEventListener("click", () => {
+    const panelEl = editFormEl.querySelector("#attachment-analysis");
+    if (!panelEl) return;
+    panelEl.setAttribute("tabindex", "-1");
+    panelEl.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    panelEl.focus?.({ preventScroll: true });
+  });
+  if (uploadDropzone) {
+    const setDragState = (active) => {
+      uploadDropzone.classList.toggle(
+        "is-dragover",
+        Boolean(active && !uploading),
+      );
+    };
+    uploadDropzone.addEventListener("dragenter", (event) => {
+      event.preventDefault();
+      if (uploading) return;
+      setDragState(true);
+    });
+    uploadDropzone.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      if (uploading) return;
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      setDragState(true);
+    });
+    uploadDropzone.addEventListener("dragleave", (event) => {
+      if (!uploadDropzone.contains(event.relatedTarget)) setDragState(false);
+    });
+    uploadDropzone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      setDragState(false);
+      if (uploading) return;
+      const dropped = event.dataTransfer?.files;
+      if (!dropped?.length) return;
+      delete attachmentInput.dataset.replace;
+      uploadSelectedFiles(dropped);
+    });
+  }
+  attachmentInput.oncancel = () => delete attachmentInput.dataset.replace;
+  attachmentInput.onchange = (e) => uploadSelectedFiles(e.target.files);
   $("#edit-form").onsubmit = async (e) => {
     e.preventDefault();
     if (uploading) return;
@@ -3555,6 +3700,8 @@ window.addEventListener("hashchange", () => {
   }
 });
 $("#dialog")?.addEventListener("close", () => {
+  activeEditCleanup?.();
+  activeEditCleanup = null;
   recordSeq++;
   delete $("#dialog").dataset.record;
 });

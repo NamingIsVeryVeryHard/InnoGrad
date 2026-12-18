@@ -125,6 +125,18 @@ class File(Base):
     status: Mapped[str] = mapped_column(String(30), default="ready")
 
 
+class AttachmentAnalysis(Base):
+    __tablename__ = "attachment_analyses"
+    file_id: Mapped[str] = mapped_column(ForeignKey("files.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    lease_until: Mapped[str | None] = mapped_column(String(40))
+    use_agent: Mapped[bool] = mapped_column(default=False)
+    blocks: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    candidates: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
 class Decision(Base):
     __tablename__ = "review_decisions"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
