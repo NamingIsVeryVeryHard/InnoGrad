@@ -235,6 +235,7 @@ export { enumLabels, fieldLabels };
 const reviewLabels = {
   ...fieldLabels,
   ATTACHMENT_READABILITY: "附件可读性",
+  MATERIAL_EVIDENCE: "证明材料",
   FORM_COMPLETENESS: "必填信息",
   paper_title: "论文标题",
   authors_order: "作者顺序",
@@ -274,6 +275,23 @@ export function reviewName(id) {
     "",
   );
   return Object.hasOwn(reviewLabels, field) ? reviewLabels[field] : "材料核对";
+}
+
+export function reviewOpinion(decision) {
+  if (decision.actor_type !== "agent") return decision.opinion;
+  if (
+    decision.outcome === "approved" &&
+    decision.opinion.startsWith("Agent 审核通过")
+  )
+    return "材料检查完整，审核依据可查。";
+  const text = decision.opinion
+    .replace(/^Agent 材料审核退回补正[^\n]*\n/, "")
+    .replace(
+      /^(\[(?:不符合|无法判断|存在限制)\]) ([A-Za-z0-9_]+)/gm,
+      (_, label, rule) => label + " " + reviewName(rule),
+    )
+    .replaceAll("Agent 审核详情", "审核详情");
+  return reviewText(text);
 }
 
 export const jobLabels = {

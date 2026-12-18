@@ -21,11 +21,7 @@ export function renderGrowth(c) {
   const actions = `<select id="portrait-student" aria-label="选择画像学生">${state.students.map((x) => `<option value="${x.id}" ${x.id === sid ? "selected" : ""}>${e(x.name)}</option>`).join("")}</select><select id="growth-period" aria-label="画像学年"><option value="">全部记录</option>${(g?.periods || []).map((p) => `<option value="${e(p)}" ${period === p ? "selected" : ""}>${e(p)}</option>`).join("")}</select>${btn("导出画像", "export:portrait", false, "download")}`;
   let html =
     `<section class="campus-career-hero"><h1>${role === "student" ? "我的学业生涯" : "学生学业生涯"}</h1><p>研究生成长画像 · 每一步积累都有据可循</p></section>` +
-    heading(
-      "研究成长画像",
-      "查看研究进展、相关材料和阶段反馈。",
-      actions,
-    )
+    heading("研究成长画像", "查看研究进展、相关材料和阶段反馈。", actions)
       .replace("<h1>", "<h2>")
       .replace("</h1>", "</h2>");
   if (role !== "student")
@@ -182,6 +178,43 @@ export function renderCohort(c) {
   return `<section class="card"><div class="card-head"><div><h2>培养范围内的材料概览</h2><p>${o.items.length} 位学生 · ${o.items.filter((s) => s.coverage).length} 位有可追溯材料 · 不展示正式排名</p></div></div><div class="toolbar"><input id="list-query" value="${e(query)}" placeholder="搜索学生姓名" aria-label="搜索画像学生">${btn("查询", "search-list", false, "search")}</div><div class="table-wrap"><table class="cohort-table"><thead><tr><th>学生</th>${o.dimensions.map((d) => `<th>${e(d.label)}</th>`).join("")}<th>待跟进</th><th></th></tr></thead><tbody>${rows.map((s) => `<tr><td><strong>${e(s.name)}</strong><small style="display:block;margin-top:6px">${s.counts.archives} 份有效档案</small></td>${s.dimensions.map((d) => `<td><span class="coverage-cell ${d.count ? "has-evidence" : ""}">${d.count ? d.count + " 条" : "—"}</span></td>`).join("")}<td><span class="badge ${s.warnings ? "amber" : "gray"}">${s.warnings} 项</span></td><td><button class="linkbtn" data-action="growth-person:${s.student_id}">个人画像 ↗</button></td></tr>`).join("")}</tbody></table></div><div class="growth-card-foot">${e(o.notice)} “—”表示尚无关联材料，不表示零分。</div></section>`;
 }
 
+export function renderReviewNoticeList(
+  items,
+  { esc: e, icon, compact = false },
+) {
+  if (!items.length) return "";
+  const cards = items
+    .map((n) => {
+      const iconName = compact
+        ? "bell"
+        : n.outcome === "archived"
+          ? "check"
+          : "bell";
+      const readBadge = n.read
+        ? compact
+          ? ""
+          : '<span class="badge gray">已读</span>'
+        : '<span class="badge red">未读</span>';
+      const staleBadge =
+        !compact && n.isStale ? '<span class="badge gray">历史通知</span>' : "";
+      const meta = compact
+        ? `<p class="review-notice-meta">V${e(n.version_number)} · ${e(n.timeText || n.created_at)}${n.isStale ? ` · <strong>${e(n.staleSummary)}</strong>` : ""}</p>`
+        : `<div class="review-notice-meta"><span>版本 V${e(n.version_number)}</span><span>${e(n.timeText || n.created_at)}</span>${n.isStale ? `<span class="review-notice-stale">${e(n.staleSummary)}</span>` : ""}</div>`;
+      const nextStep = compact
+        ? `<p>${e(n.nextStep || "点击查看对应材料")}</p>`
+        : `<p class="review-notice-next">下一步：${e(n.nextStep || "点击查看对应材料")}</p>`;
+      const action = compact
+        ? `<button class="linkbtn" data-action="review-notice:${e(n.id)}">${n.read ? "查看对应材料" : "标为已读并查看材料"} →</button>`
+        : `<button type="button" class="btn ${n.read ? "" : "primary"}" data-action="review-notice:${e(n.id)}">${n.read ? "查看材料" : "查看并标已读"} →</button>`;
+      if (compact) {
+        return `<div class="notice review-notice-row ${n.read ? "is-read" : "is-unread"}"><span class="notice-icon">${icon(iconName)}</span><div style="flex:1"><div class="review-notice-head"><h3>${e(n.title)}</h3><span class="badge ${e(n.outcomeTone || "")}">${e(n.outcomeLabel || "")}</span>${readBadge}</div>${meta}${nextStep}${action}</div></div>`;
+      }
+      return `<article class="notice review-notice-item ${n.read ? "is-read" : "is-unread"}"><span class="notice-icon">${icon(iconName, 18)}</span><div class="review-notice-body"><div class="review-notice-head"><h3>${e(n.title)}</h3><span class="badge ${e(n.outcomeTone || "")}">${e(n.outcomeLabel || "")}</span>${readBadge}${staleBadge}</div>${meta}${nextStep}</div>${action}</article>`;
+    })
+    .join("");
+  return compact ? cards : `<div class="review-notice-list">${cards}</div>`;
+}
+
 export function renderWarnings(c) {
   const {
     warnings: all,
@@ -194,6 +227,7 @@ export function renderWarnings(c) {
     query,
     student,
     manualAlerts,
+    reviewNotifications = [],
   } = c;
   let rows = all.filter(
     (w) =>
@@ -207,6 +241,15 @@ export function renderWarnings(c) {
       (!query || (student(w.student).name + w.title + w.text).includes(query)),
   );
   const active = all.filter((w) => ["open", "tracking"].includes(w.status));
+  const unreadCount = reviewNotifications.filter((n) => !n.read).length;
+  const reviewNotificationsSection =
+    role === "student" || reviewNotifications.length
+      ? `<section class="card review-notifications-card" style="margin-bottom:22px"><div class="card-head"><div><h2>材料审核结果通知</h2><p>审核完成或需要补正时发送，点击可标为已读并打开对应材料</p></div><span class="badge ${unreadCount ? "red" : "gray"}">${unreadCount ? `${unreadCount} 条未读` : `共 ${reviewNotifications.length} 条`}</span></div>${
+          reviewNotifications.length
+            ? renderReviewNoticeList(reviewNotifications, { esc: e, icon })
+            : '<div class="growth-card-foot">暂无材料审核结果通知。材料正式提交后，审核结果会自动通知到这里。</div>'
+        }</section>`
+      : "";
   return (
     heading(
       role === "student" ? "我的提醒与行动" : "预警与培养支持",
@@ -214,6 +257,7 @@ export function renderWarnings(c) {
       btn("预警规则", "warning-method", false, "shield") +
         btn("刷新预警", "refresh", true, "history"),
     ) +
+    reviewNotificationsSection +
     `<div class="warning-metrics">${[
       ["待跟进事项", active.length, "bell"],
       [

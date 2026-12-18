@@ -1981,3 +1981,72 @@ dialog::backdrop {
     overflow-wrap: anywhere;
   }
 }
+
+.submit-receipt {
+  margin-top: 16px;
+}
+.submit-receipt p {
+  margin: 6px 0 0;
+}
+.student-list-notices {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.student-action-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 0;
+}
+.review-notice-list {
+  display: grid;
+}
+.review-notice-item,
+.review-notice-row {
+  align-items: flex-start;
+  gap: 14px;
+}
+.review-notice-item.is-unread,
+.review-notice-row.is-unread {
+  background: #fdf8f9;
+}
+.review-notice-item.is-read .review-notice-head h3,
+.review-notice-row.is-read .review-notice-head h3 {
+  color: var(--muted, #64748b);
+}
+.review-notice-body {
+  flex: 1;
+  min-width: 0;
+}
+.review-notice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.review-notice-head h3 {
+  margin: 0;
+}
+.review-notice-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 6px 0 4px;
+  font-size: 12px;
+  color: #6b788a;
+}
+.review-notice-stale {
+  color: #8b4714;
+  font-weight: 600;
+}
+.review-notice-next {
+  margin: 4px 0 0;
+}
+@media (max-width: 640px) {
+  .review-notice-item {
+    flex-direction: column;
+  }
+}

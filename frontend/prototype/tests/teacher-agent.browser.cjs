@@ -828,6 +828,12 @@ async function openWorkspace(
           json: { id: role, name: "测试账号", role, csrf_token: csrfToken },
         });
       }
+      if (
+        role === "student" &&
+        endpoint === "/review-notifications" &&
+        request.method() === "GET"
+      )
+        return route.fulfill({ json: [] });
       if (endpoint === "/workbench/summary")
         return route.fulfill({
           json: {

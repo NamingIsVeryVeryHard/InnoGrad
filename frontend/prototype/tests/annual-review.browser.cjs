@@ -74,6 +74,29 @@ const replacement = pdf(
   date1,
 );
 
+const paperTitle = "离开后收到审核结果的论文";
+const revisedContribution = "补充本人设计实验并分析结果的说明";
+let allowPaperReview;
+
+function paperReview({ form, blocks }) {
+  const corrected = form.contribution === revisedContribution;
+  const { file_id, page_number, text } = blocks[0];
+  return {
+    checks: [
+      {
+        rule_id: "MATERIAL_EVIDENCE",
+        conclusion: corrected ? "compliant" : "unable_to_determine",
+        severity: "info",
+        explanation: corrected ? "已核对本人贡献" : "本人贡献说明不完整",
+        suggestion: corrected ? "" : "请补充本人贡献",
+        evidence: corrected
+          ? [{ file_id, page_number, quote: text.trim() }]
+          : [],
+      },
+    ],
+  };
+}
+
 function mockReview(input) {
   const { blocks, form, clarifications } = input;
   const cite = (block) => {
@@ -159,6 +182,13 @@ before(
         for await (const chunk of request) chunks.push(chunk);
         const { schema_version, input } = JSON.parse(Buffer.concat(chunks));
         assert.equal(schema_version, "1.0");
+        if (input.form.title === paperTitle) {
+          await allowPaperReview;
+          response
+            .writeHead(200, { "Content-Type": "application/json" })
+            .end(JSON.stringify(paperReview(input)));
+          return;
+        }
         assert.equal(input.kind, "annual");
         modelInputs.push(input);
         const count = modelInputs.filter(
@@ -281,7 +311,9 @@ async function login(t, username, entry = "/prototype/") {
   await form.locator('input[type="password"]').fill(credentials[username]);
   await form.locator("button").click();
   await page
-    .locator(entry === "/" ? "#identity button" : ".campus-masthead")
+    .locator(
+      entry === "/" ? '#identity button:has-text("退出")' : ".campus-masthead",
+    )
     .waitFor();
   return page;
 }
@@ -1504,5 +1536,168 @@ controlledTest(
     ]);
     assert.deepEqual(await readFile(await download.path()), replacement.buffer);
     await noTodo(teacher, document.id);
+  },
+);
+
+test(
+  "离开后跨入口查看审核通知，已读保留待补正，旧通知打开重交版本",
+  { skip: !!(nativeUrl || campusRun), timeout: 60_000 },
+  async (t) => {
+    const student = await login(t, "student2", "/");
+    student.setDefaultTimeout(10_000);
+    const { id } = await action(
+      student,
+      "/submissions",
+      () => student.locator("#createPaper").click(),
+      "POST",
+      201,
+    );
+    const endpoint = "/submissions/" + id;
+    const form = student.locator("#draftForm");
+    await form.locator("[name=title]").fill(paperTitle);
+    await form.locator("[name=publication_status]").fill("submitted");
+    await form.locator("[name=submission_date]").fill("2026-05-18");
+    await form.locator("[name=contribution]").fill("参与实验");
+    await action(
+      student,
+      endpoint + "/files",
+      () => form.locator("input[type=file]").setInputFiles(primary),
+      "POST",
+      201,
+    );
+    await form.locator("a").waitFor();
+    const submit = () =>
+      action(
+        student,
+        endpoint + "/submit",
+        () => form.getByRole("button", { name: "确认并正式提交" }).click(),
+        "POST",
+        202,
+      );
+    const detail = student.locator("#detail");
+    const technicalActions =
+      /启动.*Agent|重试.*Agent|取消 Agent|查看 Agent 配置|重新执行当前版本初审|取消本次初审/;
+    async function checkStudentActions(panel) {
+      assert.equal(
+        await panel
+          .getByRole("button", { name: technicalActions, includeHidden: true })
+          .count(),
+        0,
+      );
+    }
+    let releasePaper;
+    allowPaperReview = new Promise((resolve) => {
+      releasePaper = resolve;
+    });
+    try {
+      await submit();
+      await detail.getByText(/V1.*可以随时离开/).waitFor();
+      await checkStudentActions(detail);
+      await student.goto("about:blank");
+    } finally {
+      releasePaper();
+    }
+    await eventually(async () => {
+      const data = await get(student, endpoint);
+      assert.equal(data.status, "returned");
+    });
+
+    await student.goto(origin + "/prototype/");
+    const todo = student
+      .getByRole("row")
+      .filter({ has: student.locator(`[data-action="record:${id}"]`) });
+    await todo.getByText("待补正").waitFor();
+    const notices = student
+      .locator(".review-notice-row")
+      .filter({ hasText: paperTitle });
+    const returned = notices.filter({ hasText: "已退回" });
+    await returned.getByText("未读").waitFor();
+    assert.match(await returned.innerText(), /V1/);
+    await returned.getByRole("button", { name: /标为已读/ }).click();
+    const dialog = student.locator("#dialog");
+    await dialog
+      .getByText(/请补充本人贡献/)
+      .first()
+      .waitFor();
+    await checkStudentActions(dialog);
+    await student.reload();
+    await returned.getByRole("button", { name: /查看对应材料/ }).waitFor();
+    assert.doesNotMatch(await returned.innerText(), /未读/);
+    await todo.getByText("待补正").waitFor();
+
+    await student.goto(origin + "/");
+    const corrections = student.locator('[data-section="pending-corrections"]');
+    await corrections.getByText(paperTitle).waitFor();
+    const toggle = student.locator("#notifToggle");
+    await toggle.click();
+    const panel = student.getByRole("region", { name: "审核消息通知" });
+    const cards = panel.getByRole("button").filter({ hasText: paperTitle });
+    const oldCard = cards.filter({ hasText: "退回补正" });
+    await oldCard.getByText("去补正", { exact: false }).waitFor();
+    assert.doesNotMatch(await panel.innerText(), /条未读/);
+    await oldCard.click();
+    await detail
+      .getByText("请补充本人贡献", { exact: false })
+      .first()
+      .waitFor();
+    await checkStudentActions(detail);
+    await form.locator("[name=contribution]").fill(revisedContribution);
+    await action(
+      student,
+      endpoint + "/draft",
+      () => form.getByRole("button", { name: "保存草稿" }).click(),
+      "PATCH",
+    );
+    await student.reload();
+    const record = student
+      .locator("#records button")
+      .filter({ hasText: paperTitle });
+    await record.getByText(/待补正/).waitFor();
+    await corrections.getByRole("button", { name: "去补正" }).click();
+    assert.equal(
+      await form.locator("[name=contribution]").inputValue(),
+      revisedContribution,
+    );
+    await submit();
+    await detail.getByText(/V2.*完成归档/).waitFor({ timeout: 20_000 });
+    assert.equal(await corrections.count(), 0);
+    await toggle.getByText("1", { exact: true }).waitFor();
+    await student.reload();
+    await toggle.click();
+    await panel.getByText(/1 条未读/).waitFor();
+    assert.match(await oldCard.innerText(), /旧通知[\s\S]*已更新至 V2.*已归档/);
+    await oldCard.click();
+    await detail.getByText(/V2.*完成归档/).waitFor();
+    await checkStudentActions(detail);
+
+    await student.goto(origin + "/prototype/");
+    const archived = notices.filter({ hasText: "审核通过并已归档" });
+    await archived.getByText("未读").waitFor();
+    assert.match(await archived.innerText(), /V2/);
+    assert.match(await returned.innerText(), /历史通知.*V2.*已归档/);
+    assert.equal(await todo.getByText("待补正").count(), 0);
+    await returned.getByRole("button").click();
+    await dialog.getByText(/有效认定 V2/).waitFor();
+    await dialog
+      .getByText(revisedContribution, { exact: true })
+      .first()
+      .waitFor();
+    await checkStudentActions(dialog);
+
+    await student.goto(origin + "/");
+    await toggle.click();
+    await cards
+      .filter({ hasText: "V2" })
+      .filter({ hasNotText: "旧通知" })
+      .click();
+    await detail.getByText(/V2.*完成归档/).waitFor();
+    await student.goto(origin + "/prototype/#alerts");
+    const messages = student
+      .getByRole("article")
+      .filter({ hasText: paperTitle });
+    await messages
+      .filter({ hasText: "审核通过并已归档" })
+      .getByText("已读", { exact: true })
+      .waitFor();
   },
 );

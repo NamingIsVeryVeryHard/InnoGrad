@@ -1,5 +1,4 @@
 from importlib import import_module
-import json
 from pathlib import Path
 import runpy
 import sys
@@ -23,7 +22,7 @@ class DraftPlanner:
             "查看待审核软著": "list_software_copyrights",
         }[request.user_message]
         self.engine.query_for_agent(issue_token(), {"review_status": "pending_review"}, "draft", tool)
-        return json.dumps({"surfaces": [{"component": "DataTable", "run": "r1", "fields": ["title"]}]})
+        return '<a2ui>\nroot = DataTable("r1", ["title"])\n</a2ui>'
 
 
 def draft_app(*args, **kwargs):

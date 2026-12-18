@@ -53,6 +53,8 @@ test("merged achievements keep campus layout and save all four forms through the
         { id: "t1", role: "teacher", name: "测试导师" },
       ]);
     if (endpoint === "/students") return respond([student]);
+    if (endpoint === "/review-notifications" && request.method() === "GET")
+      return respond([]);
     if (endpoint === "/ai/capabilities" || endpoint === "/workspace/status")
       return respond({});
     if (endpoint === "/submissions" && request.method() === "POST") {
