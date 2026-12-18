@@ -9,7 +9,7 @@ from test_attachment_analysis import (
     AppEnv,
     ReviewWorker,
     submit_paper,
-    upload_paper,
+    upload_document,
 )
 
 from app import worker
@@ -27,7 +27,7 @@ def test_review_reuses_only_verified_docx_evidence(
     sessions: sessionmaker[Session] = app.state.sessions
     root = Path(app.state.file_root)
     document = docx_bytes("题目：原件标题", {"正文": "仅在原件中的段落"})
-    url, file_id = upload_paper(app_env, "论文.docx", document)
+    url, file_id = upload_document(app_env, "论文.docx", document)
     with patch(
         "app.materials.parsing.ET.fromstring", wraps=ElementTree.fromstring
     ) as parse:

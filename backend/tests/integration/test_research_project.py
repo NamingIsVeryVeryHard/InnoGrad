@@ -16,7 +16,7 @@ from app.submissions.forms import (
 from app.worker import drain
 
 
-def _minimal_project_form() -> dict:
+def _minimal_project_form() -> dict[str, object]:
     return {
         "metadata_version": 1,
         "project_name": "基于多智能体的自适应学习诊断研究",
@@ -28,7 +28,7 @@ def _minimal_project_form() -> dict:
     }
 
 
-def _project_form_with_artifacts(file_id: str) -> dict:
+def _project_form_with_artifacts(file_id: str) -> dict[str, object]:
     return {
         **_minimal_project_form(),
         "linked_artifacts": [
@@ -64,9 +64,16 @@ def test_canonicalize_research_project_minimal_and_full():
     assert minimal["linked_artifacts"] == []
     assert len(minimal["research_project_key"]) == 64
 
+    details = {
+        "project_number": "KY-2025-01",
+        "approving_institution": "科研处",
+        "project_start_date": "2025-01-01",
+        "project_end_date": "2026-12-31",
+    }
     full = canonicalize_research_project_form(
-        _project_form_with_artifacts("f-101"), allowed_file_ids={"f-101"}
+        {**_project_form_with_artifacts("f-101"), **details}, allowed_file_ids={"f-101"}
     )
+    assert details.items() <= full.items()
     assert len(full["linked_artifacts"]) == 4
     assert full["linked_artifacts"][0]["file_id"] == "f-101"
     assert full["linked_artifacts"][2]["artifact_type"] == "code"
@@ -81,6 +88,14 @@ def test_canonicalize_research_project_minimal_and_full():
         ({"stage_deliverables": "   "}, "本阶段完成的具体事项"),
         ({"completion_date": "2026-13-01"}, "有效日期"),
         ({"completion_date": "2026/11/10"}, "格式无效"),
+        ({"project_number": "A" * 101}, "项目编号"),
+        ({"approving_institution": "院" * 201}, "批准机构"),
+        ({"project_start_date": "2025-02-29"}, "有效日期"),
+        ({"project_end_date": "2025/12/01"}, "格式无效"),
+        (
+            {"project_start_date": "2025-12-01", "project_end_date": "2025-01-01"},
+            "项目结束日期不能早于项目开始日期",
+        ),
         ({"metadata_version": 2}, "版本无效"),
         ({"extra_key": "nope"}, "未定义字段"),
         (
@@ -123,8 +138,8 @@ def test_canonicalize_research_project_minimal_and_full():
     ],
 )
 def test_research_project_validation_rejects_invalid_and_unsafe_inputs(
-    overrides, expected_msg
-):
+    overrides: dict[str, object], expected_msg: str
+) -> None:
     payload = {**_minimal_project_form(), **overrides}
     with pytest.raises(ValueError, match=expected_msg):
         canonicalize_research_project_form(payload)

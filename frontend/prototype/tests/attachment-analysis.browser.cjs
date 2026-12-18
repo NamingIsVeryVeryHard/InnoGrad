@@ -114,13 +114,13 @@ async function capture(page, name, target) {
   });
 }
 
-function paperFile(name, title, fields = {}) {
+function docxFile(name, heading, fields = {}) {
   const buffer = execFileSync(
     python,
     [
       "-c",
-      "import sys,json; from app.seed_scenarios import docx_bytes; sys.stdout.buffer.write(docx_bytes('题目：'+sys.argv[1],json.loads(sys.argv[2])))",
-      title,
+      "import sys,json; from app.seed_scenarios import docx_bytes; sys.stdout.buffer.write(docx_bytes(sys.argv[1],json.loads(sys.argv[2])))",
+      heading,
       JSON.stringify(fields),
     ],
     { cwd: backend },
@@ -131,6 +131,148 @@ function paperFile(name, title, fields = {}) {
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     buffer,
   };
+}
+
+function paperFile(name, title, fields) {
+  return docxFile(name, "题目：" + title, fields);
+}
+
+for (const spec of [
+  {
+    kind: "competition",
+    section: "competitions",
+    action: "new-competition",
+    document: "获奖证书",
+    role: "award_certificate",
+    fields: {
+      competition_name: ["竞赛名称", "数学建模竞赛"],
+      organizer: ["主办单位", "数学学会"],
+      award_level: ["获奖等级", "一等奖"],
+      award_date: ["获奖日期", "2026-04-06"],
+    },
+  },
+  {
+    kind: "exchange",
+    section: "exchanges",
+    action: "new-exchange",
+    document: "邀请函",
+    role: "attendance_proof",
+    fields: {
+      activity_name: ["活动名称", "材料学论坛"],
+      location_or_organizer: ["活动地点", "上海"],
+      activity_date: ["活动日期", "2026-04-06"],
+      end_date: ["结束日期", "2026-04-07"],
+    },
+  },
+  {
+    kind: "software_copyright",
+    section: "software",
+    action: "new-software",
+    document: "软件著作权登记证书",
+    role: "copyright_certificate",
+    fields: {
+      software_name: ["软件全称", "图像分析系统"],
+      version: ["版本号", "V1.2"],
+      copyright_holders: ["著作权人", "演示学生一"],
+      registration_number: ["登记号", "2026SR1234567"],
+      registration_date: ["登记日期", "2026-04-06"],
+    },
+  },
+  {
+    kind: "research_project",
+    section: "projects",
+    action: "new-project",
+    document: "实验报告",
+    role: "experiment_report",
+    fields: {
+      project_name: ["项目名称", "水质监测"],
+      project_number: ["项目编号", "HJ-2025-018"],
+      approving_institution: ["批准机构", "合成大学科研处"],
+      project_start_date: ["项目开始日期", "2025-03-01"],
+      project_end_date: ["项目结束日期", "2026-06-30"],
+      completion_date: ["完成日期", "2026-04-06"],
+    },
+  },
+]) {
+  test(
+    `${spec.kind} 首屏上传、自动填写、手动修改与差异核对`,
+    { timeout: 45000 },
+    async (t) => {
+      const page = await login(t, { width: 1366, height: 768 });
+      await openSidebarPage(page, spec.section);
+      await page.locator(`[data-action="${spec.action}"]`).click();
+      const { id } = await write(
+        page,
+        "/submissions",
+        "POST",
+        () => page.locator("#modal-form button.primary").click(),
+        201,
+      );
+      const form = page.locator("#edit-form");
+      const trigger = form.locator("[data-upload-trigger]");
+      const consent = form.getByRole("checkbox", { name: /AI.*可选/ });
+      for (const element of [trigger, consent]) {
+        await expect(element).toBeVisible();
+        await expect(element).toBeInViewport({ ratio: 1 });
+      }
+      await expect(consent).not.toBeChecked();
+      if (spec.kind === "software_copyright") {
+        await form
+          .locator("[name=registration_status]")
+          .selectOption("registered");
+      }
+      await capture(page, spec.kind + "-upload", trigger);
+      const upload = async (file) => {
+        const [chooser] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          trigger.click(),
+        ]);
+        return write(
+          page,
+          `/${id}/files`,
+          "POST",
+          () => chooser.setFiles(file),
+          201,
+        );
+      };
+      const fields = Object.fromEntries(Object.values(spec.fields));
+      const first = await upload(
+        docxFile(spec.document + ".docx", spec.document, fields),
+      );
+      const role = form.locator(`select[data-role="${first.id}"]`);
+      await expect(role).toHaveValue(spec.role);
+      const input = (key) => form.locator(`[name="${key}"]`);
+      for (const [key, [, value]] of Object.entries(spec.fields)) {
+        await expect(input(key)).toHaveValue(value);
+      }
+      const [key, [label, original]] = Object.entries(spec.fields)[0];
+      const name = input(key);
+      await capture(page, spec.kind, name);
+      const manual = original + "（修订）";
+      await name.fill(manual);
+      await role.selectOption("other_proof");
+      const second = await upload(
+        docxFile("补充材料.docx", "补充材料", { [label]: original }),
+      );
+      await expect(
+        form.locator(`#attachment-analysis [data-field="${key}"]`),
+      ).toContainText("补充材料.docx");
+      await expect(role).toHaveValue("other_proof");
+      await expect(name).toHaveValue(manual);
+      const discrepancy = name.locator("..").getByText(/不一致|差异/);
+      await expect(discrepancy).toBeVisible();
+      await capture(page, spec.kind + "-discrepancy", name);
+      await name.fill(original);
+      await expect(discrepancy).toBeHidden();
+      await name.fill(manual);
+      await expect(discrepancy).toBeVisible();
+      await form.locator(`[data-remove="${second.id}"]`).click();
+      await expect(discrepancy).toBeVisible();
+      await form.locator(`[data-remove="${first.id}"]`).click();
+      await expect(discrepancy).toBeHidden();
+      await expect(name).toHaveValue(manual);
+    },
+  );
 }
 
 for (const [device, viewport] of Object.entries({
@@ -309,6 +451,9 @@ test(
     await capture(page, "04-confirmed", candidate("journal"));
     await input("title").fill(manualTitle);
     const second = await upload(paperFile("录用通知.docx", newTitle));
+    await expect(form.locator(`select[data-role="${second.id}"]`)).toHaveValue(
+      "acceptance_proof",
+    );
     await expect(candidate("title")).toContainText("冲突");
     await expect(candidate("title")).toContainText(newTitle);
     await expect(input("title")).toHaveValue(manualTitle);

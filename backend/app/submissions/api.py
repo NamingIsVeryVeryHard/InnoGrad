@@ -3,7 +3,7 @@ import io
 import json
 import os
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -27,9 +27,7 @@ from ..access import (
     relation,
     replay,
 )
-from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
 from ..assessments.rules import ASSESSMENT_KINDS
-from ..ocr.client import ocr_available
 from ..db import (
     AIJob,
     AnnualReview,
@@ -45,6 +43,8 @@ from ..db import (
     now,
     uid,
 )
+from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
+from ..ocr.client import ocr_available
 from . import annual, commands
 from .attachment_analysis import normalize_candidates, suggest_kind
 from .commands import cas
@@ -305,11 +305,7 @@ async def upload(
     try:
         if sub.kind in ACHIEVEMENT_KINDS:
             session.flush()
-            session.add(
-                AttachmentAnalysis(
-                    file_id=row.id, use_agent=use_agent and sub.kind == "paper"
-                )
-            )
+            session.add(AttachmentAnalysis(file_id=row.id, use_agent=use_agent))
         session.commit()
     except Exception:
         path.unlink(missing_ok=True)
@@ -325,7 +321,7 @@ def attachment_analysis(
 ) -> dict[str, object]:
     result = session.scalar(
         select(AttachmentAnalysis)
-        .join(File)
+        .join(File, AttachmentAnalysis.file_id == File.id)
         .join(Submission, Submission.id == File.submission_id)
         .where(
             File.id == ident, File.owner_id == user.id, Submission.student_id == user.id
@@ -629,7 +625,7 @@ def export(
         id=uid(),
         requested_by=user.id,
         manifest=manifest,
-        expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
     )
     session.add(row)
     audit(session, user, "export.requested", row.id)

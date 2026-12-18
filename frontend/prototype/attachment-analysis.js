@@ -1,25 +1,50 @@
 import { KIND_LABELS } from "./achievements-labels.js";
 
-export const ACHIEVEMENT_KINDS = new Set([
-  "paper",
-  "software_copyright",
-  "research_project",
-  "competition",
-  "exchange",
-]);
-
 const POLL_INTERVAL_MS = 1200;
 
-const PAPER_FIELDS = [
-  ["title", "论文题目"],
-  ["journal", "期刊 / 会议"],
-  ["authors", "作者列表"],
-  ["author_order", "本人作者顺序"],
-  ["doi", "DOI"],
-];
+const FIELD_LABELS = {
+  paper: {
+    title: "论文题目",
+    journal: "期刊 / 会议",
+    publication_date: "发表日期",
+    authors: "作者列表",
+    author_order: "本人作者顺序",
+    doi: "DOI",
+  },
+  competition: {
+    competition_name: "竞赛名称",
+    organizer: "主办方",
+    award_level: "奖项",
+    award_date: "获奖日期",
+  },
+  exchange: {
+    activity_name: "活动名称",
+    location_or_organizer: "主办单位 / 地点",
+    activity_date: "活动 / 开始日期",
+    end_date: "结束日期",
+  },
+  software_copyright: {
+    software_name: "软件全称",
+    version: "版本号",
+    copyright_holders: "著作权人",
+    registration_number: "登记号",
+    registration_date: "登记日期",
+  },
+  research_project: {
+    project_name: "项目或课题名称",
+    completion_date: "完成时间",
+    period: "所属学年 / 周期",
+    project_number: "项目编号",
+    approving_institution: "批准机构",
+    project_start_date: "项目开始日期",
+    project_end_date: "项目结束日期",
+  },
+};
+
+export const ACHIEVEMENT_KINDS = new Set(Object.keys(FIELD_LABELS));
 
 function normalizeFieldValue(field, value) {
-  if (field === "authors") {
+  if (field === "authors" || field === "copyright_holders") {
     return String(value ?? "")
       .split(/[\r\n,，、;；]+/)
       .map((part) => part.trim())
@@ -27,6 +52,13 @@ function normalizeFieldValue(field, value) {
       .join("\n");
   }
   const raw = String(value ?? "").trim();
+  if (field.endsWith("_date")) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw) || raw.startsWith("0000")) return "";
+    const date = new Date(raw);
+    return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(raw)
+      ? raw
+      : "";
+  }
   if (field === "author_order") {
     return /^[1-9]\d*$/.test(raw) ? raw : "";
   }
@@ -50,6 +82,26 @@ function valuesMatch(field, currentValue, candidateValue) {
 function distinctValueCount(field, items) {
   return new Set(items.map((item) => normalizeComparable(field, item.value)))
     .size;
+}
+
+function distinctCandidates(field, items) {
+  const seen = new Set();
+  const unique = [];
+  for (const item of items) {
+    const key = normalizeComparable(field, item.value);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
+function formatCompactValue(value) {
+  return String(value ?? "")
+    .split(/\r?\n+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join("、");
 }
 
 function formatLocation(candidate) {
@@ -109,12 +161,12 @@ export function createAttachmentAnalysis({
     return { syncFiles() {}, destroy() {} };
   }
 
-  const fieldEntries = kind === "paper" ? PAPER_FIELDS : [];
-  const fieldOrder = fieldEntries.map(([field]) => field);
-  const fieldLabels = Object.fromEntries(fieldEntries);
+  const fieldLabels = FIELD_LABELS[kind];
+  const fieldOrder = Object.keys(fieldLabels);
 
   let destroyed = false;
   let isProgrammaticUpdate = false;
+  let focusedEvidenceField = null;
   const results = new Map();
   const controllers = new Map();
   const timers = new Map();
@@ -123,9 +175,10 @@ export function createAttachmentAnalysis({
   const initialFileIds = new Set(getFiles().map((f) => f.id));
   const uploadedFileIds = new Set();
   const userTouched = new Set();
-  const confirmedFields = new Set();
+  const confirmedFields = new Map();
   const autoFilled = new Map();
   const dismissedKinds = new Set();
+  const expandedFields = new Set();
   const dialog = form.closest("dialog");
 
   const isActive = () =>
@@ -138,11 +191,27 @@ export function createAttachmentAnalysis({
 
   const getFieldValue = (field) => fieldInput(form, field)?.value || "";
 
+  const evidenceKey = (field, items) =>
+    JSON.stringify([
+      normalizeComparable(field, getFieldValue(field)),
+      ...items.map((item) => item.key),
+    ]);
+
   const syncFieldHighlight = (field) => {
     fieldInput(form, field)?.classList.toggle(
       "analysis-autofilled",
       autoFilled.has(field),
     );
+  };
+
+  const confirmField = (field) => {
+    autoFilled.delete(field);
+    userTouched.add(field);
+    const activeItems = Array.from(itemLookup.values()).filter(
+      (item) => item.field === field && !ignored.has(item.key),
+    );
+    confirmedFields.set(field, evidenceKey(field, activeItems));
+    syncFieldHighlight(field);
   };
 
   const setFieldValueProgrammatically = (field, value) => {
@@ -224,7 +293,7 @@ export function createAttachmentAnalysis({
       results.set(fileId, {
         file_id: fileId,
         status: "error",
-        error: "暂时无法获取识别结果，请手动核对。",
+        error: "暂时无法获取识别结果，请手动核对，不影响直接提交。",
         suggested_kind: null,
         candidates: [],
       });
@@ -262,12 +331,20 @@ export function createAttachmentAnalysis({
 
       for (const candidate of res.candidates) {
         const field = candidate?.field;
-        if (!fieldOrder.includes(field) || !fieldInput(form, field)) continue;
+        if (
+          !fieldOrder.includes(field) ||
+          !isFieldEditable(fieldInput(form, field))
+        )
+          continue;
         const normalizedValue = normalizeFieldValue(field, candidate.value);
         if (!normalizedValue) continue;
         const quote = String(candidate.quote || "").trim();
         const location = formatLocation(candidate);
-        const autoFill = !wrongKind && candidate.auto_fill === true;
+        const autoFill =
+          !wrongKind &&
+          field !== "author_order" &&
+          quote !== "" &&
+          candidate.auto_fill === true;
         const key = JSON.stringify([
           field,
           file.id,
@@ -288,7 +365,6 @@ export function createAttachmentAnalysis({
           fileName: file.name,
           value: normalizedValue,
           quote: quote || normalizedValue,
-          hasQuote: quote !== "",
           location,
           autoFill,
         };
@@ -326,7 +402,6 @@ export function createAttachmentAnalysis({
     if (pendingFiles.length > 0 || uploadedFileIds.size === 0) return;
 
     for (const field of fieldOrder) {
-      if (field === "author_order") continue;
       if (userTouched.has(field) || autoFilled.has(field)) continue;
       if (!isFieldEditable(fieldInput(form, field))) continue;
       if (getFieldValue(field).trim() !== "") continue;
@@ -337,7 +412,6 @@ export function createAttachmentAnalysis({
       const autoCandidate = items.find(
         (item) =>
           item.autoFill &&
-          item.hasQuote &&
           !ignored.has(item.key) &&
           uploadedFileIds.has(item.fileId),
       );
@@ -354,7 +428,6 @@ export function createAttachmentAnalysis({
     if (pendingFiles.length > 0) return [];
     const batch = [];
     for (const field of orderedFields) {
-      if (field === "author_order") continue;
       if (!isFieldEditable(fieldInput(form, field))) continue;
       if (getFieldValue(field).trim() !== "") continue;
       const items = grouped.get(field) || [];
@@ -368,6 +441,165 @@ export function createAttachmentAnalysis({
     return batch;
   };
 
+  const buildFieldState = (field, items) => {
+    const currentValue = getFieldValue(field);
+    const currentTrimmed = currentValue.trim();
+    const editable = isFieldEditable(fieldInput(form, field));
+    const isSensitive = field === "author_order";
+    const activeItems = items.filter((item) => !ignored.has(item.key));
+    const allIgnored = activeItems.length === 0;
+    const isAuto = autoFilled.has(field);
+    const hasManualValue = currentTrimmed !== "" && !isAuto;
+    const hasActiveConflict = distinctValueCount(field, activeItems) > 1;
+    const isConfirmed =
+      !allIgnored &&
+      confirmedFields.get(field) === evidenceKey(field, activeItems);
+    const unresolvedConflict = hasActiveConflict && !isConfirmed;
+    const differingItems = activeItems.filter(
+      (item) => !valuesMatch(field, currentValue, item.value),
+    );
+    const hasMatch = activeItems.some((item) =>
+      valuesMatch(field, currentValue, item.value),
+    );
+    const hasMismatch =
+      editable &&
+      !allIgnored &&
+      !isConfirmed &&
+      ((hasManualValue && differingItems.length > 0) ||
+        (currentTrimmed === "" && hasActiveConflict));
+    const shouldCollapse =
+      !unresolvedConflict &&
+      !allIgnored &&
+      !hasMismatch &&
+      (isAuto || hasMatch || isConfirmed);
+
+    return {
+      field,
+      items,
+      activeItems,
+      allIgnored,
+      currentValue,
+      currentTrimmed,
+      editable,
+      isSensitive,
+      isAuto,
+      hasManualValue,
+      hasActiveConflict,
+      isConfirmed,
+      unresolvedConflict,
+      differingItems,
+      hasMatch,
+      hasMismatch,
+      shouldCollapse,
+    };
+  };
+
+  const buildSummary = ({
+    missingMsg,
+    files,
+    pendingFiles,
+    failedFiles,
+    orderedFields,
+    autoCount,
+    conflictCount,
+    mismatchCount,
+    confirmedCount,
+  }) => {
+    if (missingMsg) return "缺少证明附件";
+    if (pendingFiles.length) {
+      return `解析中（${files.length - pendingFiles.length}/${files.length}）`;
+    }
+    const parts = [];
+    if (failedFiles.length) parts.push("部分附件未识别");
+    if (orderedFields.length) {
+      if (conflictCount) parts.push(`${conflictCount} 项冲突`);
+      if (mismatchCount) parts.push(`${mismatchCount} 项不一致`);
+      if (autoCount) parts.push(`已自动预填 ${autoCount} 项`);
+      if (confirmedCount) parts.push(`已确认 ${confirmedCount} 项`);
+      const accounted =
+        conflictCount + mismatchCount + autoCount + confirmedCount;
+      if (accounted === 0) {
+        parts.push(`已提取 ${orderedFields.length} 项建议`);
+      } else if (orderedFields.length > accounted) {
+        parts.push(`共 ${orderedFields.length} 项`);
+      }
+    }
+    if (parts.length > 0) return parts.join(" · ");
+    return files.length ? "附件已解析" : "等待上传附件";
+  };
+
+  const syncInlineMismatches = (fieldStates) => {
+    for (const field of fieldOrder) {
+      const el = fieldInput(form, field);
+      const existing = form.querySelector(
+        `[data-analysis-mismatch="${CSS.escape(field)}"]`,
+      );
+      const state = fieldStates.get(field);
+      el?.classList.toggle(
+        "analysis-has-mismatch",
+        Boolean(state?.hasMismatch),
+      );
+      if (!state || !state.hasMismatch || !el) {
+        existing?.remove();
+        continue;
+      }
+
+      const distinctDiffs = distinctCandidates(field, state.differingItems);
+      const shownDiffs = distinctDiffs.slice(0, 2);
+      const extraCount = distinctDiffs.length - shownDiffs.length;
+      const heading = state.unresolvedConflict
+        ? "多份附件冲突"
+        : "与附件不一致";
+      const currentText = formatCompactValue(state.currentValue) || "未填写";
+      const sourceLines = shownDiffs
+        .map(
+          (item) =>
+            `<span class="analysis-mismatch-pair"><span class="analysis-mismatch-tag">${esc(item.fileName)} · ${esc(item.location)}</span><span class="analysis-mismatch-val">${esc(formatCompactValue(item.value))}</span></span>`,
+        )
+        .join("");
+      const moreHtml = extraCount
+        ? `<span class="analysis-mismatch-more">另有 ${extraCount} 处不同来源</span>`
+        : "";
+      const adoptBtn =
+        !state.unresolvedConflict && distinctDiffs.length === 1
+          ? `<button type="button" class="linkbtn" data-inline-action="adopt" data-field="${esc(field)}" data-key="${esc(distinctDiffs[0].key)}">采用附件</button>`
+          : "";
+      const keepBtn = state.hasManualValue
+        ? `<button type="button" class="linkbtn" data-inline-action="keep" data-field="${esc(field)}">保留当前</button>`
+        : "";
+      const jumpBtn = `<button type="button" class="linkbtn" data-inline-action="jump-evidence" data-field="${esc(field)}">查看依据</button>`;
+
+      const html = `<div class="analysis-mismatch-head"><span class="analysis-mismatch-badge">${esc(heading)}</span><div class="analysis-mismatch-actions">${adoptBtn}${keepBtn}${jumpBtn}</div></div><div class="analysis-mismatch-compare"><span class="analysis-mismatch-pair"><span class="analysis-mismatch-tag">当前</span><span class="analysis-mismatch-val">${esc(currentText)}</span></span>${sourceLines}${moreHtml}</div>`;
+
+      if (existing) {
+        existing.innerHTML = html;
+      } else {
+        const node = document.createElement("div");
+        node.className = "analysis-inline-mismatch";
+        node.dataset.analysisMismatch = field;
+        node.setAttribute("role", "note");
+        node.innerHTML = html;
+        const labelWrap = el.closest("label");
+        if (labelWrap) {
+          labelWrap.appendChild(node);
+        } else {
+          el.insertAdjacentElement("afterend", node);
+        }
+      }
+    }
+  };
+
+  const focusFieldInput = (field) => {
+    const target = fieldInput(form, field);
+    if (!target) return;
+    if (focusedEvidenceField === field) {
+      focusedEvidenceField = null;
+      render();
+    }
+    target.scrollIntoView?.({ block: "center" });
+    target.focus();
+  };
+
   const render = () => {
     if (!isActive()) return;
     const files = getFiles();
@@ -378,33 +610,42 @@ export function createAttachmentAnalysis({
     reconcileAutoFill(pendingFiles, grouped);
 
     const orderedFields = fieldOrder.filter((field) => grouped.has(field));
+    if (focusedEvidenceField && !grouped.has(focusedEvidenceField)) {
+      focusedEvidenceField = null;
+    }
+
+    const fieldStates = new Map();
+    for (const field of orderedFields) {
+      fieldStates.set(field, buildFieldState(field, grouped.get(field)));
+    }
+
     const adoptableBatch = getAdoptableBatch(
       orderedFields,
       grouped,
       pendingFiles,
     );
-    const autoCount = orderedFields.filter((field) =>
-      autoFilled.has(field),
-    ).length;
-    const conflictCount = orderedFields.filter(
-      (field) => distinctValueCount(field, grouped.get(field) || []) > 1,
-    ).length;
+    let autoCount = 0;
+    let conflictCount = 0;
+    let mismatchCount = 0;
+    let confirmedCount = 0;
+    for (const state of fieldStates.values()) {
+      if (state.isAuto) autoCount += 1;
+      if (state.unresolvedConflict) conflictCount += 1;
+      else if (state.hasMismatch) mismatchCount += 1;
+      if (state.isConfirmed) confirmedCount += 1;
+    }
 
-    const summary = missingMsg
-      ? "缺少证明附件"
-      : pendingFiles.length
-        ? `解析中（${files.length - pendingFiles.length}/${files.length}）`
-        : failedFiles.length
-          ? "部分附件未识别"
-          : conflictCount
-            ? `已提取 ${orderedFields.length} 项 · ${conflictCount} 项冲突`
-            : autoCount
-              ? `已自动预填 ${autoCount} 项 · 共 ${orderedFields.length} 项`
-              : orderedFields.length
-                ? `已提取 ${orderedFields.length} 项建议`
-                : files.length
-                  ? "附件已解析"
-                  : "等待上传附件";
+    const summary = buildSummary({
+      missingMsg,
+      files,
+      pendingFiles,
+      failedFiles,
+      orderedFields,
+      autoCount,
+      conflictCount,
+      mismatchCount,
+      confirmedCount,
+    });
 
     const notices = [];
     if (missingMsg) {
@@ -423,47 +664,66 @@ export function createAttachmentAnalysis({
     }
     for (const item of failedFiles) {
       notices.push(
-        `<div class="analysis-notice warn"><span>${esc(item.file.name)}：${esc(item.error || "未能识别文字，请重新上传清晰原件。")}</span><button type="button" class="linkbtn" data-analysis-action="upload" data-replace="${esc(item.file.id)}">重新上传</button></div>`,
+        `<div class="analysis-notice warn"><span>${esc(item.file.name)}：${esc(item.error || "未能识别文字，请手动核对或重新上传清晰原件，不影响直接提交。")}</span><button type="button" class="linkbtn" data-analysis-action="upload" data-replace="${esc(item.file.id)}">重新上传</button></div>`,
       );
     }
     if (pendingFiles.length) {
       notices.push(
-        `<p class="analysis-hint">正在后台解析 ${esc(pendingFiles.map((f) => f.name).join("、"))}，可继续填写或保存草稿。</p>`,
+        `<p class="analysis-hint">正在后台解析 ${esc(pendingFiles.map((f) => f.name).join("、"))}，可继续填写、保存草稿或直接提交。</p>`,
       );
     }
 
     const fieldCards = orderedFields
       .map((field) => {
-        const items = grouped.get(field);
-        const currentValue = getFieldValue(field);
-        const editable = isFieldEditable(fieldInput(form, field));
-        const isSensitive = field === "author_order";
-        const isAuto = autoFilled.has(field);
-        const isConfirmed = confirmedFields.has(field);
-        const hasConflict = distinctValueCount(field, items) > 1;
-        const allIgnored = items.every((item) => ignored.has(item.key));
-        const hasMatch = items.some((item) =>
-          valuesMatch(field, currentValue, item.value),
-        );
-        const hasManualValue = currentValue.trim() !== "" && !isAuto;
+        const state = fieldStates.get(field);
+        const {
+          items,
+          activeItems,
+          currentValue,
+          editable,
+          isSensitive,
+          isAuto,
+          isConfirmed,
+          hasActiveConflict,
+          unresolvedConflict,
+          allIgnored,
+          hasMatch,
+          hasManualValue,
+          hasMismatch,
+          shouldCollapse,
+        } = state;
+        const isTargeted = focusedEvidenceField === field;
 
-        const statusBadge = hasConflict
+        const statusBadge = unresolvedConflict
           ? '<span class="badge amber">多份附件存在冲突</span>'
           : isAuto
             ? '<span class="badge analysis-badge-auto">已自动预填</span>'
             : allIgnored
               ? '<span class="badge gray">已忽略</span>'
-              : hasMatch
-                ? `<span class="badge">${isConfirmed ? "已确认" : "已填写"}</span>`
-                : hasManualValue
-                  ? '<span class="badge amber">与当前填写不同</span>'
-                  : isSensitive
-                    ? '<span class="badge amber">需手动确认</span>'
-                    : '<span class="badge gray">待核对</span>';
+              : isConfirmed
+                ? '<span class="badge">已确认</span>'
+                : hasMatch && !hasActiveConflict
+                  ? '<span class="badge">已填写</span>'
+                  : hasMismatch
+                    ? '<span class="badge amber">与当前填写不同</span>'
+                    : isSensitive
+                      ? '<span class="badge amber">需手动确认</span>'
+                      : '<span class="badge gray">待核对</span>';
 
-        const headerActions = isAuto
-          ? `<div class="analysis-field-tools"><button type="button" class="linkbtn" data-analysis-action="confirm-auto">确认保留</button><button type="button" class="linkbtn" data-analysis-action="undo-auto">撤销预填</button><button type="button" class="linkbtn" data-analysis-action="focus">定位字段</button></div>`
-          : `<button type="button" class="linkbtn" data-analysis-action="focus">定位字段</button>`;
+        const returnBtn = isTargeted
+          ? '<button type="button" class="linkbtn analysis-return-btn" data-analysis-action="return-field">返回字段</button>'
+          : "";
+        const focusBtn =
+          '<button type="button" class="linkbtn" data-analysis-action="focus">定位字段</button>';
+        let headerTools = focusBtn;
+        if (isAuto) {
+          headerTools = `<button type="button" class="linkbtn" data-analysis-action="confirm-auto">确认保留</button><button type="button" class="linkbtn" data-analysis-action="undo-auto">撤销预填</button>${returnBtn}${focusBtn}`;
+        } else if (hasMismatch && hasManualValue) {
+          headerTools = `<button type="button" class="linkbtn" data-analysis-action="keep-current">保留当前</button>${returnBtn}${focusBtn}`;
+        } else if (returnBtn) {
+          headerTools = `${returnBtn}${focusBtn}`;
+        }
+        const headerActions = `<div class="analysis-field-tools">${headerTools}</div>`;
 
         const rows = items
           .map((item) => {
@@ -471,7 +731,7 @@ export function createAttachmentAnalysis({
             const isMatch = valuesMatch(field, currentValue, item.value);
             const isDiff = hasManualValue && !isMatch;
             const valueHtml =
-              field === "authors"
+              field === "authors" || field === "copyright_holders"
                 ? `<pre class="analysis-value">${esc(item.value)}</pre>`
                 : `<div class="analysis-value">${esc(item.value)}</div>`;
             let actionHtml = "";
@@ -487,7 +747,7 @@ export function createAttachmentAnalysis({
             return `<div class="analysis-candidate${isIgnored ? " is-ignored" : ""}">
               <div class="analysis-candidate-main">
                 ${valueHtml}
-                <div class="analysis-meta"><span>${esc(item.fileName)} · ${esc(item.location)}</span>${isDiff && hasConflict ? '<span class="analysis-diff">与当前填写不同</span>' : ""}</div>
+                <div class="analysis-meta"><span>${esc(item.fileName)} · ${esc(item.location)}</span>${isDiff && hasActiveConflict ? '<span class="analysis-diff">与当前填写不同</span>' : ""}</div>
                 <blockquote class="analysis-quote">${esc(item.quote)}</blockquote>
               </div>
               <div class="analysis-actions">${actionHtml}</div>
@@ -495,22 +755,39 @@ export function createAttachmentAnalysis({
           })
           .join("");
 
-        const conflictTip = hasConflict
+        const conflictTip = unresolvedConflict
           ? '<div class="analysis-conflict-tip">多份附件提取结果不一致，请核对原文后选择采用或手动修改。</div>'
           : "";
         const currentStrip =
-          hasManualValue && (!hasMatch || hasConflict)
-            ? `<div class="analysis-current"><span class="analysis-current-label">当前手填</span><span class="analysis-current-val">${esc(currentValue)}</span></div>`
+          hasManualValue && (!hasMatch || hasActiveConflict)
+            ? `<div class="analysis-current"><span class="analysis-current-label">${isConfirmed ? "已确认值" : "当前手填"}</span><span class="analysis-current-val">${esc(currentValue)}</span></div>`
             : "";
 
-        return `<div class="analysis-field${hasConflict ? " has-conflict" : ""}${isAuto ? " is-autofilled" : ""}" data-field="${esc(field)}">
+        let bodyHtml = "";
+        if (shouldCollapse) {
+          const primary = activeItems[0] || items[0];
+          const sourceBrief = primary
+            ? `${primary.fileName} · ${primary.location}`
+            : "原文依据";
+          const summaryText =
+            isConfirmed && !hasMatch
+              ? `已确认当前填写 · 查看原文依据（${items.length} 处）`
+              : items.length > 1
+                ? `查看原文依据（${items.length} 处） · ${sourceBrief} 等`
+                : `查看原文依据 · ${sourceBrief}`;
+          const openAttr =
+            expandedFields.has(field) || isTargeted ? " open" : "";
+          bodyHtml = `<details class="analysis-evidence-details" data-evidence-field="${esc(field)}"${openAttr}><summary class="analysis-evidence-summary">${esc(summaryText)}</summary>${currentStrip}${rows}</details>`;
+        } else {
+          bodyHtml = `${conflictTip}${currentStrip}${rows}`;
+        }
+
+        return `<div class="analysis-field${unresolvedConflict ? " has-conflict" : ""}${hasMismatch ? " has-mismatch" : ""}${isAuto ? " is-autofilled" : ""}${isConfirmed ? " is-confirmed" : ""}${isTargeted ? " is-targeted" : ""}" data-field="${esc(field)}">
           <div class="analysis-field-head">
             <div class="analysis-field-title"><strong>${esc(fieldLabels[field])}</strong>${statusBadge}</div>
             ${headerActions}
           </div>
-          ${conflictTip}
-          ${currentStrip}
-          ${rows}
+          ${bodyHtml}
         </div>`;
       })
       .join("");
@@ -527,6 +804,9 @@ export function createAttachmentAnalysis({
       : "";
 
     panel.innerHTML = `<div class="analysis-head"><div class="analysis-head-main"><strong>附件解析与核对</strong><span class="analysis-summary">${esc(summary)}</span></div>${adoptAllHtml}</div>${notices.join("")}${fieldCards ? `<div class="analysis-fields">${fieldCards}</div>` : ""}${emptyHint}`;
+
+    syncInlineMismatches(fieldStates);
+
     onStateChange?.({
       fileCount: files.length,
       pendingCount: pendingFiles.length,
@@ -534,6 +814,8 @@ export function createAttachmentAnalysis({
       fieldCount: orderedFields.length,
       autoCount,
       conflictCount,
+      mismatchCount,
+      confirmedCount,
       summary,
     });
   };
@@ -609,31 +891,30 @@ export function createAttachmentAnalysis({
       const batch = getAdoptableBatch(orderedFields, grouped, pendingFiles);
       for (const item of batch) {
         if (setFieldValueProgrammatically(item.field, item.value)) {
-          autoFilled.delete(item.field);
-          userTouched.add(item.field);
-          confirmedFields.add(item.field);
-          syncFieldHighlight(item.field);
+          confirmField(item.field);
         }
       }
       render();
       return;
     }
-    if (action === "focus") {
+    if (action === "focus" || action === "return-field") {
       const field = button.closest("[data-field]")?.dataset.field || "";
-      const target = fieldInput(form, field);
-      if (target) {
-        target.scrollIntoView?.({ block: "center" });
-        target.focus();
-      }
+      focusFieldInput(field);
       return;
     }
     if (action === "confirm-auto") {
       const field = button.closest("[data-field]")?.dataset.field || "";
       if (field && autoFilled.has(field)) {
-        autoFilled.delete(field);
-        userTouched.add(field);
-        confirmedFields.add(field);
-        syncFieldHighlight(field);
+        confirmField(field);
+        render();
+      }
+      return;
+    }
+    if (action === "keep-current") {
+      const field = button.closest("[data-field]")?.dataset.field || "";
+      if (field) {
+        confirmField(field);
+        if (focusedEvidenceField === field) focusedEvidenceField = null;
         render();
       }
       return;
@@ -653,10 +934,8 @@ export function createAttachmentAnalysis({
       const item = itemLookup.get(key);
       if (!item || !isFieldEditable(fieldInput(form, item.field))) return;
       if (setFieldValueProgrammatically(item.field, item.value)) {
-        autoFilled.delete(item.field);
-        userTouched.add(item.field);
-        confirmedFields.add(item.field);
-        syncFieldHighlight(item.field);
+        confirmField(item.field);
+        if (focusedEvidenceField === item.field) focusedEvidenceField = null;
       }
       render();
       return;
@@ -676,8 +955,68 @@ export function createAttachmentAnalysis({
       return;
     }
     if (action === "restore") {
+      const item = itemLookup.get(key);
       ignored.delete(key);
+      if (item) confirmedFields.delete(item.field);
       render();
+    }
+  };
+
+  const onPanelToggle = (event) => {
+    const details = event.target;
+    if (
+      !(details instanceof HTMLElement) ||
+      !details.matches("details[data-evidence-field]")
+    )
+      return;
+    const field = details.dataset.evidenceField;
+    if (!field) return;
+    if (details.open) expandedFields.add(field);
+    else expandedFields.delete(field);
+  };
+
+  const onFormClick = (event) => {
+    if (panel.contains(event.target)) return;
+    const mismatchBox = event.target.closest("[data-analysis-mismatch]");
+    if (!mismatchBox || !form.contains(mismatchBox)) return;
+    const button = event.target.closest("[data-inline-action]");
+    if (!button) {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const action = button.dataset.inlineAction;
+    const field =
+      button.dataset.field || mismatchBox.dataset.analysisMismatch || "";
+    if (!field) return;
+
+    if (action === "adopt") {
+      const item = itemLookup.get(button.dataset.key || "");
+      if (!item || !isFieldEditable(fieldInput(form, item.field))) return;
+      if (setFieldValueProgrammatically(item.field, item.value)) {
+        confirmField(item.field);
+        if (focusedEvidenceField === item.field) focusedEvidenceField = null;
+      }
+      render();
+      return;
+    }
+    if (action === "keep") {
+      confirmField(field);
+      if (focusedEvidenceField === field) focusedEvidenceField = null;
+      render();
+      return;
+    }
+    if (action === "jump-evidence") {
+      expandedFields.add(field);
+      focusedEvidenceField = field;
+      render();
+      const card = panel.querySelector(`[data-field="${CSS.escape(field)}"]`);
+      if (card) {
+        card.setAttribute("tabindex", "-1");
+        card.scrollIntoView?.({ block: "center" });
+        card.focus();
+      }
     }
   };
 
@@ -694,6 +1033,7 @@ export function createAttachmentAnalysis({
     if (isTrackedField) {
       userTouched.add(name);
       confirmedFields.delete(name);
+      if (focusedEvidenceField === name) focusedEvidenceField = null;
       if (autoFilled.has(name)) {
         autoFilled.delete(name);
         syncFieldHighlight(name);
@@ -711,13 +1051,21 @@ export function createAttachmentAnalysis({
     for (const field of fieldOrder) {
       autoFilled.delete(field);
       syncFieldHighlight(field);
+      fieldInput(form, field)?.classList.remove("analysis-has-mismatch");
     }
+    form
+      .querySelectorAll("[data-analysis-mismatch]")
+      .forEach((node) => node.remove());
     panel.removeEventListener("click", onPanelClick);
+    panel.removeEventListener("toggle", onPanelToggle, true);
+    form.removeEventListener("click", onFormClick);
     form.removeEventListener("input", onFormInput);
     dialog?.removeEventListener("close", destroy);
   };
 
   panel.addEventListener("click", onPanelClick);
+  panel.addEventListener("toggle", onPanelToggle, true);
+  form.addEventListener("click", onFormClick);
   form.addEventListener("input", onFormInput);
   dialog?.addEventListener("close", destroy);
   syncFiles();

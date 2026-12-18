@@ -184,6 +184,65 @@ const fileRoleLabelsByKind = {
   competition: competitionFileRoleLabels,
   exchange: exchangeFileRoleLabels,
 };
+const achievementUploads = {
+  paper: {
+    action: "上传论文",
+    description: "可填写题目、期刊或会议、作者、DOI 和发表日期。也可直接手填。",
+  },
+  competition: {
+    action: "上传获奖证书",
+    description:
+      "可填写竞赛名称、主办方、奖项和获奖日期。也可手填并提供公示链接。",
+  },
+  exchange: {
+    action: "上传参会或实践证明",
+    description: "可填写活动名称、主办单位或地点和活动日期。",
+  },
+  software_copyright: {
+    action: "上传登记材料",
+    description:
+      "可填写软件全称、版本和著作权人。已登记的软件还可核对登记号和日期。",
+  },
+  research_project: {
+    action: "上传项目材料",
+    description: "可填写项目名称、编号、批准机构和日期。也可直接手填。",
+  },
+};
+
+const attachmentNames = {
+  paper_fulltext: /论文全文|论文正文|全文稿/,
+  submission_proof: /投稿(证明|回执|确认)/,
+  acceptance_proof: /录用(通知|证明|函)|接收函/,
+  publication_proof: /发表证明|出版证明/,
+  author_order_proof: /作者顺[位序]证明/,
+  article_page: /文章页面|DOI\s*证明/i,
+  contribution_proof: /贡献(说明|证明)/,
+  copyright_certificate: /登记证书|软著证书/,
+  registration_application: /登记申请|受理证明/,
+  source_code_doc: /源代码|设计说明书/,
+  development_proof: /开发工作证明/,
+  experiment_report: /实验报告/,
+  dataset_doc: /数据集(说明|清单)/,
+  code_artifact: /代码文档|仓库说明/,
+  prototype_doc: /原型(设计|演示)/,
+  project_proof: /项目(参与)?证明|结题证明|立项(通知|证明|批复)/,
+  award_certificate: /获奖证书|荣誉证书/,
+  publicity_proof: /公示|获奖名单/,
+  team_role_proof: /团队成员证明|角色证明/,
+  attendance_proof: /参会证明|邀请函/,
+  presentation_proof: /作报告证明|会议议程|报告PPT/i,
+  poster_proof: /海报/,
+  practice_task_proof: /实践(任务|证明)|结项证明/,
+};
+
+function suggestedFileRole(name, options) {
+  const text = String(name || "");
+  const matches = Object.keys(options).filter((role) =>
+    attachmentNames[role]?.test(text),
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
 const allFileRoleLabels = {
   ...ALL_FILE_ROLE_LABELS,
   ...competitionFileRoleLabels,
@@ -2411,6 +2470,7 @@ async function editRecord(record) {
     ],
     fileRoles = { ...(raw.draft.file_roles || {}) },
     customizedRoles = new Set(Object.keys(raw.draft.file_roles || {})),
+    autoSuggestedRoles = new Set(),
     uploading = false;
   const activeExchangeMode = () =>
     $("#edit-form input[name='participation_mode']:checked")?.value ||
@@ -2463,7 +2523,7 @@ async function editRecord(record) {
             )
             .join(
               "",
-            )}</select></label><label>DOI（选填）<input name="doi" value="${esc(form.doi || "")}" placeholder="10.xxxx/xxxxx"></label><label>文章链接（DOI 或链接至少填一项）<input name="article_url" type="url" value="${esc(form.article_url || "")}" placeholder="https://..."></label>${area("本人贡献", "contribution", form.contribution || "")}`
+            )}</select></label><label>DOI（与文章链接至少填一项）<input name="doi" value="${esc(form.doi || "")}" placeholder="10.xxxx/xxxxx"></label><label>文章链接（DOI 或链接至少填一项）<input name="article_url" type="url" value="${esc(form.article_url || "")}" placeholder="https://..."></label>${area("本人贡献", "contribution", form.contribution || "")}`
         : isCompetition
           ? field(
               "竞赛名称",
@@ -2507,30 +2567,7 @@ async function editRecord(record) {
                   )
                   .join("") || "<small>暂无可引用成果</small>"
               }</div></div>`;
-  const uploadMeta = isProject
-    ? {
-        title: "证明或关联附件（选填）",
-        hint: "支持拖放或点击选择 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
-      }
-    : isSoftware
-      ? {
-          title: "证明材料",
-          hint: "已登记时需上传登记证书或证明附件 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
-        }
-      : isCompetition
-        ? {
-            title: "证明材料",
-            hint: "获奖证书与公示链接至少提供一项 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
-          }
-        : isExchange
-          ? {
-              title: "参与证明材料",
-              hint: "参会 / 报告 / 海报 / 实践任务证明 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
-            }
-          : {
-              title: "证明材料",
-              hint: "支持拖放或点击选择 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB",
-            };
+  const uploadMeta = achievementUploads[raw.kind];
   const uploadIconSvg =
     '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13V4"/><path d="M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.25A1.25 1.25 0 0 0 5.25 16h9.5A1.25 1.25 0 0 0 16 14.75V13.5"/></svg>';
   const review = raw.annual_review;
@@ -2542,20 +2579,40 @@ async function editRecord(record) {
     ? `<label class="full">新版回应的疑点（选填）<select name="supplement_issue_id"><option value="">不附说明</option>${openIssues.map((issue) => `<option value="${esc(issue.id)}">${esc(annualIssueName(issue))}</option>`).join("")}</select></label>${area("新版补证说明", "supplement_note", "", false)}`
     : "";
   const isAchievement = ACHIEVEMENT_KINDS.has(raw.kind);
-  const uploadControl = isPaper
-    ? `<section class="full paper-upload-card" id="upload-dropzone" aria-label="上传论文并自动填写"><input type="file" id="attachments" class="upload-native-input" multiple accept=".pdf,.docx,.jpg,.jpeg,.png" tabindex="-1"><div class="paper-upload-main"><div class="paper-upload-copy"><h3 class="paper-upload-title">上传论文，自动填写</h3><p class="paper-upload-desc">可填写题目、期刊或会议、作者和 DOI。也可直接手填。</p><p class="paper-upload-meta">支持拖放或点击选择 · PDF、DOCX、JPG、PNG，单份 ≤ 50 MB</p></div><div class="paper-upload-actions"><button type="button" class="btn primary upload-trigger" data-upload-trigger>${uploadIconSvg}<span>上传论文</span></button></div></div><label class="analysis-consent paper-upload-consent"><input type="checkbox" id="attachment-use-agent"><span>允许将附件中的部分文字发给 AI，辅助识别（可选）</span></label><div class="paper-upload-status" id="paper-upload-status" hidden><span class="paper-upload-status-text" id="paper-upload-status-text"></span><button type="button" class="linkbtn paper-upload-jump" data-jump-analysis>核对识别结果</button></div><div class="attached-list" id="attached"></div></section>`
-    : `<div class="full upload-field" id="upload-dropzone"><input type="file" id="attachments" class="upload-native-input" multiple accept=".pdf,.docx,.jpg,.jpeg,.png" tabindex="-1"><div class="upload-field-bar"><div class="upload-field-copy"><strong class="upload-field-title">${esc(uploadMeta.title)}</strong><p class="upload-field-hint">${esc(uploadMeta.hint)}</p></div><button type="button" class="btn upload-trigger" data-upload-trigger>${uploadIconSvg}<span>选择附件</span></button></div><div class="attached-list" id="attached"></div></div>`;
+  const fileInput =
+    '<input type="file" id="attachments" class="upload-native-input" multiple accept=".pdf,.docx,.jpg,.jpeg,.png" tabindex="-1">';
+  const uploadHint = "可拖放或选择 PDF、DOCX、JPG、PNG 文件，每份不超过 50 MB";
+  const attachedList = '<div class="attached-list" id="attached"></div>';
+  const uploadControl = uploadMeta
+    ? `<section class="full paper-upload-card" id="upload-dropzone" aria-labelledby="upload-title">
+        ${fileInput}
+        <div class="paper-upload-main">
+          <div class="paper-upload-copy">
+            <h3 id="upload-title" class="paper-upload-title">${uploadMeta.action}，自动填写</h3>
+            <p class="paper-upload-desc">${uploadMeta.description}</p>
+            <p class="paper-upload-meta">${uploadHint}</p>
+          </div>
+          <div class="paper-upload-actions"><button type="button" class="btn primary upload-trigger" data-upload-trigger>${uploadIconSvg}<span>${uploadMeta.action}</span></button></div>
+        </div>
+        <label class="analysis-consent paper-upload-consent"><input type="checkbox" id="attachment-use-agent"><span>允许将附件中的部分文字发给 AI，辅助识别（可选）</span></label>
+        <div class="paper-upload-status" id="paper-upload-status" hidden>
+          <span class="paper-upload-status-text" id="paper-upload-status-text" role="status"></span>
+          <button type="button" class="linkbtn paper-upload-jump" data-jump-analysis>核对识别结果</button>
+        </div>
+        ${attachedList}
+      </section>`
+    : `<div class="full upload-field" id="upload-dropzone">${fileInput}<div class="upload-field-bar"><div class="upload-field-copy"><strong class="upload-field-title">证明材料</strong><p class="upload-field-hint">${uploadHint}</p></div><button type="button" class="btn upload-trigger" data-upload-trigger>${uploadIconSvg}<span>选择附件</span></button></div>${attachedList}</div>`;
   const analysisPanel = isAchievement
     ? '<section class="full attachment-analysis" id="attachment-analysis" aria-label="附件解析与核对" aria-live="polite"></section>'
     : "";
   modal(
     "编辑" + (KIND_LABELS[raw.kind] || "材料"),
-    `<form id="edit-form"><div class="form-grid">${isPaper ? `${uploadControl}${formBody}${supplementFields}${analysisPanel}` : `${formBody}${supplementFields}${uploadControl}${analysisPanel}`}</div><div class="actions" style="justify-content:flex-end;margin-top:22px"><button type="button" class="btn" data-close>取消</button><button class="btn" value="draft" formnovalidate>保存草稿</button><button class="btn primary" value="submit">${review ? "提交新版并复审" : "确认并提交"}</button></div></form>`,
+    `<form id="edit-form"><div class="form-grid">${isAchievement ? `${uploadControl}${formBody}${supplementFields}${analysisPanel}` : `${formBody}${supplementFields}${uploadControl}${analysisPanel}`}</div><div class="actions" style="justify-content:flex-end;margin-top:22px"><button type="button" class="btn" data-close>取消</button><button class="btn" value="draft" formnovalidate>保存草稿</button><button class="btn primary" value="submit">${review ? "提交新版并复审" : "确认并提交"}</button></div></form>`,
   );
   const editFormEl = $("#edit-form");
   let latestAnalysisState = null;
-  const syncPaperUploadStatus = (analysisState = latestAnalysisState) => {
-    if (!isPaper) return;
+  const syncUploadStatus = (analysisState = latestAnalysisState) => {
+    if (!isAchievement) return;
     latestAnalysisState = analysisState;
     const statusBar = editFormEl.querySelector("#paper-upload-status");
     const statusText = editFormEl.querySelector("#paper-upload-status-text");
@@ -2564,7 +2621,7 @@ async function editRecord(record) {
     if (uploading) {
       statusBar.hidden = false;
       statusBar.classList.remove("is-warn");
-      statusText.textContent = "正在上传论文附件…";
+      statusText.textContent = "正在上传附件…";
       if (jumpBtn) jumpBtn.hidden = true;
       return;
     }
@@ -2582,6 +2639,8 @@ async function editRecord(record) {
     statusText.textContent = `已上传 ${files.length} 份 · ${analysisState?.summary || "附件已解析"}`;
     if (jumpBtn) jumpBtn.hidden = false;
   };
+  if (isSoftware) bindSoftwareCopyrightForm(editFormEl);
+  if (isProject) bindResearchProjectForm(editFormEl, () => files, esc);
   const attachmentAnalysis = isAchievement
     ? createAttachmentAnalysis({
         form: editFormEl,
@@ -2591,13 +2650,11 @@ async function editRecord(record) {
         api,
         esc,
         getFiles: () => files,
-        onStateChange: isPaper ? syncPaperUploadStatus : undefined,
+        onStateChange: syncUploadStatus,
       })
     : null;
   if (attachmentAnalysis)
     activeEditCleanup = () => attachmentAnalysis.destroy();
-  if (isSoftware) bindSoftwareCopyrightForm(editFormEl);
-  if (isProject) bindResearchProjectForm(editFormEl, () => files, esc);
   const syncCompetitionHints = () => {
     if (!isCompetition) return;
     const membersText =
@@ -2636,7 +2693,10 @@ async function editRecord(record) {
         const activeRole = Object.hasOwn(roleOptions, fileRoles[f.id])
           ? fileRoles[f.id]
           : fallbackRole;
-        return `<div class="file"><span>${esc(f.name)}</span><label class="file-role">材料类型<select data-role="${f.id}">${Object.entries(
+        const roleHeading = autoSuggestedRoles.has(f.id)
+          ? "材料类型 · 已识别"
+          : "材料类型";
+        return `<div class="file"><span>${esc(f.name)}</span><label class="file-role"><span class="file-role-label">${roleHeading}</span><select data-role="${f.id}" aria-label="${esc(f.name)} 的材料类型">${Object.entries(
           roleOptions,
         )
           .map(
@@ -2652,8 +2712,14 @@ async function editRecord(record) {
       .querySelectorAll("[data-role]")
       .forEach((select) => {
         select.onchange = () => {
-          customizedRoles.add(select.dataset.role);
-          fileRoles[select.dataset.role] = select.value;
+          const id = select.dataset.role;
+          customizedRoles.add(id);
+          autoSuggestedRoles.delete(id);
+          fileRoles[id] = select.value;
+          const labelEl = select
+            .closest(".file-role")
+            ?.querySelector(".file-role-label");
+          if (labelEl) labelEl.textContent = "材料类型";
         };
       });
     $("#attached")
@@ -2661,7 +2727,11 @@ async function editRecord(record) {
       .forEach(
         (b) =>
           (b.onclick = () => {
-            files = files.filter((f) => f.id !== b.dataset.remove);
+            const removeId = b.dataset.remove;
+            files = files.filter((f) => f.id !== removeId);
+            delete fileRoles[removeId];
+            customizedRoles.delete(removeId);
+            autoSuggestedRoles.delete(removeId);
             renderFiles();
           }),
       );
@@ -2681,12 +2751,20 @@ async function editRecord(record) {
       mode === "practice_task" ? "实践项目名称" : "会议 / 学术活动名称";
     $("#exchange-mode-guide").textContent =
       `${meta.proofHint}（归档后将归入成长画像「${meta.portraitTarget}」维度）。`;
-    $("#exchange-presentation-wrap").hidden = !needPresentation;
-    $("#exchange-presentation-input").required = needPresentation;
+    const presWrap = $("#exchange-presentation-wrap");
+    const presInput = $("#exchange-presentation-input");
+    presWrap.hidden = !needPresentation;
+    presWrap.style.display = needPresentation ? "" : "none";
+    presInput.required = needPresentation;
+    presInput.disabled = !needPresentation;
     $("#exchange-presentation-label").textContent =
       mode === "talk" ? "报告题目" : "海报题目";
-    $("#exchange-practice-wrap").hidden = !needPractice;
-    $("#exchange-practice-input").required = needPractice;
+    const pracWrap = $("#exchange-practice-wrap");
+    const pracInput = $("#exchange-practice-input");
+    pracWrap.hidden = !needPractice;
+    pracWrap.style.display = needPractice ? "" : "none";
+    pracInput.required = needPractice;
+    pracInput.disabled = !needPractice;
     $("#edit-form")
       .querySelectorAll(".mode-card")
       .forEach((card) => {
@@ -2714,7 +2792,8 @@ async function editRecord(record) {
           const nextDefault =
             exchangeModeFileRoles[activeExchangeMode()] || "attendance_proof";
           for (const f of files) {
-            if (!customizedRoles.has(f.id)) fileRoles[f.id] = nextDefault;
+            if (!customizedRoles.has(f.id) && !autoSuggestedRoles.has(f.id))
+              fileRoles[f.id] = nextDefault;
           }
           syncExchangeMode();
           renderFiles();
@@ -2738,10 +2817,10 @@ async function editRecord(record) {
     if (agentCheckbox) agentCheckbox.disabled = true;
     const buttons = editFormEl.querySelectorAll("button");
     buttons.forEach((b) => (b.disabled = true));
-    syncPaperUploadStatus();
+    syncUploadStatus();
     const uploadedIds = [];
     try {
-      const useAgent = isPaper && Boolean(agentCheckbox?.checked);
+      const useAgent = Boolean(agentCheckbox?.checked);
       const uploadPath =
         "/submissions/" +
         raw.id +
@@ -2752,11 +2831,23 @@ async function editRecord(record) {
         data.append("file", f);
         const uploaded = await api(uploadPath, { method: "POST", body: data });
         if (!editFormEl.isConnected) return;
-        if (replaceId) files = files.filter((file) => file.id !== replaceId);
+        if (replaceId) {
+          files = files.filter((file) => file.id !== replaceId);
+          delete fileRoles[replaceId];
+          customizedRoles.delete(replaceId);
+          autoSuggestedRoles.delete(replaceId);
+        }
+        if (isAchievement) {
+          const suggested = suggestedFileRole(uploaded.name, roleOptions);
+          if (suggested) {
+            fileRoles[uploaded.id] = suggested;
+            autoSuggestedRoles.add(uploaded.id);
+          }
+        }
         files.push(uploaded);
         uploadedIds.push(uploaded.id);
       }
-      if (!isPaper) toast("上传完成，请保存草稿或正式提交");
+      if (!isAchievement) toast("上传完成，请保存草稿或正式提交");
     } catch (e) {
       showError(e);
     } finally {
@@ -2768,7 +2859,7 @@ async function editRecord(record) {
       buttons.forEach((b) => (b.disabled = false));
       if (editFormEl.isConnected) {
         renderFiles(uploadedIds);
-        syncPaperUploadStatus();
+        syncUploadStatus();
       }
     }
   };
@@ -2868,6 +2959,13 @@ async function editRecord(record) {
           throw Error(
             "竞赛与获奖申报需上传证书等证明附件，或填写有效的公示链接（至少提供一项）",
           );
+        if (
+          isProject &&
+          values.project_start_date &&
+          values.project_end_date &&
+          values.project_end_date < values.project_start_date
+        )
+          throw Error("项目结束日期不能早于项目开始日期");
         if (isExchange) {
           if (values.end_date && values.end_date < values.activity_date)
             throw Error("结束日期不能早于活动日期");

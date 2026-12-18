@@ -2494,3 +2494,88 @@ dialog::backdrop {
   border-color: #60a5fa;
   background-color: #f8fbff;
 }
+
+.analysis-has-mismatch {
+  border-color: #d97706;
+  background-color: #fffbeb;
+}
+.analysis-inline-mismatch {
+  margin-top: 2px;
+  padding: 7px 9px;
+  border: 1px solid #f5d08a;
+  border-left: 3px solid #d97706;
+  border-radius: 6px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 12px;
+  line-height: 1.45;
+  display: grid;
+  gap: 5px;
+}
+.analysis-mismatch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.analysis-mismatch-badge {
+  font-weight: 600;
+  color: #9a3412;
+}
+.analysis-mismatch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.analysis-mismatch-compare {
+  display: grid;
+  gap: 3px;
+}
+.analysis-mismatch-pair {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.analysis-mismatch-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(180, 83, 9, 0.1);
+  color: #92400e;
+  font-size: 11px;
+}
+.analysis-mismatch-val {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.analysis-mismatch-more {
+  font-size: 11px;
+  color: #92400e;
+}
+.analysis-evidence-details {
+  border-top: 1px dashed #e2e8f0;
+  padding-top: 6px;
+}
+.analysis-evidence-summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #526074;
+  user-select: none;
+  list-style-position: inside;
+}
+.analysis-evidence-summary:hover {
+  color: var(--ink);
+}
+.analysis-evidence-details[open] .analysis-evidence-summary {
+  margin-bottom: 6px;
+}
+.analysis-field.is-targeted {
+  border-color: var(--campus-red);
+  box-shadow: 0 0 0 2px rgba(165, 31, 53, 0.14);
+}
+.analysis-return-btn {
+  font-weight: 600;
+}
