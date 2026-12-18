@@ -282,6 +282,25 @@ class ReviewChange(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
+class ReviewNotification(Base):
+    __tablename__ = "review_notifications"
+    __table_args__ = (
+        UniqueConstraint(
+            "version_id",
+            "outcome",
+            name="uq_review_notifications_version_outcome",
+        ),
+        Index("ix_review_notifications_user_created", "user_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    submission_id: Mapped[str] = mapped_column(ForeignKey("submissions.id"))
+    version_id: Mapped[str] = mapped_column(ForeignKey("submission_versions.id"))
+    outcome: Mapped[str] = mapped_column(String(30))
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    read_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
 class PortraitSnapshot(Base):
     __tablename__ = "portrait_snapshots"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)

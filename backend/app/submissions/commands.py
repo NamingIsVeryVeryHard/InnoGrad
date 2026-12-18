@@ -3,10 +3,12 @@
 import hashlib
 import json
 import os
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from ..access import can_read, relation
 from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
@@ -36,6 +38,7 @@ from .forms import (
     normalize_file_roles,
     validate_submission_form,
 )
+from .notifications import record_review_notification
 from .queries import latest_review_job, latest_suggestion, operations_jobs
 
 
@@ -809,6 +812,13 @@ def _record_decision(
         session.add(
             Outbox(kind="review.approved", aggregate_id=sub.id, payload=payload)
         )
+    elif outcome == "returned":
+        record_review_notification(
+            cast(Session, session),
+            cast(Submission, sub),
+            cast(str, version_id),
+            "returned",
+        )
     action = f"agent.review_{outcome}" if job_id is not None else f"review.{outcome}"
     session.add(
         Audit(actor_id=actor_id, action=audit_action or action, object_id=version_id)
@@ -860,6 +870,9 @@ def apply_auto_decision(session: Any, job: Any) -> None:
                     "reason": "账号或指导授权已变化，需机构核验",
                 },
             }
+            record_review_notification(
+                session, sub, job.version_id, "institution_required"
+            )
             return
         job.result = {
             **base_result,
@@ -877,8 +890,13 @@ def apply_auto_decision(session: Any, job: Any) -> None:
         return
     if job.config.get("workflow") != "agent":
         return
-    job.result = {**base_result, "routing": {"state": outcome, "reason": reason}}
+    if job.status != "cancelled":
+        job.result = {**base_result, "routing": {"state": outcome, "reason": reason}}
     if outcome != "passed":
+        if outcome == "exception":
+            record_review_notification(
+                session, sub, job.version_id, "institution_required"
+            )
         return
     if not _agent_authorization_valid(session, sub):
         job.result = {
@@ -888,6 +906,7 @@ def apply_auto_decision(session: Any, job: Any) -> None:
                 "reason": "账号或指导授权已变化，需机构核验",
             },
         }
+        record_review_notification(session, sub, job.version_id, "institution_required")
         return
     _record_decision(
         session,
@@ -1055,3 +1074,10 @@ def archive_approved(session, event):
             .values(status="completed")
         )
     ensure_snapshot(session, archive, sub)
+    if cast(CursorResult[object], changed).rowcount == 1:
+        record_review_notification(
+            cast(Session, session),
+            cast(Submission, sub),
+            cast(Version, version).id,
+            "archived",
+        )

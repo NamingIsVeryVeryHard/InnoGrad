@@ -16,6 +16,7 @@ from app.db import (
     Version,
     uid,
 )
+from app.submissions.annual import MAX_ATTEMPTS
 from app.worker import run_ai
 from app.worker import drain
 from test_workflow import env, post, submitted
@@ -127,7 +128,82 @@ def uncertain_report(pack: ReviewPack, config: object, root: object) -> ReviewRe
     return finding_report(pack, config, root, "unable_to_determine")
 
 
-def test_pass_auto_archives_and_updates_portrait_once(env, monkeypatch):
+NOTIFICATIONS = "/api/v1/review-notifications"
+
+
+def notifications(client: Client) -> list[dict[str, object]]:
+    response = client.get(NOTIFICATIONS)
+    assert response.status_code == 200, response.text
+    assert isinstance(response.json(), list)
+    return response.json()
+
+
+def assert_notice(
+    notice: dict[str, object],
+    submission_id: str,
+    version_id: str,
+    number: int,
+    outcome: str,
+) -> None:
+    assert isinstance(notice["id"], str) and notice["id"]
+    assert isinstance(notice["created_at"], str) and notice["created_at"]
+    assert type(notice["version_number"]) is int
+    assert notice["read"] is False
+    assert notice == {
+        "id": notice["id"],
+        "submission_id": submission_id,
+        "version_id": version_id,
+        "version_number": number,
+        "title": "测试论文",
+        "outcome": outcome,
+        "created_at": notice["created_at"],
+        "read": False,
+    }
+
+
+def test_private_draft_has_no_review_notification(env: WorkflowEnv) -> None:
+    _, clients, ids = env
+    student = clients["student1"]
+    draft = workflow_post(
+        student,
+        "/api/v1/submissions",
+        {"kind": "paper", "reviewer_id": ids["teacher"]},
+    )
+    assert draft.status_code == 201, draft.text
+    assert notifications(student) == []
+
+
+def test_only_owner_can_read_and_returned_todo_survives_read(
+    env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, clients, _ = env
+    student = clients["student1"]
+    ident, _, _, first = prepare(env, monkeypatch)
+    assert notifications(student) == []
+    assert run_ai(app.state.sessions, processor=uncertain_report)
+    (notice,) = notifications(student)
+    assert_notice(notice, ident, first["version_id"], 1, "returned")
+    read_url = f"{NOTIFICATIONS}/{notice['id']}/read"
+    other = clients["student2"]
+    assert notifications(other) == []
+    assert workflow_post(other, read_url, {}).status_code in (403, 404)
+    assert notifications(student) == [notice]
+    summary = "/api/v1/workbench/summary"
+    returned = student.get(summary).json()["todos"]["returned"]
+    assert [item["id"] for item in returned["items"]] == [ident]
+    for _ in range(2):
+        response = workflow_post(student, read_url, {})
+        assert response.status_code == 200, response.text
+        assert response.json()["read"] is True
+        (updated,) = notifications(student)
+        assert updated["read"] is True
+        assert updated == {**notice, "read": True}
+    assert student.get(summary).json()["todos"]["returned"] == returned
+
+
+def test_pass_auto_archives_and_updates_portrait_once(
+    env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
     app, c, ids = env
     ident, fid, draft, result = prepare(env, monkeypatch)
     assert run_ai(app.state.sessions, processor=report)
@@ -140,6 +216,8 @@ def test_pass_auto_archives_and_updates_portrait_once(env, monkeypatch):
     assert row["status"] == "archived"
     assert row["decisions"][0]["actor_type"] == "agent"
     assert row["decisions"][0]["ai_job_id"] == result["ai_job_id"]
+    (notice,) = notifications(c["student1"])
+    assert_notice(notice, ident, result["version_id"], 1, "archived")
     portrait = (
         c["student1"].get("/api/v1/students/" + ids["student1"] + "/portrait").json()
     )
@@ -195,6 +273,8 @@ def test_material_findings_return_submission_and_student_can_resubmit(
         row["submission_id"] == ident and row["institution_required"] for row in queue
     )
 
+    (notice,) = notifications(student)
+    assert_notice(notice, ident, first["version_id"], 1, "returned")
     edited = student.patch(
         url + "/draft",
         json={
@@ -211,6 +291,7 @@ def test_material_findings_return_submission_and_student_can_resubmit(
     )
     assert submitted_again.status_code == 202, submitted_again.text
     second = submitted_again.json()
+    assert notifications(student) == [notice]
     assert second["number"] == 2
     assert second["ai_job_id"] != first["ai_job_id"]
     historical = student.get(f"/api/v1/ai-jobs/{first['ai_job_id']}").json()
@@ -219,6 +300,11 @@ def test_material_findings_return_submission_and_student_can_resubmit(
     assert historical["student_action"] is None
     assert run_ai(app.state.sessions, processor=report)
     drain(app.state.sessions)
+    history = notifications(student)
+    history.remove(notice)
+    (latest,) = history
+    assert latest["id"] != notice["id"]
+    assert_notice(latest, ident, second["version_id"], 2, "archived")
     archived = student.get(url).json()
     assert archived["status"] == "archived"
     assert archived["effective_archive"]["version_id"] == second["version_id"]
@@ -272,7 +358,8 @@ def test_archived_material_findings_leave_archive_until_student_opens_update(
 
 
 @pytest.mark.parametrize(
-    "case", ["unverifiable_report", "parse_limit", "failed", "empty", "all_na"]
+    "case",
+    ["unverifiable_report", "parse_limit", "failed", "interrupted", "empty", "all_na"],
 )
 def test_technical_exceptions_keep_institution_review_available(
     env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch, case: str
@@ -294,11 +381,17 @@ def test_technical_exceptions_keep_institution_review_available(
             r["checks"][-1]["conclusion"] = "not_applicable"
         return r
 
-    assert run_ai(app.state.sessions, processor=process)
+    if case == "interrupted":
+        with app.state.sessions.begin() as session:
+            expired = session.get(AIJob, result["ai_job_id"])
+            expired.status = "running"
+            expired.attempts = MAX_ATTEMPTS
+            expired.lease_until = "2000-01-01T00:00:00+00:00"
+    run_ai(app.state.sessions, processor=process)
     drain(app.state.sessions)
     job = c["student1"].get(f"/api/v1/ai-jobs/{result['ai_job_id']}").json()
     assert job["material_review"]["state"] == (
-        "failed" if case == "failed" else "exception"
+        "failed" if case in ("failed", "interrupted") else "exception"
     )
     assert job["institution_required"] is True
     assert job["student_action_required"] is False
@@ -307,6 +400,8 @@ def test_technical_exceptions_keep_institution_review_available(
     assert row["status"] == "pending_review" and not row["effective_archive_id"]
     assert row["decisions"] == []
     assert c["manager"].get("/api/v1/review-queue").json()[0]["institution_required"]
+    (notice,) = notifications(c["student1"])
+    assert_notice(notice, ident, result["version_id"], 1, "institution_required")
     response = workflow_post(
         c["manager"],
         "/api/v1/submissions/" + ident + "/decision",
@@ -320,17 +415,47 @@ def test_technical_exceptions_keep_institution_review_available(
     assert response.status_code == 200, response.text
 
 
+def test_retry_failure_preserves_read_institution_notice(
+    env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, clients, _ = env
+    student = clients["student1"]
+    ident, _, _, result = prepare(env, monkeypatch)
+
+    def fail(_pack: ReviewPack, _config: object, _root: object) -> ReviewReport:
+        raise RuntimeError("model unavailable")
+
+    assert run_ai(app.state.sessions, processor=fail)
+    (notice,) = notifications(student)
+    assert_notice(notice, ident, result["version_id"], 1, "institution_required")
+    read = workflow_post(student, f"{NOTIFICATIONS}/{notice['id']}/read", {})
+    assert read.status_code == 200, read.text
+    assert read.json()["read"] is True
+    retry = workflow_post(
+        clients["teacher"],
+        f"/api/v1/submissions/{ident}/ai-jobs",
+        {"version_id": result["version_id"]},
+    )
+    assert retry.status_code == 202, retry.text
+    assert run_ai(app.state.sessions, processor=fail)
+    job = student.get(f"/api/v1/ai-jobs/{retry.json()['id']}").json()
+    assert job["material_review"]["state"] == "failed"
+    assert notifications(student) == [{**notice, "read": True}]
+
+
 @pytest.mark.parametrize("processor", [report, uncertain_report])
 def test_cancelled_response_cannot_decide(
     env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch, processor: ReviewProcessor
 ) -> None:
     app, c, _ = env
     ident, _, _, result = prepare(env, monkeypatch)
+    at_cancel: list[dict[str, object]] = []
     job_url = f"/api/v1/ai-jobs/{result['ai_job_id']}"
 
     def process(pack: ReviewPack, config: object, root: object) -> ReviewReport:
         cancelled = workflow_post(c["student1"], job_url + "/cancel", {})
         assert cancelled.status_code == 200, cancelled.text
+        at_cancel.extend(notifications(c["student1"]))
         return processor(pack, config, root)
 
     assert run_ai(app.state.sessions, processor=process)
@@ -341,6 +466,9 @@ def test_cancelled_response_cannot_decide(
     job = c["student1"].get(job_url).json()
     assert job["material_review"]["state"] == "cancelled"
     assert job["result"] is None
+    (notice,) = at_cancel
+    assert_notice(notice, ident, result["version_id"], 1, "institution_required")
+    assert notifications(c["student1"]) == at_cancel
     assert job["student_action_required"] is False
 
 
@@ -365,6 +493,7 @@ def test_superseded_job_cannot_decide(
     assert detail["decisions"] == []
     superseded = c["student1"].get(f"/api/v1/ai-jobs/{result['ai_job_id']}").json()
     assert superseded["status"] == "succeeded"
+    assert notifications(c["student1"]) == []
     assert superseded["historical_only"]
     assert superseded["student_action_required"] is False
     assert superseded["student_action"] is None
@@ -420,6 +549,7 @@ def test_obsolete_version_cannot_decide_current_submission(
     assert detail["decisions"] == []
     obsolete = c["student1"].get(f"/api/v1/ai-jobs/{result['ai_job_id']}").json()
     assert obsolete["status"] == "succeeded"
+    assert notifications(c["student1"]) == []
     assert obsolete["historical_only"]
     assert obsolete["student_action_required"] is False
 

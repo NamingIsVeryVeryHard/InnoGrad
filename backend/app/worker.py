@@ -6,10 +6,12 @@ import os
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
+from typing import cast
 
 import httpx
 from pydantic import ValidationError
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.orm import Session
 
 from .access import can_read
 from .assessments.rules import ASSESSMENT_KINDS
@@ -111,6 +113,31 @@ def process_exports(factory, limit=20):
     return count
 
 
+def _fail_expired_jobs(session: Session) -> None:
+    expired_ids = list(
+        session.scalars(
+            update(AIJob)
+            .where(
+                AIJob.status == "running",
+                AIJob.lease_until < now(),
+                AIJob.attempts >= annual.MAX_ATTEMPTS,
+            )
+            .values(
+                status="failed",
+                error="执行中断超过恢复上限",
+                execution_token=None,
+                lease_until=None,
+                finished_at=now(),
+            )
+            .returning(AIJob.id)
+        )
+    )
+    for expired_id in expired_ids:
+        expired_job = session.get(AIJob, expired_id)
+        if expired_job is not None:
+            commands.apply_auto_decision(session, expired_job)
+
+
 def run_ai(factory, root=None, processor=None):
     """One attempt outside DB transaction. Expired leases recover, fenced writes reject late workers."""
     root = root or os.getenv("FILE_ROOT", "runtime/files")
@@ -126,21 +153,7 @@ def run_ai(factory, root=None, processor=None):
             .limit(1)
         )
         if not job:
-            session.execute(
-                update(AIJob)
-                .where(
-                    AIJob.status == "running",
-                    AIJob.lease_until < now(),
-                    AIJob.attempts >= annual.MAX_ATTEMPTS,
-                )
-                .values(
-                    status="failed",
-                    error="执行中断超过恢复上限",
-                    execution_token=None,
-                    lease_until=None,
-                    finished_at=now(),
-                )
-            )
+            _fail_expired_jobs(cast(Session, session))
             return False
         is_assessment = (
             job.input_pack.get("snapshot", {}).get("requirements", {}).get("kind")

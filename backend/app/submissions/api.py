@@ -5,13 +5,14 @@ import os
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi import File as Upload
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
 from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from ..access import (
     Input,
@@ -50,6 +51,11 @@ from .forms import (
     SubmissionKind,
     normalize_file_roles,
 )
+from .notifications import (
+    ReviewNotificationItem,
+    list_review_notifications,
+    mark_review_notification_read,
+)
 from .queries import (
     assessment_job_status,
     latest_review_job,
@@ -67,6 +73,30 @@ router = APIRouter()
 @router.get("/api/v1/review-queue")
 def queue(user=Depends(authenticated), session=Depends(get_session)):
     return review_queue(session, user)
+
+
+class EmptyInput(Input):
+    pass
+
+
+@router.get("/api/v1/review-notifications")
+def review_notifications(
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+) -> list[ReviewNotificationItem]:
+    return list_review_notifications(session, user)
+
+
+@router.post("/api/v1/review-notifications/{ident}/read")
+def read_review_notification(
+    ident: str,
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+    _body: EmptyInput | None = None,
+) -> dict[str, bool]:
+    if not mark_review_notification_read(session, user, ident):
+        error(404, "通知不存在或无权访问")
+    return {"read": True}
 
 
 @router.get("/api/v1/submissions")
@@ -802,5 +832,8 @@ def cancel_ai(
     )
     if not changed.rowcount:
         error(409, "任务已经结束")
+    cancelled_job = session.get(AIJob, ident, populate_existing=True)
+    if cancelled_job is not None:
+        commands.apply_auto_decision(session, cancelled_job)
     audit(session, user, "ai.cancelled", ident)
     return finish(session, idem, {"status": "cancelled"})
