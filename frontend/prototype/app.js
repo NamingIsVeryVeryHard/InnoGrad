@@ -303,6 +303,32 @@ const navs = [
   ["logs", "history", "操作记录"],
   ["settings", "settings", "系统设置"],
 ];
+function queueItemFor(recordId) {
+  return reviewQueue.find((item) => item.submission_id === recordId) || null;
+}
+function hasStudentReviewAdvice(r) {
+  if (r.raw.annual_review || isAssessment(r.kind)) return false;
+  return queueItemFor(r.id)?.student_action_required === true;
+}
+function materialReviewNotice(raw, ai) {
+  if (!ai) return "";
+  const label = ai.material_review?.label || "请核对审核意见";
+  const activePending = raw.status === "pending_review" && !ai.historical_only;
+  if (ai.student_action_required) {
+    const title =
+      raw.status === "archived"
+        ? "有审核建议，原归档仍有效"
+        : raw.status === "returned"
+          ? "已退回学生补正"
+          : "待学生补正";
+    const advice = ai.student_action?.advice || label;
+    return `<div class="callout amber"><strong>${title}</strong><p style="margin-top:6px">${esc(advice)}</p></div>`;
+  }
+  if (ai.institution_required && activePending) {
+    return `<div class="callout amber">已转交机构处理：${esc(label)}</div>`;
+  }
+  return "";
+}
 function studentNavCounts() {
   const counts = { training: 0, achievements: 0 };
   if (role !== "student") return counts;
@@ -311,7 +337,13 @@ function studentNavCounts() {
     if (record.student !== me.id) continue;
     const review = record.raw.annual_review;
     if (record.task && record.status !== "draft") submitted.add(record.task);
-    if (record.status !== "returned" && !review?.can_supplement && review?.state !== "returned") continue;
+    if (
+      record.status !== "returned" &&
+      !review?.can_supplement &&
+      review?.state !== "returned" &&
+      !hasStudentReviewAdvice(record)
+    )
+      continue;
     if (isAssessment(record.kind) || record.kind === "annual") counts.training++;
     else counts.achievements++;
   }
@@ -484,7 +516,9 @@ function recordTable(rr, compact = false) {
           : r.kind === "exchange" && r.participationMode
             ? `<span class="mode-pill mode-${esc(r.participationMode)}">${esc(exchangeModeLabels[r.participationMode] || r.participationMode)}</span>`
             : "";
-      return `<tr><td>${person(r.student)}</td><td><div class="cell-title" style="max-width:${compact ? "190" : "280"}px;overflow:hidden;text-overflow:ellipsis">${esc(compact ? compactTitle : r.title)}</div><small style="display:block;margin-top:6px">${esc(KIND_LABELS[r.kind] || "培养材料")}${subBadges ? " " + subBadges : ""} · ${versionNumber ? "V" + versionNumber : "工作稿"}</small></td>${compact ? "" : `<td>${esc(r.reviewer)}</td><td>${esc(date(r.updated))}</td>`}<td>${badge(r.status, r.raw.annual_review)}</td><td><button class="linkbtn" data-action="record:${r.id}">${role === "student" && r.raw.annual_review?.state === "needs_evidence" ? "查看补证要求" : role === "student" && ["draft", "returned"].includes(r.status) ? "继续填写" : r.status === "pending" && ["teacher", "manager"].includes(role) && (r.raw.annual_review?.can_decide ?? r.raw.reviewer_id === me.id) ? "去审核" : "查看详情"} &nbsp;↗</button></td></tr>`;
+      const archivedAdvice =
+        r.status === "archived" && hasStudentReviewAdvice(r);
+      return `<tr><td>${person(r.student)}</td><td><div class="cell-title" style="max-width:${compact ? "190" : "280"}px;overflow:hidden;text-overflow:ellipsis">${esc(compact ? compactTitle : r.title)}</div><small style="display:block;margin-top:6px">${esc(KIND_LABELS[r.kind] || "培养材料")}${subBadges ? " " + subBadges : ""} · ${versionNumber ? "V" + versionNumber : "工作稿"}</small></td>${compact ? "" : `<td>${esc(r.reviewer)}</td><td>${esc(date(r.updated))}</td>`}<td>${badge(r.status, r.raw.annual_review)}${archivedAdvice ? ' <span class="badge amber">有审核建议</span>' : ""}</td><td><button class="linkbtn" data-action="record:${r.id}">${role === "student" && r.raw.annual_review?.state === "needs_evidence" ? "查看补证要求" : role === "student" && archivedAdvice ? "查看审核建议" : role === "student" && ["draft", "returned"].includes(r.status) ? "继续填写" : r.status === "pending" && ["teacher", "manager"].includes(role) && (r.raw.annual_review?.can_decide ?? r.raw.reviewer_id === me.id) ? "去审核" : "查看详情"} &nbsp;↗</button></td></tr>`;
     })
     .join("")}</tbody></table></div>`;
 }
@@ -525,6 +559,9 @@ function dashboard() {
           }
           if (review && role === "manager") {
             return key !== "returned" && review.can_decide;
+          }
+          if (role === "student" && hasStudentReviewAdvice(r)) {
+            return key !== "pending";
           }
           return key === "all"
             ? ["pending", "returned", "draft"].includes(r.status)
@@ -1472,6 +1509,13 @@ async function openInitialPage() {
   if (
     /^[A-Za-z0-9-]+$/.test(id || "") &&
     (page === "tasks" ||
+      page === "dashboard" ||
+      page === "reviews" ||
+      page === "alerts" ||
+      page === "papers" ||
+      page === "competitions" ||
+      page === "exchanges" ||
+      page === "archives" ||
       isAssessment(page) ||
       Object.values(CAMPUS_ACHIEVEMENT_PAGES).includes(page))
   ) {
@@ -1618,7 +1662,11 @@ async function showRecord(record) {
     currentPeople.find((p) => p.id === r.student)?.name ||
     student(r.student).name;
   const canConfirm =
-    review && (capabilities.workflow !== "agent" || ai?.institution_required);
+    review &&
+    (capabilities.workflow !== "agent" ||
+      (ai?.institution_required &&
+        !ai?.historical_only &&
+        !ai?.student_action_required));
   const correction =
     mine && r.kind !== "annual" && r.effective
       ? raw.corrections.find(
@@ -1650,10 +1698,15 @@ async function showRecord(record) {
     "paper",
     "software_copyright",
     "research_project",
+    "competition",
+    "exchange",
   ].includes(r.kind);
+  const canUpdate = mine && r.status === "archived" && isAchievement;
+  const aiBusy = Boolean(ai && ["queued", "running"].includes(ai.status));
+  const reviewNotice = materialReviewNotice(raw, ai);
   modal(
     (KIND_LABELS[r.kind] || "培养材料") + " · 材料详情",
-    `<div class="actions" style="margin-bottom:18px">${badge(r.status, raw.annual_review)}<span class="muted">${esc(studentName)} · ${esc(r.reviewer)}复核 · ${r.versions.length ? "V" + r.versions.length : "工作稿"}</span></div><h2>${esc(r.title)}</h2>${raw.annual_review ? '<div id="annual-review-detail"></div>' : ""}${r.effective ? `<div class="callout" style="margin-top:17px">有效认定 V${r.effective.number} · ${esc(r.effective.title)} · ${date(r.effective.time)}。新版本归档前，此认定持续有效。</div>` : ""}${correctionOpinion}${!raw.annual_review && r.status === "approved" ? '<div class="callout amber" style="margin-top:17px">审核已通过，正在自动归档并更新画像。点击“刷新详情”查看真实处理状态。</div>' : ""}<dl class="facts"><div><dt>材料类别</dt><dd>${esc(KIND_LABELS[r.kind] || "培养材料")}</dd></div><div><dt>${raw.annual_review ? "培养周期" : "当前状态"}</dt><dd>${esc(achievementStatusSummary(r.kind, r.form, taskPeriod))}</dd></div></dl>${duplicateBanner}${["competition", "exchange"].includes(r.kind) ? recordDetailBody(r) : customDetail || `<h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`}${r.refs.length ? `<h3>引用成果</h3>${r.refs.map((ref) => `<div class="evidence">${esc(achievementTitle(ref.kind || "paper", ref.form))} · ${ref.recognition === "archived" ? "已认定" : "待核验"}<small> · 固定版本 ${esc(ref.version_id.slice(0, 8))}</small></div>`).join("")}` : ""}<h3>证明材料</h3>${r.files.map((f) => `<div class="file"><span>${icon("paper", 15)} ${esc(f.name)} <small>${esc(allFileRoleLabels[f.role] || "其他证明材料")} · ${Math.ceil(f.size / 1024)} KB</small></span><button class="linkbtn" data-action="file:${f.id}">下载原件</button></div>`).join("") || '<p class="muted">尚无附件。</p>'}${raw.annual_review ? "" : `<div class="evidence" style="margin-top:23px"><h4>${icon("spark")} Agent 材料审核 · ${ai?.result?.simulation ? "模拟报告 · 未调用真实 Agent" : !capabilities.model_configured ? "待配置" : ai ? esc(jobNames[ai.status] || ai.status) : "尚未启动"}</h4><p>${ai ? "运行模式：" + esc(ai.mode) : "正式提交后自动进入 Agent 审核队列。"} ${ai?.historical_only ? "此结果仅供历史参考。" : ""}</p>${ai?.institution_required ? `<div class="callout amber">已转交机构处理：${esc(ai.material_review.label)}</div>` : ""}${ai?.error ? `<p class="warn">${esc(ai.error)}</p>` : ""}${(ai?.result?.checks || []).map((c) => `<div style="border-top:1px solid #dfe8d9;margin-top:10px;padding-top:10px"><strong>${esc(conclusions[c.conclusion] || c.conclusion)} · ${esc(c.rule_id)}</strong><p>${esc(c.explanation)}</p>${c.suggestion ? `<p>建议：${esc(c.suggestion)}</p>` : ""}${(c.evidence || []).map((e) => `<blockquote>${esc(e.quote)}</blockquote><button class="linkbtn" data-action="file:${e.file_id}">原件 ${e.page_number ? "第 " + e.page_number + " 页" : "段落 " + esc(e.paragraph_id)}</button>`).join("")}${(c.limitations || []).map((l) => `<p class="muted">${esc(l)}</p>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px">${raw.current_version_id ? btn(capabilities.model_configured ? "启动 / 重试 Agent" : "查看 Agent 配置", "ai:" + r.id) : ""}${ai && ["queued", "running"].includes(ai.status) ? btn("取消 Agent 任务", "cancel-ai:" + ai.id + ":" + r.id) : ""}${btn("刷新详情", "record:" + r.id)}</div></div>`}${canConfirm ? `<h3 style="margin-top:20px">机构异常处理意见</h3><textarea id="opinion" aria-label="机构异常处理意见" style="width:100%;margin:12px 0" placeholder="填写复核依据或明确的补正要求"></textarea><label style="display:flex;gap:8px;margin-bottom:15px"><input id="confirm-evidence" type="checkbox">我已核对异常项与原件，确认此次处理意见</label><div class="actions">${btn("退回补正", "decide:" + r.id + ":returned")}${btn("异常核验通过并归档", "decide:" + r.id + ":approved", true, "check")}</div>` : ""}<h3 style="margin-top:25px">流转记录</h3><div class="timeline">${r.history.map((h) => `<div class="timeline-item"><p>${esc(h.text)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("")}</div><div class="version-list">${[
+    `<div class="actions" style="margin-bottom:18px">${badge(r.status, raw.annual_review)}<span class="muted">${esc(studentName)} · ${esc(r.reviewer)}复核 · ${r.versions.length ? "V" + r.versions.length : "工作稿"}</span></div><h2>${esc(r.title)}</h2>${raw.annual_review ? '<div id="annual-review-detail"></div>' : ""}${r.effective ? `<div class="callout" style="margin-top:17px">有效认定 V${r.effective.number} · ${esc(r.effective.title)} · ${date(r.effective.time)}。新版本归档前，此认定持续有效。</div>` : ""}${correctionOpinion}${!raw.annual_review && r.status === "approved" ? '<div class="callout amber" style="margin-top:17px">审核已通过，正在自动归档并更新画像。点击“刷新详情”查看真实处理状态。</div>' : ""}<dl class="facts"><div><dt>材料类别</dt><dd>${esc(KIND_LABELS[r.kind] || "培养材料")}</dd></div><div><dt>${raw.annual_review ? "培养周期" : "当前状态"}</dt><dd>${esc(achievementStatusSummary(r.kind, r.form, taskPeriod))}</dd></div></dl>${duplicateBanner}${["competition", "exchange"].includes(r.kind) ? recordDetailBody(r) : customDetail || `<h3>${r.kind === "paper" ? "本人贡献" : "研究进展"}</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(r.kind === "paper" ? r.contribution : r.summary)}</p>${r.plan ? `<h3>下一阶段计划</h3><p>${esc(r.plan)}</p>` : ""}`}${r.refs.length ? `<h3>引用成果</h3>${r.refs.map((ref) => `<div class="evidence">${esc(achievementTitle(ref.kind || "paper", ref.form))} · ${ref.recognition === "archived" ? "已认定" : "待核验"}<small> · 固定版本 ${esc(ref.version_id.slice(0, 8))}</small></div>`).join("")}` : ""}<h3>证明材料</h3>${r.files.map((f) => `<div class="file"><span>${icon("paper", 15)} ${esc(f.name)} <small>${esc(allFileRoleLabels[f.role] || "其他证明材料")} · ${Math.ceil(f.size / 1024)} KB</small></span><button class="linkbtn" data-action="file:${f.id}">下载原件</button></div>`).join("") || '<p class="muted">尚无附件。</p>'}${raw.annual_review ? "" : `<div class="evidence" style="margin-top:23px"><h4>${icon("spark")} Agent 材料审核 · ${ai?.result?.simulation ? "模拟报告 · 未调用真实 Agent" : !capabilities.model_configured ? "待配置" : ai ? esc(jobNames[ai.status] || ai.status) : "尚未启动"}</h4><p>${ai ? "运行模式：" + esc(ai.mode) : "正式提交后自动进入 Agent 审核队列。"} ${ai?.historical_only && !ai?.student_action_required ? "此结果仅供历史参考。" : ""}</p>${reviewNotice}${ai?.error ? `<p class="warn">${esc(ai.error)}</p>` : ""}${(ai?.result?.checks || []).map((c) => `<div style="border-top:1px solid #dfe8d9;margin-top:10px;padding-top:10px"><strong>${esc(conclusions[c.conclusion] || c.conclusion)} · ${esc(c.rule_id)}</strong><p>${esc(c.explanation)}</p>${c.suggestion ? `<p>建议：${esc(c.suggestion)}</p>` : ""}${(c.evidence || []).map((e) => `<blockquote>${esc(e.quote)}</blockquote><button class="linkbtn" data-action="file:${e.file_id}">原件 ${e.page_number ? "第 " + e.page_number + " 页" : "段落 " + esc(e.paragraph_id)}</button>`).join("")}${(c.limitations || []).map((l) => `<p class="muted">${esc(l)}</p>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px">${raw.current_version_id && !aiBusy ? btn(capabilities.model_configured ? "启动 / 重试 Agent" : "查看 Agent 配置", "ai:" + r.id) : ""}${aiBusy ? btn("取消 Agent 任务", "cancel-ai:" + ai.id + ":" + r.id) : ""}${btn("刷新详情", "record:" + r.id)}</div></div>`}${canConfirm ? `<h3 style="margin-top:20px">机构异常处理意见</h3><textarea id="opinion" aria-label="机构异常处理意见" style="width:100%;margin:12px 0" placeholder="填写复核依据或明确的补正要求"></textarea><label style="display:flex;gap:8px;margin-bottom:15px"><input id="confirm-evidence" type="checkbox">我已核对异常项与原件，确认此次处理意见</label><div class="actions">${btn("退回补正", "decide:" + r.id + ":returned")}${btn("异常核验通过并归档", "decide:" + r.id + ":approved", true, "check")}</div>` : ""}<h3 style="margin-top:25px">流转记录</h3><div class="timeline">${r.history.map((h) => `<div class="timeline-item"><p>${esc(h.text)}</p><small>${esc(new Date(h.time).toLocaleString("zh-CN"))}</small></div>`).join("")}</div><div class="version-list">${[
       ...r.versions,
     ]
       .reverse()
@@ -1662,7 +1715,7 @@ async function showRecord(record) {
           `<details><summary>冻结版本 V${v.number} · ${date(v.created_at)}</summary>${versionFields(r.kind, v.snapshot.form)}${v.snapshot.file_ids.map((fid) => `<button class="linkbtn" data-action="file:${fid}">下载原件 · ${esc(raw.files.find((f) => f.id === fid)?.name || fid)} · ${esc(allFileRoleLabels[raw.files.find((f) => f.id === fid)?.role] || "其他证明材料")}</button><br>`).join("")}</details>`,
       )
       .join("")}</div>`,
-    `${editable ? btn("编辑材料", "edit:" + r.id, true) : ""}${mine && r.status === "archived" && isAchievement ? btn("更新成果进展", "update:" + r.id) : ""}${r.effective ? btn("生成归档导出", "export-record:" + r.id) : ""}${r.status === "archived" ? btn("申请更正", "correct:" + r.id) : ""}${role === "manager" && ["pending", "returned"].includes(r.status) ? btn("调整复核教师", "reassign:" + r.id) : ""}<button class="btn" data-close>关闭</button>`,
+    `${editable ? btn("编辑材料", "edit:" + r.id, true) : ""}${canUpdate ? btn("更新成果进展", "update:" + r.id) : ""}${r.effective ? btn("生成归档导出", "export-record:" + r.id) : ""}${r.status === "archived" ? btn("申请更正", "correct:" + r.id) : ""}${role === "manager" && ["pending", "returned"].includes(r.status) ? btn("调整复核教师", "reassign:" + r.id) : ""}<button class="btn" data-close>关闭</button>`,
   );
   if (raw.annual_review) {
     $("#annual-review-detail").append(
@@ -2375,7 +2428,7 @@ async function action(raw) {
   else if (a === "update" || a === "correct") {
     const r = await api("/submissions/" + arg);
     formModal(
-      a === "update" ? "更新论文进展" : "申请档案更正",
+      a === "update" ? "更新成果进展" : "申请档案更正",
       area("说明原因", "reason"),
       async (d) => {
         await post(
@@ -2387,6 +2440,7 @@ async function action(raw) {
         toast(
           a === "update" ? "已重开工作稿，原认定持续有效" : "已提交更正申请",
         );
+        if (a === "update") return { openEdit: arg };
       },
     );
   } else if (a === "handle-correction") {
@@ -2590,6 +2644,7 @@ function agentReviewView() {
         (filter === "exceptions" &&
           (q.annual_review?.can_decide ||
             (q.institution_required &&
+              !q.student_action_required &&
               q.business_status === "pending_review"))) ||
         q.job_status === filter)
     );
@@ -2617,12 +2672,47 @@ function agentReviewView() {
       )
       .join(
         "",
-      )}</select>${btn("查询", "search-list", false, "search")}</div><div class="callout" style="margin:16px 23px">${reviewQueue.filter((q) => (q.annual_review ? q.annual_review.can_decide : q.institution_required && q.business_status === "pending_review")).length} 份材料待处理 · 正常通过无需人工确认</div>${
+      )}</select>${btn("查询", "search-list", false, "search")}</div><div class="callout" style="margin:16px 23px">${reviewQueue.filter((q) => (q.annual_review ? q.annual_review.can_decide : q.institution_required && !q.student_action_required && q.business_status === "pending_review")).length} 份材料待处理 · 正常通过无需人工确认</div>${
       rows.length
         ? `<div class="table-wrap"><table><thead><tr><th>学生</th><th>材料与版本</th><th>Agent 状态</th><th>操作</th></tr></thead><tbody>${rows
             .map((q) => {
               const r = records().find((r) => r.id === q.submission_id);
-              return `<tr><td>${person(r.student)}</td><td><span class="cell-title">${esc(r.title)}</span><small style="display:block;margin-top:5px">V${r.versions.length} · ${esc(r.reviewer)}</small></td><td><span class="badge ${q.outcome.state === "passed" ? "" : "amber"}">${q.annual_review ? esc(recordStatusLabel({ annual_review: q.annual_review, status: q.business_status }, statusLabels)) : q.simulation ? "模拟审核异常" : q.business_status === "archived" ? "已归档" : q.business_status === "approved" ? "正在自动归档" : capabilities.model_configured ? esc(q.outcome.label) : "Agent 待配置"}</span></td><td><div class="actions"><button class="linkbtn" data-action="record:${r.id}">${q.annual_review ? "查看争议项" : "查看材料与报告"} ↗</button>${q.annual_review ? "" : `<button class="linkbtn" data-action="ai:${r.id}">${capabilities.model_configured ? "启动 / 重试" : "配置说明"}</button>`}</div></td></tr>`;
+              const busy = ["queued", "running"].includes(q.job_status);
+              const studentAdvice =
+                !q.annual_review &&
+                (q.student_action_required || hasStudentReviewAdvice(r));
+              const badgeTone =
+                q.business_status === "archived"
+                  ? studentAdvice
+                    ? "amber"
+                    : ""
+                  : q.outcome.state === "passed"
+                    ? ""
+                    : "amber";
+              const statusText = q.annual_review
+                ? recordStatusLabel(
+                    {
+                      annual_review: q.annual_review,
+                      status: q.business_status,
+                    },
+                    statusLabels,
+                  )
+                : q.simulation
+                  ? "模拟审核异常"
+                  : q.business_status === "archived"
+                    ? studentAdvice
+                      ? "已归档 · 建议学生更新"
+                      : "已归档"
+                    : q.business_status === "returned"
+                      ? studentAdvice
+                        ? "已退回学生修改"
+                        : "待补正"
+                      : q.business_status === "approved"
+                        ? "正在自动归档"
+                        : capabilities.model_configured
+                          ? q.outcome.label
+                          : "Agent 待配置";
+              return `<tr><td>${person(r.student)}</td><td><span class="cell-title">${esc(r.title)}</span><small style="display:block;margin-top:5px">V${r.versions.length} · ${esc(r.reviewer)}</small></td><td><span class="badge ${badgeTone}">${esc(statusText)}</span></td><td><div class="actions"><button class="linkbtn" data-action="record:${r.id}">${q.annual_review ? "查看争议项" : "查看材料与报告"} ↗</button>${q.annual_review || busy ? "" : `<button class="linkbtn" data-action="ai:${r.id}">${capabilities.model_configured ? "启动 / 重试" : "配置说明"}</button>`}</div></td></tr>`;
             })
             .join("")}</tbody></table></div>`
         : empty("暂无审核任务", "学生正式提交后，任务会出现在这里。")

@@ -1,25 +1,6 @@
-from types import SimpleNamespace
-from app.submissions.queries import material_outcome
 from test_workflow import env, post, submitted
 
-
-def test_material_outcome_distinguishes_rules_uncertainty_and_findings():
-    job = SimpleNamespace(
-        config={"mode": "rules"},
-        status="succeeded",
-        result={"checks": [{"conclusion": "compliant"}]},
-    )
-    assert material_outcome(job)["state"] == "not_agent"
-    job.config = {"mode": "agent"}
-    job.status = "failed"
-    assert material_outcome(job)["state"] == "failed"
-    job.status = "succeeded"
-    job.result = {"checks": [{"conclusion": "unable_to_determine"}]}
-    assert material_outcome(job)["state"] == "exception"
-    job.result = {"checks": [{"conclusion": "non_compliant"}]}
-    assert material_outcome(job)["state"] == "exception"
-    job.result = {"checks": [{"conclusion": "compliant"}]}
-    assert material_outcome(job)["state"] == "exception"
+__all__ = ["env"]
 
 
 def test_agent_workflow_requires_current_agent_report(env, monkeypatch):

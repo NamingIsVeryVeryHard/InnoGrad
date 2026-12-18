@@ -51,20 +51,6 @@ module.exports = async function runAgent({page, panel, fixture, output, check, o
       try {
         await page.setViewportSize(task.mobile ? {width: 390, height: 844} : desktop);
         if (!previous && await panel.locator('.teacher-chat').getAttribute('data-conversation')) await selectConversation(page, panel, '');
-        if (task.context) {
-          const ask = panel.locator('.teacher-turn').last().locator('.ask-run').first();
-          const available = await ask.count() > 0;
-          test('reference control available', available, true);
-          if (available) {
-            const run = await ask.evaluate(node => node.closest('[data-run]').dataset.run);
-            row.selectedRun = previous.response.turn.run_ids[Number(run.slice(1)) - 1];
-            const details = panel.locator('.teacher-turn').last().locator('.visual-evidence-toggle:not([open]) > summary');
-            if (await details.count()) await details.click();
-            await ask.click();
-            await panel.locator('.context-run').waitFor();
-            await shot(`${task.id}-reference`);
-          }
-        }
         if (task.fault) fs.writeFileSync(marker, 'once');
         const sending = row.action === 'send';
         if (sending) await panel.getByLabel('你的问题').fill(task.q);
@@ -84,21 +70,35 @@ module.exports = async function runAgent({page, panel, fixture, output, check, o
         test('HTTP', row.status, 200);
         row.trace = readTrace(output).slice(firstEvent);
         const turn = sending ? row.response.turn : row.response.turns?.at(-1);
-        if (!turn?.id) throw new Error('No completed turn');
+        if (!turn?.id) {
+          if (sending) {
+            await panel.locator('button.send').waitFor();
+            await panel.locator('[role="status"]').first().waitFor();
+          }
+          throw new Error('No completed turn');
+        }
         const element = panel.locator(`[data-turn-id="${turn.id}"]`);
         await element.waitFor();
-        await panel.locator('textarea[aria-label="你的问题"]:enabled').waitFor();
+        await panel.locator('button.send').waitFor();
         if (turn.access_revoked) await element.getByText('查询范围已变更，本轮内容不可查看。').waitFor();
-        if (turn.answer) await element.locator('.teacher-answer, .answer-error').first().waitFor();
+        if (turn.answer) await element.locator('.teacher-answer, .answer-error, .answer-sources, .clarification').first().waitFor();
         if (roots(turn.answer).length) {
           await element.locator('.teacher-view').first().waitFor();
           if (flatten(roots(turn.answer)).some(node => node.component.endsWith('Chart'))) {
-            await element.locator('.teacher-chart canvas').first().waitFor({state: 'attached'});
+            await element.locator('.teacher-chart canvas, .bar-comparison .bar-row').first().waitFor({state: 'attached'});
           }
         }
         const focus = element.locator('.teacher-view, .teacher-answer, .bubble.assistant').last();
         await focus.scrollIntoViewIfNeeded();
         await captureUI(element, row);
+        test('tool history hidden', await element.locator('.runtime-steps, [aria-label="执行步骤"]').count(), 0);
+        if (turn.answer && turn.run_ids.length) {
+          const sources = element.locator('.answer-sources');
+          test('source references', await sources.locator('.visual-evidence-toggle > summary').count(), turn.run_ids.length);
+          test('source order', await sources.locator('.agent-result').evaluateAll(nodes => nodes.map(n => n.id)),
+            turn.run_ids.map(id => `agent-run-${id}`));
+          test('no parallel evidence panels', await element.locator('.teacher-answer .evidence-details').count(), 0);
+        }
         row.a2ui = await page.evaluate(() => window.capturedA2ui);
         if (row.components.length) test('official A2UI messages', row.a2ui.some(batch =>
           batch.some(message => message.createSurface) && batch.some(message => message.updateComponents)), true);
@@ -114,7 +114,6 @@ module.exports = async function runAgent({page, panel, fixture, output, check, o
         if (sending) {
           test('message', row.request.input.message, task.q.trim());
           test('natural language', row.request.input.mode, 'natural_language');
-          if (task.context && row.selectedRun) test('selected reference', row.request.input.context_run_id, row.selectedRun);
           if (previous) {
             test('same conversation', row.response.conversation_id, previous.response?.conversation_id);
             test('lock version', row.request.expected_lock_version, previous.response?.conversation_lock_version);
@@ -122,16 +121,23 @@ module.exports = async function runAgent({page, panel, fixture, output, check, o
           verifyAnswer(task, row, fixture, test);
           test('no horizontal page overflow', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
           if (task.view === 'evidence' || task.view === 'Portrait') {
+            if (task.view === 'evidence') {
+              const records = element.locator('.answer-table tbody tr:visible, .agent-result .paper-item:visible, .agent-result .source-record:visible');
+              const published = fixture.overview.rows.filter(row => row.status === 'published');
+              test('material rows visible before expanding sources', await records.count(), published.length);
+              const titles = await records.allInnerTexts();
+              test('visible titles match published records', published.every(row => titles.some(text => text.includes(row.title))), true);
+            }
             await revealEvidence(element);
             const portrait = task.view === 'Portrait';
-            const proof = element.locator(portrait ? '.agent-result .agent-portrait' : '.agent-result .evidence-details').first();
+            const proof = element.locator(portrait ? '.agent-result .agent-portrait' : '.agent-result .paper-item, .agent-result .source-record').first();
             await proof.waitFor();
             if (portrait) test('requested portrait', (await proof.innerText()).includes(fixture.studentName), true);
             if (task.view === 'evidence') {
-              if (!await proof.evaluate(n => n.open)) await proof.locator('summary').click();
-              const source = proof.locator('.source-detail').first();
-              await source.waitFor();
-              const evidence = await source.innerText();
+              const evidence = await proof.innerText();
+              await proof.locator('.paper-actions a').first().waitFor();
+              test('material download', await proof.locator('.paper-actions a').first().getAttribute('href'),
+                row.response.results.flatMap(r => r.sources).find(s => s.files?.length)?.files[0]?.download_url);
               test('source visible', fixture.archives.some(r => row.response.results.some(result =>
                 result.sources.some(s => s.submission_id === r.id)) && evidence.includes(r.title)), true);
             }

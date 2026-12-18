@@ -1,13 +1,13 @@
 import json
 from datetime import date
+from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from httpx import Response
 
-from app.db import QueryConversation, Supervision
 from app.seed_scenarios import seed_scenarios
 from app.teacher_agent.contract import METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
-from app.teacher_agent.answer import history_answer, parse_answer
+from app.teacher_agent.answer import parse_answer
 from test_teacher_agent_conversations import CONVERSATIONS
 import test_teacher_agent_tools as tools
 from test_teacher_agent_tools import tool_result
@@ -43,7 +43,7 @@ def _ok_result(run_id="run-1"):
     )
 
 
-def test_group_facts_require_an_exact_authorized_key_and_never_store_its_text():
+def test_group_facts_require_an_exact_authorized_key() -> None:
     result = _ok_result().model_dump()
     key = {"degree": "博士", "publication_status": "published"}
     result["summary"]["breakdown"] = [
@@ -53,7 +53,6 @@ def test_group_facts_require_an_exact_authorized_key_and_never_store_its_text():
     fact = {"type": "Fact", "run": "r1", "metric": "record_count", "group_key": key}
     answer = parse_answer(json.dumps({"blocks": [fact]}), [result])
     assert answer.blocks[0].group_key == key
-    assert history_answer(answer) is None
     for bad in ({"group_key": {"degree": "博士"}}, {"group_key": None}, {"metric": "paper_record_count"},
                 {"value": 9}, {"compare_run": "r1", "operation": "ratio"}):
         with pytest.raises(ValueError):
@@ -102,48 +101,6 @@ def test_invalid_answer_is_rejected_without_an_automatic_layout(payload):
         parse_answer(json.dumps(payload), [_ok_result()])
 
 
-def test_visual_replay_stores_only_layout_and_rechecks_access(agent):
-    student_id = agent.ids["student1"]
-
-    def analyze(token):
-        view = tool_result(agent.query(token, spec={"filters": [{"field": "student_id", "value": student_id}]}))
-        assert view["run"] == "r1"
-        return json.dumps({
-            "blocks": [{"type": "Text", "text": "本轮解读", "runs": ["r1"]}],
-            "surfaces": [{"component": "Grid", "text": "临时标题", "children": [
-                METRIC, {"component": "Followup", "text": "临时追问"},
-            ]}],
-        })
-
-    reply = agent.ask(analyze)
-    assert reply.status_code == 200, reply.text
-    payload = reply.json()
-    assert payload["turn"]["answer_error"] is None
-    assert payload["turn"]["answer"]["blocks"][0]["text"] == "本轮解读"
-    assert payload["turn"]["run_ids"] == [payload["result"]["query_run_id"]]
-    layout = {"kind": "answer", "blocks": [], "surfaces": [{"component": "Grid", "children": [METRIC]}]}
-    with agent.sessions() as session:
-        stored = session.get(QueryConversation, agent.conversation).turns_json[0]
-        assert stored["answer"] == layout
-        assert all(word not in json.dumps(stored, ensure_ascii=False) for word in ("本轮解读", "临时标题", "临时追问"))
-    path = f"{CONVERSATIONS}/{agent.conversation}"
-    layout["surfaces"][0]["text"] = None
-    assert agent.teacher.get(path).json()["turns"][0]["answer"] == layout
-    replay = agent.ask(lambda _: pytest.fail("replay invoked planner"))
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["turn"]["answer"] == layout
-    with agent.sessions.begin() as session:
-        relation = session.scalar(select(Supervision).where(
-            Supervision.teacher_id == agent.ids["teacher"], Supervision.student_id == student_id,
-        ))
-        relation.valid_to = "2020-01-01"
-    detail = agent.teacher.get(path).json()
-    assert detail["turns"][0]["access_revoked"]
-    assert detail["turns"][0]["answer"] is None
-    assert not detail["latest_results"]
-    assert agent.ask(lambda _: pytest.fail("replay invoked planner")).status_code == 404
-
-
 def test_invalid_json_keeps_grouped_results_without_a_default_chart(agent, tmp_path):
     seed_scenarios(agent.sessions, tmp_path / "files", tmp_path / "bundle", date(2026, 11, 19))
 
@@ -157,6 +114,26 @@ def test_invalid_json_keeps_grouped_results_without_a_default_chart(agent, tmp_p
     assert response["turn"]["answer_error"]
 
 
+def test_query_accepts_free_text_and_repeated_metric_without_revision(agent: tools.Agent) -> None:
+    text = "共 0 条，涉及零人。占比为"
+    blocks = [
+        {"type": "Fact", "run": "r1", "metric": "paper_record_count"},
+        {"type": "UI", "node": METRIC},
+        {"type": "Text", "text": text},
+    ]
+
+    def analyze(token: str) -> str:
+        tool_result(agent.query(token, name="summarize_papers"))
+        return json.dumps({"blocks": blocks})
+
+    turn = agent.ask(analyze).json()["turn"]
+    assert agent.revisions == []
+    assert turn["answer_error"] is None
+    fact, card, prose = turn["answer"]["blocks"]
+    assert fact["metric"] == card["node"]["metric"] == "paper_record_count"
+    assert prose["text"] == text
+
+
 def test_portrait_remains_visible_even_when_model_requests_unavailable_table(agent):
     def analyze(token):
         view = tool_result(agent.query(token, name="get_student_portrait", student_id=agent.ids["student1"]))
@@ -167,8 +144,8 @@ def test_portrait_remains_visible_even_when_model_requests_unavailable_table(age
     assert response["turn"]["answer"] is None and response["turn"]["answer_error"]
 
 
-def test_multiple_views_bind_in_order_to_current_results(agent):
-    def analyze(token):
+def test_multiple_views_bind_in_order_to_current_results(agent: tools.Agent) -> None:
+    def analyze(token: str) -> str:
         papers = tool_result(agent.query(token, name="summarize_papers"))
         applications = tool_result(agent.query(token, name="summarize_scholarships"))
         return json.dumps({"surfaces": [
@@ -193,7 +170,9 @@ def test_clarification_has_no_fabricated_results(agent):
     assert not reply.json()["turn"]["run_ids"]
 
 
-def test_annual_visual_and_doctoral_followup_bind_current_runs_and_drill_to_published_records(agent, tmp_path):
+def test_annual_visual_and_doctoral_followup_bind_current_runs_and_drill_to_published_records(
+    agent: tools.Agent, tmp_path: Path,
+) -> None:
     seed_scenarios(agent.sessions, tmp_path / "files", tmp_path / "bundle", date(2026, 11, 19))
     annual_query = {
         "operation": "aggregate", "basis": "current_effective_archives",
@@ -237,7 +216,7 @@ def test_annual_visual_and_doctoral_followup_bind_current_runs_and_drill_to_publ
     fact = doctoral["turn"]["answer"]["blocks"][0]
     assert fact["type"] == "Fact" and fact["run"] == "r1" and fact["metric"] == "paper_record_count"
     assert next(card["value"] for card in doctoral["result"]["summary"]["metrics"] if card["key"] == fact["metric"]) == total
-    detail = post(agent.teacher, f"{CONVERSATIONS}/{agent.conversation}/turns", {
+    detail: Response = post(agent.teacher, f"{CONVERSATIONS}/{agent.conversation}/turns", {
         "expected_lock_version": doctoral["conversation_lock_version"],
         "input": {"mode": "drilldown_patch", "parent_run_id": run_id, "patch": published["drilldown_patch"]},
     })
@@ -252,3 +231,29 @@ def test_annual_visual_and_doctoral_followup_bind_current_runs_and_drill_to_publ
     assert all(item["submission_id"] and item["publication_status"] == "published" for item in result["items"])
     material = agent.teacher.get(f"/api/v1/submissions/{result['items'][0]['submission_id']}")
     assert material.status_code == 200, material.text
+
+
+def test_monthly_line_and_drilldown(agent: tools.Agent, tmp_path: Path) -> None:
+    seed_scenarios(agent.sessions, tmp_path / "files", tmp_path / "bundle", date(2026, 11, 19))
+
+    def analyze(token: str) -> str:
+        tool_result(agent.query(token, name="summarize_papers", year=2026, degree="博士", group_by="month"))
+        return '<a2ui>\nroot = LineChart("r1", "record_count", "month")\n</a2ui>'
+
+    body = agent.ask(analyze, message="2026年博士生论文按月份画折线图").json()
+    assert not body["turn"]["answer_error"]
+    result = ResultEnvelope.model_validate(body["result"])
+    assert result.summary
+    rows = result.summary.breakdown
+    assert [row.group_key["month"] for row in rows] == [f"2026-{month:02}" for month in range(1, 13)]
+    assert sum(row.record_count for row in rows) == 9
+    assert all(row.drilldown_patch is None for row in rows if not row.record_count)
+    selected = next(row for row in rows if row.record_count)
+    response = agent.teacher.post(
+        f"/api/v1/teacher-agent/runs/{result.query_run_id}/drilldown?region=inline",
+        json={"group_key": selected.group_key, "measure": "record_count"},
+    )
+    assert response.status_code == 200
+    details = response.json()["result"]["items"]
+    assert len(details) == selected.record_count
+    assert all(item["status_date"].startswith(selected.group_key["month"]) for item in details)

@@ -13,6 +13,7 @@ const fieldLabels = {
   submission_date: "投稿日期",
   acceptance_date: "录用日期",
   publication_date: "发表日期",
+  month: "月份",
   status_date: "状态日期",
   journal: "期刊 / 会议",
   doi: "DOI",

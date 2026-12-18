@@ -3,15 +3,17 @@
 import asyncio
 import json
 import os
+from collections.abc import Callable
 from contextvars import copy_context
 from contextlib import asynccontextmanager, suppress
 from functools import cached_property, partial
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NotRequired, TypedDict, cast
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -19,9 +21,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ..access import authenticated, find_login, get_session, login_user
 from ..db import AgentRun, QueryConversation, User
 from ..harness import runs
+from ..harness.native import NativeSession
 from ..harness.runtime import can_steer
 from ..harness.memory import Preferences, read_preferences, save_preferences, search_history
 from ..harness.sessions import SessionChange, SessionStatus
+from .surface import surface_messages
 from .contract import (
     MCP_SERVER,
     ConcurrencyConflictError,
@@ -31,16 +35,19 @@ from .contract import (
     PlannerConfigError,
     PlannerUnavailableError,
     ResourceNotFoundError,
+    SurfaceAction,
     QuerySpec,
     ResultEnvelope,
     RetryableToolInputError,
+    SurfaceUpdate,
     TeacherAgentError,
+    TurnTimelineItem,
     TurnRequest,
     TurnResponse,
     export_schemas,
 )
 from .conversation import ActorContext, TeacherQueryEngine
-from .mcp_tools import PUBLIC_TOOLS, TOOLS, TOOL_NAMES, call_tool
+from .mcp_tools import PUBLIC_TOOLS, TOOLS, TOOL_NAMES, TOOL_TITLES, call_tool
 from .planner import QueryPlanner, build_planner, teacher_agent_config
 from .query_runs import query_scope
 
@@ -79,18 +86,25 @@ class _ConfiguredPlanner:
         return build_planner()
 
     @property
-    def mode(self):
+    def mode(self) -> str:
         return self.planner.mode
 
     def close(self):
         if close := getattr(self.__dict__.get("planner"), "close", None):
             close()
 
+    def uses_native_history(self, session: NativeSession) -> bool:
+        return bool(session.prior) and self.planner.uses_native_history(session)
+
     def analyze(self, request, issue_token):
         return self.planner.analyze(request, issue_token)
 
-    def revise(self, question, rejected, error, available):
-        return self.planner.revise(question, rejected, error, available)
+    def revise(self, question: str, rejected: str, error: str, available: list[dict[str, object]],
+               *, session: NativeSession | None = None) -> str:
+        return self.planner.revise(question, rejected, error, available, session=session)
+
+    def render_surface(self, available: dict[str, object]) -> str:
+        return self.planner.render_surface(available)
 
 
 class _NoStore:
@@ -151,13 +165,13 @@ TeacherEngine = Annotated[TeacherQueryEngine, Depends(get_engine)]
 
 
 @router.get("/harness")
-def harness(current: TeacherActor, engine: TeacherEngine):
+def harness(current: TeacherActor, engine: TeacherEngine) -> dict[str, object]:
     try:
         mode = engine.planner.mode
     except PlannerConfigError:
         mode = "disabled"
     with engine.sessions() as session:
-        user = session.get(User, current.user_id)
+        user = session.get_one(User, current.user_id)
         history = runs.recent(session, user.id, query_scope(session, user)[1])
         reviews = runs.review_counts(session, user)
     return {"runtime": mode, "can_steer": can_steer(mode), "runs": history,
@@ -237,6 +251,12 @@ def update_conversation(
 def get_conversation(conversation_id: str, current: TeacherActor, engine: TeacherEngine) -> ConversationDetail:
     return engine.get_conversation(current, conversation_id)
 
+
+def _with_surface(turn: TurnTimelineItem) -> TurnTimelineItem:
+    if turn.messages or turn.access_revoked or not (turn.answer or turn.run_ids):
+        return turn
+    return turn.model_copy(update={"messages": surface_messages(turn.answer, turn.run_ids)})
+
 class _TurnAdmission:
     def __init__(self):
         try:
@@ -249,7 +269,7 @@ class _TurnAdmission:
         self.slots = asyncio.BoundedSemaphore(self.limit)
         self.waiting = 0
 
-    async def run(self, submit):
+    async def run(self, submit: Callable[[], TurnResponse]) -> TurnResponse:
         if self.waiting >= self.limit:
             raise PlannerUnavailableError("规划服务繁忙", retry_after_seconds=1)
         self.waiting += 1
@@ -270,7 +290,7 @@ class _TurnAdmission:
         worker.add_done_callback(self._finished)
         return await asyncio.shield(worker)
 
-    def _finished(self, worker):
+    def _finished(self, worker: asyncio.Future[TurnResponse]) -> None:
         self.slots.release()
         if not worker.cancelled():
             worker.exception()  # Also retrieve failures after client cancellation.
@@ -287,10 +307,12 @@ async def submit_turn(
 ) -> TurnResponse:
     submit = partial(engine.submit_turn, current, conversation_id, body, idempotency_key=idempotency_key)
     if body.input.mode != "natural_language":
-        return await run_in_threadpool(submit)
-    if request.app.state.turn_admission is None:
-        request.app.state.turn_admission = _TurnAdmission()
-    return await request.app.state.turn_admission.run(submit)
+        response = await run_in_threadpool(submit)
+    else:
+        if request.app.state.turn_admission is None:
+            request.app.state.turn_admission = _TurnAdmission()
+        response = await request.app.state.turn_admission.run(submit)
+    return response.model_copy(update={"turn": _with_surface(response.turn)})
 
 class StopTurn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -306,7 +328,36 @@ class SteerTurn(BaseModel):
 _RUNTIME = "/conversations/{conversation_id}/turns/{key}/runtime"
 
 
-def _events(engine, identity, token, after):
+class _SurfaceMessage(TypedDict):
+    version: str
+    createSurface: NotRequired[dict[str, object]]
+
+
+class _PreviewSurface(TypedDict):
+    messages: list[_SurfaceMessage]
+    bindings: list[object]
+
+
+class _Preview(TypedDict):
+    phase: str
+    text: str
+    surface: NotRequired[_PreviewSurface]
+
+
+class _JournalEvent(TypedDict):
+    seq: int
+
+
+class _RuntimeEvent(_JournalEvent):
+    steps: list[dict[str, str]]
+    activity: NotRequired[str | None]
+    preview: NotRequired[_Preview]
+    steering: NotRequired[object]
+
+
+def _events(
+    engine: TeacherQueryEngine, identity: tuple[str, str, str], token: str | None, after: int,
+) -> tuple[list[_RuntimeEvent], str]:
     with engine.sessions() as session:
         user = login_user(session, find_login(session, token))
         if ActorContext.from_user(user).user_id != identity[0]:
@@ -316,13 +367,19 @@ def _events(engine, identity, token, after):
         if (not conversation or conversation.status != "active" or conversation.teacher_id != user.id
                 or not row or row.scope_digest != query_scope(session, user)[1]):
             raise ResourceNotFoundError("运行记录不可用")
-        events = [runs.snapshot(row, i) for i, event in enumerate(row.events, 1) if event["seq"] > after]
-    if row.status in ("waiting", "running") and row.events[-1]["seq"] >= after:
-        preview = engine.active_turns.preview(identity, row.owner)
+        journal = cast(list[_JournalEvent], row.events)
+        snapshot = cast(Callable[[AgentRun, int], _RuntimeEvent], runs.snapshot)
+        events = [snapshot(row, i) for i, event in enumerate(journal, 1) if event["seq"] > after]
+    if row.status in ("waiting", "running") and journal[-1]["seq"] >= after:
+        get_preview = cast(Callable[[tuple[str, str, str], str], _Preview | None], engine.active_turns.preview)
+        preview = get_preview(identity, row.owner)
         if preview is not None:
             if not events:
-                events.append(runs.snapshot(row))
+                events.append(snapshot(row, len(journal)))
             events[-1]["preview"] = preview
+    for state in events:
+        if state["steps"] and state["steps"][-1]["status"] == "running":
+            state["activity"] = TOOL_TITLES.get(state["steps"][-1]["tool"])
     return events, row.status
 
 
@@ -333,6 +390,43 @@ def turn_runtime(conversation_id: str, key: str, request: Request, current: Teac
     state = events[-1]
     state["steering"] = engine.active_turns.update(identity)["steering"]
     return state
+
+
+def _prose(message: _SurfaceMessage) -> tuple[str, str] | None:
+    match message.get("createSurface"):
+        case {
+            "surfaceId": str(surface_id),
+            "components": [{"id": "root", "component": "Text", "text": str(text)}],
+        }:
+            return surface_id, text
+        case _:
+            return None
+
+
+def _stream_preview(previous: _Preview | None, current: _Preview) -> dict[str, object]:
+    # A connection starts with a snapshot. The journal seq can stay constant
+    # across many preview updates, so only diff against this connection's last frame.
+    before = previous.get("surface") if previous else None
+    after = current.get("surface")
+    if (not before or not after or before["bindings"] != after["bindings"]
+            or before["messages"][0]["version"] != "1.0" or after["messages"][0]["version"] != "1.0"):
+        return dict(current)
+
+    old, new = before["messages"], after["messages"]
+    start = 0
+    delta: dict[str, object] = {}
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    # TeacherStream replaces its last prose message as more text arrives.
+    if start == len(old) - 1 and start < len(new):
+        match _prose(old[start]), _prose(new[start]):
+            case (old_id, prefix), (new_id, text) if old_id == new_id and text.startswith(prefix):
+                delta["appendText"] = text[len(prefix):]
+                start += 1
+            case _:
+                pass
+    delta.update(start=start, messages=new[start:])
+    return {"phase": current["phase"], "text": current["text"], "delta": delta}
 
 
 @router.get(_RUNTIME + "/events")
@@ -353,9 +447,12 @@ async def runtime_events(conversation_id: str, key: str, request: Request, curre
             for event in pending:
                 if event == previous:
                     continue
+                frame = event
+                if previous and "preview" in event:
+                    frame = {**event, "preview": _stream_preview(previous.get("preview"), event["preview"])}
                 previous = event
                 position = event["seq"]
-                yield f"id: {position}\ndata: {json.dumps(event)}\n\n"
+                yield f"id: {position}\ndata: {json.dumps(frame)}\n\n"
             if status not in runs.ACTIVE or await request.is_disconnected():
                 return
             await asyncio.sleep(0.12)
@@ -392,6 +489,12 @@ def replay_run(run_id: str, current: TeacherActor, engine: TeacherEngine) -> Res
     return engine.replay_run(current, run_id)
 
 
+@router.post("/runs/{run_id}/drilldown")
+def drilldown(run_id: str, body: SurfaceAction, current: TeacherActor, engine: TeacherEngine,
+              region: Literal["main", "detail", "inline"] = "main") -> SurfaceUpdate | dict[str, ResultEnvelope]:
+    return engine.drilldown(current, run_id, body, region)
+
+
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_VERSIONS = {"2025-03-26", "2025-06-18", PROTOCOL_VERSION}
 PI_CALL_ID = "pi-mcp-adapter/toolCallId"
@@ -417,7 +520,7 @@ def _call_id(request_id, metadata):
     return f"rpc:{json.dumps(request_id)}"
 
 
-def _tool_result(data, *, is_error=False):
+def _tool_result(data: object, *, is_error: bool = False) -> dict[str, object]:
     return {
         "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
         "isError": is_error,
@@ -425,11 +528,13 @@ def _tool_result(data, *, is_error=False):
     }
 
 
-async def _call_turn_tool(engine, request_id, params, token):
-    arguments = params.get("arguments", {})
+async def _call_turn_tool(
+    engine: TeacherQueryEngine, request_id: object, name: str, arguments: dict[str, object],
+    metadata: object, token: str,
+) -> JSONResponse:
     try:
         view = await run_in_threadpool(
-            engine.query_for_agent, token, arguments, _call_id(request_id, params.get("_meta")), params["name"],
+            engine.query_for_agent, token, arguments, _call_id(request_id, metadata), name,
         )
     except RetryableToolInputError as error:
         message = str(error)
@@ -441,7 +546,9 @@ async def _call_turn_tool(engine, request_id, params, token):
     return _result(request_id, _tool_result(view))
 
 
-def _call_session_tool(sessions, token, name, arguments, base_url):
+def _call_session_tool(
+    sessions: sessionmaker[Session], token: str | None, name: str, arguments: dict[str, object], base_url: str,
+) -> dict[str, object]:
     with sessions.begin() as session:
         user = login_user(session, find_login(session, token))
         ActorContext.from_user(user)
@@ -472,6 +579,7 @@ async def handle_mcp(request: Request, engine: TeacherQueryEngine, token: str | 
 
     if not isinstance(packet, dict) or packet.get("jsonrpc") != "2.0" or not isinstance(packet.get("method"), str):
         return _error(None, -32600, "Invalid Request", status=400)
+    packet = cast(dict[str, object], packet)
     request_id = packet.get("id")
     method = packet["method"]
     params = packet.get("params", {})
@@ -485,6 +593,7 @@ async def handle_mcp(request: Request, engine: TeacherQueryEngine, token: str | 
     if notification:
         return Response(status_code=202)
 
+    params = cast(dict[str, object], params)
     if method == "initialize":
         requested = params.get("protocolVersion")
         if not isinstance(requested, str) or not isinstance(params.get("capabilities"), dict) or not isinstance(
@@ -504,10 +613,11 @@ async def handle_mcp(request: Request, engine: TeacherQueryEngine, token: str | 
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or name not in TOOL_NAMES or not isinstance(arguments, dict):
             return _error(request_id, -32602, "Invalid tool name or arguments")
+        payload = cast(dict[str, object], arguments)
         if token and token.startswith("turn_"):
-            return await _call_turn_tool(engine, request_id, params, token)
+            return await _call_turn_tool(engine, request_id, name, payload, params.get("_meta"), token)
         result = await run_in_threadpool(
-            _call_session_tool, engine.sessions, token, name, arguments, str(request.base_url).rstrip("/"),
+            _call_session_tool, engine.sessions, token, name, payload, str(request.base_url).rstrip("/"),
         )
         return _result(request_id, result)
     return _error(request_id, -32601, "Method not found")

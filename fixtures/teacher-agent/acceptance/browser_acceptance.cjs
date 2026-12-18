@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const {execFileSync} = require("node:child_process");
 const {chromium} = require("playwright");
-const {roots} = require("./agent_cases.cjs");
+const {roots, flatten} = require("./agent_cases.cjs");
 
 const {accounts, fixture, studentLogin} = JSON.parse(fs.readFileSync(0, "utf8"));
 const root = process.env.TEST_WORKSPACE_URL;
@@ -94,6 +94,7 @@ async function snapshot(panel) {
   return {
     status: await panel.locator('[role="status"]').allTextContents(),
     turns: await panel.locator(".teacher-turn").evaluateAll((turns) => {
+      const linkText = (node) => node?.firstChild?.textContent;
       const fields = (root) => Object.fromEntries(
         Array.from(root.querySelectorAll(".paper-fields > div"), (entry) => [
           entry.querySelector("dt")?.textContent,
@@ -109,25 +110,22 @@ async function snapshot(panel) {
           heading: card.querySelector("h4")?.textContent,
           asOf: card.querySelector(".data-as-of time")?.dateTime,
           text: card.textContent,
-          chart: Array.from(card.querySelectorAll(".breakdown-segment"), (node) => node.title),
-          buttons: Array.from(card.querySelectorAll(".breakdown-pills button"), (node) => node.textContent),
-          metrics: Array.from(card.querySelectorAll(".kpi"), (node) => node.textContent),
+          metrics: Array.from(card.querySelectorAll(".source-counts > span"), (node) => node.textContent),
           rows: Array.from(card.querySelectorAll(".paper-item"), (row) => ({
-            title: row.querySelector(".paper-title h5")?.textContent,
+            title: linkText(row.querySelector(".paper-title .record-link")),
             name: row.querySelector(".paper-student")?.textContent,
             submissionId: fields(row)["提交编号"],
-            actions: Array.from(row.querySelectorAll(".paper-actions button"), (node) => node.textContent),
+            actions: Array.from(row.querySelectorAll(".paper-student .record-link, .paper-title .record-link"), linkText),
           })),
           sources: Array.from(card.querySelectorAll(".source-detail"), (row) => {
             const values = fields(row);
             const status = values["发表状态"];
             return {
-              title: row.querySelector("strong")?.textContent.split(" · 提交版本")[0],
+              title: linkText(row.closest(".paper-item, .source-record")?.querySelector(".paper-title .record-link, strong .record-link")),
               status,
               date: values[{"已发表": "发表日期", "已录用": "录用日期", "已投稿": "投稿日期"}[status]],
             };
           }),
-          source_titles: Array.from(card.querySelectorAll(".evidence-details > summary"), (node) => node.textContent),
         })),
       }));
     }),
@@ -144,14 +142,15 @@ async function visualRegion(turn, body) {
   check('turn includes Agent answer', Boolean(body.turn?.answer), true);
   check('legacy visual fields removed', ['visual', 'analysis', 'analysis_notice'].some(k => k in body), false);
   check('answer has no embedded frame', await turn.locator('iframe').count(), 0);
-  if (body.turn?.answer) await turn.locator('.teacher-answer, .teacher-view').first().waitFor();
+  if (body.turn?.answer) await turn.locator('.teacher-answer, .teacher-view, .answer-sources').first().waitFor();
   await revealEvidence(turn);
   return turn;
 }
 
 async function revealEvidence(turn) {
-  const closed = turn.locator(".visual-evidence-toggle:not([open]) > summary");
-  if (await closed.count()) await closed.click();
+  for (const source of await turn.locator(".visual-evidence-toggle").all()) {
+    if (await source.getAttribute("open") === null) await source.locator(":scope > summary").click();
+  }
 }
 
 async function capture(response, panel, started) {
@@ -161,7 +160,7 @@ async function capture(response, panel, started) {
   if (latest?.id) {
     const turn = panel.locator(`[data-turn-id="${latest.id}"]`);
     await turn.waitFor();
-    await panel.locator('textarea[aria-label="你的问题"]:enabled').waitFor();
+    await panel.locator('button.send').waitFor();
     if (latest.run_ids?.length && !latest.access_revoked) {
       if (roots(latest.answer).length) await turn.locator('.teacher-view').first().waitFor();
       await revealEvidence(turn);
@@ -278,16 +277,10 @@ function inspectAggregate(phase, captured, expected, dates, clock) {
   check(`${phase} UI cards bind to HTTP runs`, ui.map((entry) => entry.id),
     cards.map((entry) => `agent-run-${entry.query_run_id}`));
   check(`${phase} UI data time`, ui[0]?.asOf, clock);
-  check(`${phase} UI overall counts`, ui[0]?.metrics?.filter((label) =>
-    /^\d+(条论文申报记录数|人涉及学生人数)$/.test(label)), [
-    `${expected.total}条论文申报记录数`, `${expected.students}人涉及学生人数`,
+  const hasMaterials = card?.items?.length || card?.sources?.length;
+  check(`${phase} source totals only when there are no materials`, ui[0]?.metrics, hasMaterials ? [] : [
+    `论文申报记录数 ${expected.total}条`, `涉及学生人数 ${expected.students}人`,
   ]);
-  check(`${phase} host chart segments`, sorted(ui.flatMap((entry) => entry.chart)), sorted(Object.entries(expected.groups).map(
-    ([status, [count]]) => `${statusLabels[status]} ${count}条`,
-  )));
-  check(`${phase} UI group rows`, sorted(ui.flatMap((entry) => entry.buttons)), sorted(Object.entries(expected.groups).map(
-    ([status, [count, students]]) => `${statusLabels[status]} ${count}条 · ${students}人`,
-  )));
   const expectedItems = spec?.include?.includes("items") ? expected.rows : [];
   check(`${phase} UI item rows equal HTTP items`, ui.flatMap((entry) => entry.rows.map(uiRow)),
     cards.flatMap((entry) => (entry.items ?? []).map((item) => uiRow(apiRow(item)))));
@@ -337,7 +330,7 @@ function inspectDrill(phase, card, ui, expected, dates) {
   check(`${phase} same-title submission identifiers`, sorted((ui?.rows ?? []).map(row => row.submissionId)),
     sorted(expected.map(row => row.id)));
   check(`${phase} in-app row actions`, (ui?.rows ?? []).map(row => row.actions),
-    expected.map(() => ["材料详情", "成长画像"]));
+    (card?.items ?? []).map(item => [item.student_name, item.title]));
 }
 
 async function run() {
@@ -410,20 +403,14 @@ async function run() {
         };
       });
       const first = responseFor(page, paths.turns, 'POST');
-      const canSteer = process.env.TEST_ENGINE !== 'dsh';
       const extra = '仅统计博士生，给我符合条件的论文记录数。';
       const question = '请按状态日期统计2026年全部归档论文申报记录数。';
-      await launch(canSteer ? question : question + extra);
-      const steering = panel.getByRole('textbox', {name: '追加指令'});
-      if (canSteer) {
-        await steering.fill(extra);
-        await panel.getByRole('button', {name: '追加指令'}).click();
-        await panel.getByText('已追加 1 条指令').waitFor({timeout: 5000});
-      } else {
-        check('DSH hides steering input', await steering.count(), 0);
-        check('DSH hides steering button', await panel.getByRole('button', {name: '追加指令'}).count(), 0);
-      }
-      await page.screenshot({path: `${output}/${canSteer ? 'steer' : 'running'}.png`, animations: 'disabled'});
+      await launch(question + extra);
+      check('one composer while generating', await panel.getByRole('textbox').count(), 1);
+      check('no steering control', await panel.getByLabel('追加指令').count(), 0);
+      const nextQuestion = '继续查一下往年的全部申报情况。';
+      await input.fill(nextQuestion);
+      await page.screenshot({path: `${output}/running.png`, animations: 'disabled'});
       const draft = panel.locator(".runtime-text").first();
       if (await Promise.race([first.then(() => false), draft.waitFor().then(() => true, () => false)])) {
         await page.screenshot({path: `${output}/streaming.png`, animations: "disabled"});
@@ -436,20 +423,19 @@ async function run() {
       const narrowed = answer.results?.find(result =>
         result.applied_query.filters.some(f => f.field === 'degree' && f.value === '博士'));
       check('degree filter', Boolean(narrowed), true);
-      await input.waitFor();
-      const processDetails = panel.locator(".teacher-turn .runtime-steps").last();
-      await processDetails.locator(":scope > summary").click();
-      check("tool steps shown", await processDetails.locator(":scope > ol > li").count(), answer.turn.steps.length);
+      await panel.locator("button.send").waitFor();
+      check('queued draft preserved', await input.inputValue(), nextQuestion);
+      check("tool history hidden", await panel.locator(".runtime-steps, [aria-label='执行步骤']").count(), 0);
+      check("progress hides tools", observations.runtimeFrames.every(frame => !frame.steps), true);
       await panel.getByText("正在加载查询视图…", {exact: true}).waitFor({state: "hidden"});
-      await page.screenshot({path: `${output}/tools.png`, animations: "disabled"});
-      await processDetails.locator(":scope > summary").click();
+      await page.screenshot({path: `${output}/answer.png`, animations: "disabled"});
       const second = responseFor(page, paths.turns, 'POST');
-      await launch('继续查一下往年的全部申报情况。');
+      await launch(nextQuestion);
       await panel.getByRole('button', {name: '停止查询'}).click();
       const cancelled = await second;
       check('stop status', cancelled.status(), 409);
       check('stop code', (await cancelled.json()).code, 'TURN_CANCELLED');
-      await panel.locator('textarea[aria-label="你的问题"]:enabled').waitFor();
+      await panel.locator('button.send').waitFor();
       await page.screenshot({path: `${output}/stopped.png`, animations: 'disabled'});
       const settings = async () => {
         await openMore(panel);
@@ -467,7 +453,7 @@ async function run() {
       await panel.getByRole('button', {name:'退出全屏'}).click();
       await openMore(panel);
       await panel.getByRole('button', {name:'偏好设置'}).click();
-      await panel.getByText(canSteer ? 'Pi' : 'DSH', {exact: true}).waitFor();
+      await panel.getByText(process.env.TEST_ENGINE === 'dsh' ? 'DSH' : 'Pi', {exact: true}).waitFor();
       await panel.getByLabel('回答详略').selectOption('brief');
       await panel.getByLabel('呈现方式').selectOption('text');
       await panel.getByText('保存偏好').click();
@@ -592,21 +578,29 @@ async function run() {
 
     const doctoralVisual = await visualRegion(panel.locator(".teacher-turn").last(), followup.body);
     check("follow-up uses everyday teacher language", (await doctoralVisual.innerText()).includes("下钻"), false);
-    const groupButton = doctoralVisual.getByRole("button", {name: /已发表/}).first();
+    const groupButton = doctoralVisual.getByRole("button", {name: /已发表.*(记录数|条)/}).first();
     let drill;
     if (await groupButton.count()) {
-      const drillPending = responseFor(page, paths.turns, "POST");
+      const drillPending = responseFor(page, /\/teacher-agent\/runs\/[^/]+\/drilldown$/, "POST");
       const started = performance.now();
       await groupButton.click();
       const drillResponse = await drillPending;
+      check("drill HTTP", drillResponse.status(), 200);
+      check("drill targets follow-up card", new URL(drillResponse.url()).pathname,
+        `/api/v1/teacher-agent/runs/${doctoralCard?.query_run_id}/drilldown`);
+      const updated = panel.locator(".teacher-turn").last().locator(".answer-detail");
+      await updated.locator(".teacher-view").first().waitFor();
+      check("drill keeps two user questions", await panel.locator(".bubble.user").count(), 2);
+      check("drill keeps two replies", await panel.locator(".teacher-turn").count(), 2);
+      check("group remains visible", await groupButton.isVisible(), true);
+      check("one answer with inline detail", await doctoralVisual.locator(".teacher-answer").count(), 1);
+      await revealEvidence(doctoralVisual);
       drill = await capture(drillResponse, panel, started);
       observations.phases.drill = drill;
-      check("drill HTTP", drill.status, 200);
-      check("drill request mode", drill.request.input.mode, "drilldown_patch");
-      check("drill targets follow-up card", drill.request.input.parent_run_id, doctoralCard?.query_run_id);
-      check("drill uses follow-up lock version", drill.request.expected_lock_version, followup.body.conversation_lock_version);
-      check("drill stays in the conversation", drill.body.conversation_id, first.body.conversation_id);
-      inspectDrill("drill", drill.body.result, drill.ui.turns.at(-1)?.cards[0], drillRoster, dates);
+      check("drill has no extra turn", drill.body.result.turn_id, null);
+      check("rendered drill components", await updated.locator("[data-component]").evaluateAll(
+        nodes => nodes.map(node => node.dataset.component)), flatten(roots(drill.body.answer)).map(node => node.component));
+      inspectDrill("drill", drill.body.result, drill.ui.turns.at(-1)?.cards.find(card => card.id === `agent-run-${drill.body.result.query_run_id}`), drillRoster, dates);
       await screenshot("03-drill", panel, true);
     } else {
       check("doctoral published group has drill button", false, true);
@@ -614,10 +608,10 @@ async function run() {
 
     if (liveOutput) {
       const card = panel.locator(".teacher-turn").last();
-      const note = card.locator(".duplicate-note:visible").first();
+      const note = card.locator(".submission-label:visible").first();
       await note.waitFor();
       await liveShot("03-live-turn3-published", note);
-      await card.getByRole("button", {name: "材料详情", exact: true}).first().click();
+      await card.locator(".answer-detail .record-title .record-link").first().click();
       const modal = page.getByRole("heading", {name: "论文成果 · 材料详情", exact: true});
       await modal.waitFor();
       await liveShot("04-live-inapp-modal", modal);
@@ -628,7 +622,7 @@ async function run() {
       observations.phases.portrait = portrait;
       await revealEvidence(panel.locator(".teacher-turn").last());
       const portraitCard = panel.locator(".teacher-turn").last().locator(".agent-result").first();
-      const button = portraitCard.getByRole("button", {name: "查看完整成长画像"});
+      const button = portraitCard.locator(".agent-portrait > p .record-link").first();
       await button.waitFor();
       await liveShot("05-live-turn4-portrait", portraitCard.getByRole("heading", {name: `${studentName}的成长画像`}).first());
       await button.click();
@@ -648,18 +642,18 @@ async function run() {
     observations.phases.reload = reloaded;
     check("browser reload detail HTTP", reloaded.status, 200);
     check("browser reload restored conversation", reloaded.body.conversation.id, conversationId);
-    check("browser reload restored all three turns", reloaded.body.turns.map((item) => item.turn_index), [1, 2, 3]);
+    check("browser reload restores the two questions", reloaded.body.turns.map((item) => item.turn_index), [1, 2]);
     if (drill) {
-      check("browser reload restores drill run", reloaded.body.latest_result?.query_run_id, drill.body.result?.query_run_id);
-      inspectDrill("browser reload", reloaded.body.latest_result, reloaded.ui.turns.at(-1)?.cards[0], drillRoster, dates);
+      check("browser reload restores original answer", reloaded.body.latest_result?.query_run_id, doctoralCard?.query_run_id);
+      check("temporary view closed", await panel.locator(".answer-detail").count(), 0);
       const refreshed = await refresh(page, panel);
       observations.phases.refresh = refreshed;
       check("conversation refresh detail HTTP", refreshed.status, 200);
       check("conversation refresh keeps the same selection", await panel.locator(".teacher-chat").getAttribute("data-conversation"), conversationId);
       check("conversation refresh returns the same conversation", refreshed.body.conversation?.id, conversationId);
-      check("conversation refresh restores all three turns", refreshed.body.turns.map((item) => item.turn_index), [1, 2, 3]);
-      check("conversation refresh preserves drill run", refreshed.body.latest_result?.query_run_id, drill.body.result?.query_run_id);
-      inspectDrill("conversation refresh", refreshed.body.latest_result, refreshed.ui.turns.at(-1)?.cards[0], drillRoster, dates);
+      check("conversation refresh restores the two questions", refreshed.body.turns.map((item) => item.turn_index), [1, 2]);
+      check("conversation refresh preserves original answer", refreshed.body.latest_result?.query_run_id, doctoralCard?.query_run_id);
+      check("temporary view closed", await panel.locator(".answer-detail").count(), 0);
     }
     await screenshot("04-browser-reload", panel, true);
 
@@ -674,7 +668,7 @@ async function run() {
     if (await listedRows.count()) {
       const listTurn = panel.locator(".teacher-turn").last();
       const listVisual = await visualRegion(listTurn, listed.body);
-      const material = listVisual.getByRole("button", {name: /材料详情/}).first();
+      const material = listVisual.locator(".paper-title .record-link").first();
       await material.waitFor();
       await material.scrollIntoViewIfNeeded();
       await page.screenshot({path: `${output}/teacher-published-list.png`, animations: "disabled"});
@@ -701,12 +695,12 @@ async function run() {
     const namedRows = panel.locator(`#${namedAnchor} .paper-item`);
     await revealEvidence(panel.locator(".teacher-turn").last());
     const firstNamedRow = namedRows.first();
-    await firstNamedRow.getByRole("button", {name: "材料详情", exact: true}).click();
+    await firstNamedRow.locator(".paper-title .record-link").click();
     await page.getByRole("heading", {name: "论文成果 · 材料详情", exact: true}).waitFor();
     check("material action stays in app", new URL(page.url()).pathname, "/prototype/");
     check("material action avoids raw API navigation", new URL(page.url()).pathname.includes("/api/"), false);
     await page.getByLabel("关闭").click();
-    await firstNamedRow.getByRole("button", {name: "成长画像", exact: true}).click();
+    await firstNamedRow.locator(".paper-student .record-link").click();
     await page.waitForURL(/#portraits$/);
     check("portrait action stays in app", new URL(page.url()).pathname, "/prototype/");
     check("portrait action avoids raw API navigation", new URL(page.url()).pathname.includes("/api/"), false);

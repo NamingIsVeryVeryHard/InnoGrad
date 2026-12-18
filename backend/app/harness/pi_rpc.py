@@ -3,14 +3,23 @@
 import json
 import os
 import stat
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from shutil import which
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import cast
 from uuid import uuid4
 
-from ..teacher_agent.contract import (
-    PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, RetryablePlannerOutputError,
+from .contracts import (
+    PlannerConfigError,
+    PlannerInvalidOutputError,
+    PlannerUnavailableError,
+    RetryablePlannerOutputError,
+    ToolBudget,
+    ToolRegistry,
+    TurnControl,
+    VerifyReceipts,
 )
 from .transport import Turn, _object, _require, _text, open_process, validate_config
 
@@ -25,23 +34,67 @@ def _response(event, command):
     return _object(event.get("data"))
 
 
+def _is_native_unknown_tool_result(name: str, result: object) -> bool:
+    return result == {
+        "content": [{"type": "text", "text": f"Tool {name} not found"}],
+        "details": {},
+    }
+
+
 class _PiTurn(Turn):
-    def tool_event(self, event):
+    def __init__(
+        self,
+        budget: ToolBudget | None,
+        control: TurnControl | None,
+        registry: ToolRegistry | None,
+    ) -> None:
+        super().__init__(budget, control, registry)
+        self.retries: int
+        self.unknown_pending: tuple[str, str] | None = None
+        self.unknown_rejected: dict[str, str] = {}
+
+    def _start_unknown_tool(self, call_id: str, name: str, budget: ToolBudget) -> None:
+        _require(self.unknown_pending is None and call_id not in self.pending and call_id not in self.finished)
+        if self.retries >= budget.max_tool_retries:
+            raise PlannerInvalidOutputError("本次查询纠错次数超限")
+        self.unknown_pending = (call_id, name)
+
+    def _finish_unknown_tool(self, call_id: str, name: str, event: dict[str, object]) -> None:
+        _require(
+            self.unknown_pending == (call_id, name)
+            and "durationMs" not in event
+            and event.get("isError") is True
+            and _is_native_unknown_tool_result(name, event.get("result"))
+        )
+        self.unknown_pending = None
+        self.finished.add(call_id)
+        self.unknown_rejected[call_id] = name
+        self.retries += 1
+
+    def tool_event(self, event: dict[str, object]) -> None:
         call_id = _text(event.get("toolCallId"))
         name = _text(event.get("toolName"))
+        if self.unknown_pending is not None:
+            _require(event["type"] == "tool_execution_end")
+            self._finish_unknown_tool(call_id, name, event)
+            return
         if event["type"] == "tool_execution_start":
-            self.start_tool(call_id, name, _object(event.get("args")))
+            args = cast(dict[str, object], _object(event.get("args")))
+            if self.registry is not None and self.budget is not None and name not in self.names:
+                self._start_unknown_tool(call_id, name, self.budget)
+                return
+            self.start_tool(call_id, name, args)
             return
         _require(call_id in self.pending and self.pending[call_id][0] == name)
         if event["type"] == "tool_execution_update":
             return
         failed = event.get("isError")
-        result = _object(event.get("result"))
+        result = cast(dict[str, object], _object(event.get("result")))
         _require(isinstance(failed, bool) and result.get("isError", failed) is failed)
-        self.finish_tool(call_id, failed, result)
+        self.finish_tool(call_id, failed is True, result)
 
     def answer(self, messages, model, pending_steers):
-        _require(isinstance(messages, list) and messages and not self.pending)
+        _require(isinstance(messages, list) and messages and not self.pending and not self.unknown_pending)
         users = []
         for message in messages:
             role = _object(message).get("role")
@@ -51,6 +104,22 @@ class _PiTurn(Turn):
                 content = message.get("content")
                 _require(isinstance(content, list))
                 users.append(content)
+            elif role == "toolResult":
+                tool_message = cast(dict[str, object], message)
+                call_id = _text(tool_message.get("toolCallId"))
+                name = _text(tool_message.get("toolName"))
+                _require(call_id in self.finished)
+                if call_id in self.unknown_rejected:
+                    _require(
+                        self.unknown_rejected[call_id] == name
+                        and "durationMs" not in tool_message
+                        and tool_message.get("isError") is True
+                        and _is_native_unknown_tool_result(
+                            name, {"content": tool_message.get("content"), "details": tool_message.get("details")}
+                        )
+                    )
+                else:
+                    _require(name in self.names)
         if self.control:
             # A queued steer is delivered only when Pi includes it after the original user message.
             if not pending_steers:
@@ -88,15 +157,22 @@ class _PiTurn(Turn):
         _require(io.read().get("type") == "agent_start")
         steering = set()
 
-        def steer():
+        def steer() -> None:
+            if self.control is None:
+                return
             for message in self.control.drain():
                 seq = str(uuid4())
                 steering.add(seq)
                 io.send({"id": seq, "type": "steer", "message": message})
 
         while True:
-            event = io.read(steer if self.control else None)
+            try:
+                event = io.read(steer if self.control else None)
+            except PlannerUnavailableError:
+                _require(self.unknown_pending is None)
+                raise
             kind = event.get("type")
+            _require(self.unknown_pending is None or kind in ("response", "tool_execution_end"))
             if kind == "response":
                 seq = _text(event.get("id"))
                 _require(seq in steering and event.get("command") == "steer")
@@ -107,11 +183,11 @@ class _PiTurn(Turn):
             elif kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
                 self.tool_event(event)
             elif kind == "message_update" and self.control:
-                update = _object(event.get("assistantMessageEvent"))
+                update = cast(dict[str, object], _object(event.get("assistantMessageEvent")))
                 if update.get("type") == "thinking_delta":
                     self.control.reasoning()
-                elif update.get("type") == "text_delta" and isinstance(update.get("delta"), str):
-                    self.control.stream_text(update["delta"])
+                elif update.get("type") == "text_delta" and isinstance(delta := update.get("delta"), str):
+                    self.control.stream_text(delta)
             elif kind == "message_start" and self.control:
                 if _object(event.get("message")).get("role") == "assistant":
                     self.control.begin_message()
@@ -152,11 +228,15 @@ def _session_grant(directory, grant_file, token):
         target.unlink(missing_ok=True)
 
 
-def run_pi(*, base_url, model, api_key, system_prompt, prompt, timeout_seconds, pi_bin, api,
-           mcp_url=None, token=None, control=None, budget=None, verify_receipts=None, grants=None,
-           session_dir: Path | None = None) -> str:
+def run_pi(
+    *, base_url: str, model: str, api_key: str, system_prompt: str, prompt: str, timeout_seconds: float,
+    pi_bin: str, api: str, mcp_url: str | None = None, token: str | Callable[[], str] | None = None,
+    control: TurnControl | None = None, budget: ToolBudget | None = None,
+    verify_receipts: VerifyReceipts | None = None, registry: ToolRegistry | None = None,
+    grants: str | None = None, session_dir: Path | None = None,
+) -> str:
     validate_config(api, base_url, model, api_key, system_prompt, timeout_seconds,
-                    mcp_url, token, budget, verify_receipts)
+                    mcp_url, token, budget, verify_receipts, registry)
     executable = which(pi_bin)
     if not executable:
         raise PlannerConfigError("找不到 Pi 可执行文件")
@@ -178,14 +258,12 @@ def run_pi(*, base_url, model, api_key, system_prompt, prompt, timeout_seconds, 
         }
         extension = Path(__file__).with_name("pi_no_tools.mjs")
         grant = nullcontext()
-        if budget is not None:
-            from ..teacher_agent.mcp_tools import TOOLS
-
+        if registry is not None and mcp_url is not None:
             extension = _EXTENSION
             grants = str(grants or root / "grants")
             grant_file = f"{uuid4()}.jsonl"
             grant = _session_grant(grants, grant_file, token)
-            (agent / "tools.json").write_text(json.dumps(TOOLS, ensure_ascii=False), encoding="utf-8")
+            (agent / "tools.json").write_text(json.dumps(registry.descriptions, ensure_ascii=False), encoding="utf-8")
             env.update(TEACHER_AGENT_GRANT_DIR=grants, TEACHER_AGENT_GRANT_FILE=grant_file,
                        TEACHER_AGENT_MCP_URL=mcp_url)
         provider = {"baseUrl": base_url, "api": api, "apiKey": "$AI_API_KEY", "models": [{"id": model}]}
@@ -196,7 +274,7 @@ def run_pi(*, base_url, model, api_key, system_prompt, prompt, timeout_seconds, 
             "--no-builtin-tools", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-themes",
             "--no-skills", "-e", str(extension),
         ]
-        turn = _PiTurn(budget, control)
+        turn = _PiTurn(budget, control, registry)
         with grant, open_process(command, env, work, timeout_seconds, control) as io:
             answer = turn.run(io, model, prompt)
         if verify_receipts is not None:

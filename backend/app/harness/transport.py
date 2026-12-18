@@ -5,10 +5,18 @@ import select
 import signal
 import subprocess
 import time
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
+from typing import cast
 
-from ..teacher_agent.contract import (
-    PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError,
+from .contracts import (
+    PlannerConfigError,
+    PlannerInvalidOutputError,
+    PlannerUnavailableError,
+    ToolBudget,
+    ToolRegistry,
+    TurnControl,
+    VerifyReceipts,
 )
 
 _INVALID = "代理返回了无效的执行事件"
@@ -29,40 +37,43 @@ def _object(value):
     return value
 
 
-def _text(value):
-    _require(isinstance(value, str) and value)
+def _text(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise PlannerInvalidOutputError(_INVALID)
     return value
 
 
-def validate_config(api, base_url, model, api_key, system_prompt, timeout_seconds,
-                    mcp_url, token, budget, verify_receipts):
+def validate_config(api: str, base_url: object, model: object, api_key: object, system_prompt: object, timeout_seconds: float,
+                    mcp_url: str | None, token: str | Callable[[], str] | None, budget: ToolBudget | None,
+                    verify_receipts: VerifyReceipts | None, registry: ToolRegistry | None) -> None:
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise PlannerConfigError("超时配置无效")
     if api not in ("openai-completions", "openai-responses", "anthropic-messages") or not all(
         isinstance(value, str) and value.strip() for value in (model, base_url, api_key, system_prompt)
     ):
         raise PlannerConfigError("模型配置无效")
-    if any(value is not None for value in (mcp_url, token, budget, verify_receipts)):
-        if not (mcp_url and token and budget and callable(verify_receipts)):
+    if any(value is not None for value in (mcp_url, token, budget, verify_receipts, registry)):
+        if not (mcp_url and token and budget and callable(verify_receipts) and registry and registry.descriptions):
             raise PlannerConfigError("教师工具授权或回执校验配置不完整")
 
 
 class Turn:
-    def __init__(self, budget, control):
+    def __init__(self, budget: ToolBudget | None, control: TurnControl | None, registry: ToolRegistry | None) -> None:
+        self.registry = registry
+        self.names: frozenset[str] = registry.names if registry else frozenset()
         self.budget = budget
         self.control = control
-        self.pending = {}
-        self.finished = set()
-        self.runs = set()
-        self.receipts = []
+        self.pending: dict[str, tuple[str, dict[str, object]]] = {}
+        self.finished: set[str] = set()
+        self.runs: set[str] = set()
+        self.receipts: list[dict[str, object]] = []
         self.retries = 0
         self.message_id = None
         self.parts = []
 
-    def start_tool(self, call_id, name, arguments):
-        from ..teacher_agent.mcp_tools import TOOL_NAMES
-
-        _require(self.budget is not None and name in TOOL_NAMES)
+    def start_tool(self, call_id: str, name: str, arguments: dict[str, object]) -> None:
+        if self.budget is None or name not in self.names:
+            raise PlannerInvalidOutputError(_INVALID)
         _require(call_id not in self.pending and call_id not in self.finished)
         if len(self.runs) + len(self.pending) >= self.budget.max_queries:
             raise PlannerInvalidOutputError("本次查询次数超限")
@@ -72,13 +83,12 @@ class Turn:
         if self.control:
             self.control.record_tool(call_id, name)
 
-    def finish_tool(self, call_id, failed, result):
-        from ..teacher_agent.mcp_tools import parse_tool
-        from ..teacher_agent.planner import _tool_outcome
-
+    def finish_tool(self, call_id: str, failed: bool, result: dict[str, object]) -> None:
+        if self.registry is None or self.budget is None:
+            raise PlannerInvalidOutputError(_INVALID)
         name, arguments = self.pending.pop(call_id)
         self.finished.add(call_id)
-        outcome = _tool_outcome({"isError": failed, "result": result}, name, self.runs)
+        outcome = self.registry.validate(name, arguments, failed, result, self.runs)
         if outcome == "retry":
             self.retries += 1
             if self.retries > self.budget.max_tool_retries:
@@ -86,12 +96,8 @@ class Turn:
             if self.control:
                 self.control.finish_tool(call_id, "retry")
             return
-        try:
-            parse_tool(name, arguments)
-        except ValueError:
-            raise PlannerInvalidOutputError("查询回执的工具参数无效") from None
         if outcome == "query":
-            self.receipts.append(result["details"])
+            self.receipts.append(cast(dict[str, object], result["details"]))
         if self.control:
             self.control.finish_tool(call_id, "completed" if outcome == "query" else outcome, self.receipts)
 

@@ -2,7 +2,7 @@
 
 import re
 import time
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -107,7 +107,85 @@ def validate_evidence(checks, blocks, *, exact=False):
             raise ValueError("模型的确定性语义结论必须提供原文证据")
 
 
-def assess(job):
+_LOCAL_REVIEW_CHECKS = frozenset(
+    {"ATTACHMENT_READABILITY", "FORM_COMPLETENESS", "OCR_TEXT_EXTRACTION"}
+)
+_INVALID_CITATION_NOTE = "引用的原文无法在原件中逐字定位，该项证据已移除"
+_UNVERIFIED_DOWNGRADE_NOTE = "模型未提供完整可核验的原文证据，该项降级为无法判断"
+_MODEL_CITATION_LIMITATIONS = frozenset(
+    {_INVALID_CITATION_NOTE, _UNVERIFIED_DOWNGRADE_NOTE}
+)
+
+
+def _has_model_citation_failure(checks: list[dict[str, Any]]) -> bool:
+    return any(
+        note in _MODEL_CITATION_LIMITATIONS
+        for check in checks
+        for note in check.get("limitations") or ()
+    )
+
+
+def student_action_checks(job: Any) -> list[dict[str, Any]]:
+    result: dict[str, Any] = job.result or {}
+    checks: list[dict[str, Any]] = result.get("checks", [])
+    return [
+        check
+        for check in checks
+        if (
+            check.get("rule_id") == "FORM_COMPLETENESS"
+            and check.get("conclusion") == "non_compliant"
+        )
+        or (
+            check.get("rule_id") not in _LOCAL_REVIEW_CHECKS
+            and (
+                check.get("conclusion") in ("non_compliant", "unable_to_determine")
+                or bool(check.get("limitations"))
+            )
+        )
+    ]
+
+
+def student_return_opinion(job: Any) -> str:
+    checks = student_action_checks(job)
+    parts: list[str] = []
+    for check in checks[:5]:
+        conclusion = check.get("conclusion")
+        label = (
+            "不符合"
+            if conclusion == "non_compliant"
+            else "无法判断"
+            if conclusion == "unable_to_determine"
+            else "存在限制"
+        )
+        explanation = str(check.get("explanation") or "").strip()
+        suggestion = str(check.get("suggestion") or "").strip()
+        limitations = [
+            item.strip()
+            for item in check.get("limitations") or ()
+            if isinstance(item, str) and item.strip()
+        ]
+        detail = f"[{label}] {check.get('rule_id') or '材料检查'}"
+        if explanation:
+            detail += f"：{explanation}"
+        if limitations:
+            detail += f"（限制：{'；'.join(limitations[:2])}）"
+        if suggestion:
+            detail += f"；建议：{suggestion}"
+        parts.append(detail)
+    if len(checks) > 5:
+        parts.append(f"另有 {len(checks) - 5} 项待核实问题，请查看 Agent 审核详情。")
+    summary = (
+        "\n".join(parts)
+        if parts
+        else "材料存在不符合或无法判断项，请查看 Agent 审核详情并补充修改。"
+    )
+    return (
+        f"Agent 材料审核退回补正，请按以下意见修改并补充证明后重新提交"
+        f"（报告 {job.id}）：\n{summary}"
+    )
+
+
+def assess(job: Any) -> tuple[str, str]:
     if (
         getattr(job, "input_pack", {})
         .get("snapshot", {})
@@ -122,38 +200,48 @@ def assess(job):
         return "exception", "Agent 执行失败或取消，需机构处理"
     if job.status != "succeeded":
         return "waiting", "Agent 审核尚未完成"
-    result = job.result or {}
-    if result.get("routing", {}).get("state") == "exception":
-        return "exception", result["routing"]["reason"]
-    checks = result.get("checks", [])
+    result: dict[str, Any] = job.result or {}
+    routing: dict[str, Any] = result.get("routing") or {}
+    if routing.get("state") in ("exception", "student_action_required"):
+        return str(routing["state"]), str(routing["reason"])
+    checks: list[dict[str, Any]] = result.get("checks", [])
     if not checks or result.get("limitations"):
         return "exception", "报告缺失或存在解析限制"
-    if any(
-        c.get("conclusion") not in ("compliant", "not_applicable")
-        or c.get("limitations")
-        for c in checks
-    ):
-        return "exception", "发现材料问题或无法判断"
-    local = {"ATTACHMENT_READABILITY", "FORM_COMPLETENESS"}
-    if len({c.get("rule_id") for c in checks}) != len(checks):
-        return "exception", "报告包含重复检查项"
-    if not all(
-        any(
-            c.get("rule_id") == key and c.get("conclusion") == "compliant"
-            for c in checks
-        )
-        for key in local
-    ):
+    rule_ids = [c.get("rule_id") for c in checks]
+    if any(not rule_id for rule_id in rule_ids) or len(set(rule_ids)) != len(checks):
+        return "exception", "报告包含重复或缺失编号的检查项"
+    by_rule = {c["rule_id"]: c for c in checks}
+    if not {"ATTACHMENT_READABILITY", "FORM_COMPLETENESS"}.issubset(by_rule):
         return "exception", "缺少完整的解析与必填检查"
-    semantic = [c for c in checks if c.get("rule_id") not in local]
-    if not semantic or not any(c.get("conclusion") == "compliant" for c in semantic):
-        return "exception", "没有可验证的 Agent 审核结论"
+    if by_rule["ATTACHMENT_READABILITY"].get("conclusion") not in (
+        "compliant",
+        "not_applicable",
+    ) or by_rule["ATTACHMENT_READABILITY"].get("limitations"):
+        return "exception", "附件可读性检查未通过，需人工核对"
+    if _has_model_citation_failure(checks):
+        return "exception", "Agent 证据无法核验"
+    semantic = [c for c in checks if c.get("rule_id") not in _LOCAL_REVIEW_CHECKS]
     try:
         validate_evidence(
             [Check.model_validate(c) for c in semantic], result.get("blocks", [])
         )
     except (ValueError, KeyError, TypeError):
         return "exception", "Agent 证据无法核验"
+    if student_action_checks(job):
+        return "student_action_required", "发现材料问题或证据不足，需学生补充修改"
+    if any(
+        c.get("conclusion") not in ("compliant", "not_applicable")
+        or c.get("limitations")
+        for c in checks
+    ):
+        return "exception", "包含需人工核验项目"
+    if (
+        by_rule["ATTACHMENT_READABILITY"].get("conclusion") != "compliant"
+        or by_rule["FORM_COMPLETENESS"].get("conclusion") != "compliant"
+    ):
+        return "exception", "缺少完整的解析与必填检查"
+    if not semantic or not any(c.get("conclusion") == "compliant" for c in semantic):
+        return "exception", "没有可验证的 Agent 审核结论"
     required = set(job.input_pack["snapshot"].get("file_ids", []))
     covered = {
         e.get("file_id")
@@ -294,7 +382,7 @@ def invoke_model(config, payload, *, annual_files=None):
         check = Check(**raw_check.model_dump(exclude={"evidence"}), evidence=verified)
         invalid_citations = len(verified) != len(raw_check.evidence)
         if invalid_citations:
-            note = "引用的原文无法在原件中逐字定位，该项证据已移除"
+            note = _INVALID_CITATION_NOTE
             if note not in check.limitations:
                 check.limitations = [*check.limitations[:19], note]
         if check.conclusion in ("compliant", "non_compliant") and (
@@ -302,7 +390,7 @@ def invoke_model(config, payload, *, annual_files=None):
         ):
             check.conclusion = "unable_to_determine"
             check.severity = "info"
-            note = "模型未提供完整可核验的原文证据，该项降级为无法判断"
+            note = _UNVERIFIED_DOWNGRADE_NOTE
             if note not in check.limitations:
                 check.limitations = [*check.limitations[:19], note]
             if annual:

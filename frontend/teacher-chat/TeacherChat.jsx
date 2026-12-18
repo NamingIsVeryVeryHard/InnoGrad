@@ -13,13 +13,17 @@ import {
   ResultCard,
   titleFromQuery,
 } from "./ResultBlocks.jsx";
-import { runIdsFor, useTeacherConversation } from "./useTeacherConversation.js";
-import TeacherAnswer from "./TeacherAnswer.jsx";
+import {
+  runIdsFor,
+  runNotices,
+  useTeacherConversation,
+} from "./useTeacherConversation.js";
+import TeacherAnswer, { Sources } from "./TeacherAnswer.jsx";
 import AssistantPanel, {
   AssistantMenu,
   conversationTitle,
 } from "./AssistantPanel.jsx";
-import TurnRuntime, { ToolSteps } from "./TurnRuntime.jsx";
+import TurnRuntime, { previewResults } from "./TurnRuntime.jsx";
 
 function openTarget(type, id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9-]+$/.test(id)) return;
@@ -38,6 +42,7 @@ function openTarget(type, id) {
 
 function threadMessages(turns, cards) {
   return turns.flatMap((turn) => {
+    const id = turn.clientId ?? turn.id;
     const query = turn.resolved_query || cards.get(turn.id)?.[0]?.applied_query;
     const text = turn.access_revoked
       ? ""
@@ -47,9 +52,9 @@ function threadMessages(turns, cards) {
           ? titleFromQuery(query, "查看筛选结果")
           : turn.user_message);
     return [
-      { id: `${turn.id}-question`, role: "user", content: text || "" },
+      { id: `${id}-question`, role: "user", content: text || "" },
       {
-        id: turn.id,
+        id,
         role: "assistant",
         content: [{ type: "data", name: "reply", data: turn }],
         status: turn.pending
@@ -70,8 +75,19 @@ function Turn({
   available,
   submit,
   replay,
-  onAsk,
+  api,
 }) {
+  const [view, setView] = useState(null);
+  const [notice, setNotice] = useState("");
+  const activeRequest = useRef(null);
+  const previousViews = useRef([]);
+
+  useLayoutEffect(() => {
+    previousViews.current = [];
+    setView(null);
+    setNotice("");
+    return () => activeRequest.current?.abort();
+  }, [turn.id, turn.access_revoked, api]);
   const runIds = useMemo(() => runIdsFor(turn), [turn]);
   const results = useMemo(
     () =>
@@ -92,17 +108,75 @@ function Turn({
     );
   }
 
-  const drilldown = (runId, patch, label) =>
-    submit({
-      mode: "drilldown_patch",
-      parent_run_id: runId,
-      patch,
-      label,
-    });
+  const preview = turn.preview;
+  const native = turn.messages?.[0]?.version === "1.0";
+  const bindings = preview && previewResults(preview);
+  const choosingStudent =
+    !runIds.length && turn.clarification?.student_candidates?.length > 0;
+  const answer = choosingStudent ? null : turn.answer;
+  const hasReply =
+    native || preview || answer || turn.assistant_message || turn.clarification;
+  const failedWithoutResult =
+    turn.status === "failed" && !hasReply && !results.length && !canReplay;
+  const answerError =
+    turn.answer_error || (failedWithoutResult ? runNotices.failed : "");
+  function back() {
+    activeRequest.current?.abort();
+    setNotice("");
+    const previous = previousViews.current.pop();
+    setView(previous?.view ?? null);
+    previous?.trigger?.focus({ preventScroll: true });
+  }
+
+  async function drilldown(runId, action) {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const key = JSON.stringify([runId, action]);
+    const last = previousViews.current.at(-1);
+    if (last?.key === key) {
+      back();
+      return;
+    }
+    const trigger =
+      document.querySelector("#innograd-agent")?.shadowRoot?.activeElement;
+    setNotice("正在更新…");
+    const region =
+      view?.detail?.result.query_run_id === runId ? "detail" : "main";
+    try {
+      const update = await api(
+        `/teacher-agent/runs/${encodeURIComponent(runId)}/drilldown?region=${region}`,
+        {
+          method: "POST",
+          body: JSON.stringify(action),
+          signal: controller.signal,
+        },
+      );
+      if (controller.signal.aborted) return;
+      previousViews.current.push({ view, key, trigger });
+      setView((previous) =>
+        update.target === "main"
+          ? { main: update }
+          : { ...previous, detail: update },
+      );
+      setNotice("");
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if ([403, 404].includes(error.status)) {
+        previousViews.current = [];
+        setView(null);
+        setNotice("查询范围已变更，请重新查询。");
+      } else {
+        setNotice("暂时无法更新，请重试。");
+      }
+    }
+  }
+
   const turnPrompt = JSON.stringify(turn.clarification);
-  const resultCards = results.map((result) => (
+  const renderResult = (result, sourceNumber) => (
     <React.Fragment key={result.query_run_id}>
       <ResultCard
+        sourceNumber={sourceNumber}
         result={
           result.clarification &&
           JSON.stringify(result.clarification) === turnPrompt
@@ -111,52 +185,75 @@ function Turn({
         }
         query={result.applied_query || turn.resolved_query}
         userMessage={turn.user_message}
-        onDrilldown={(patch, label) =>
-          drilldown(result.query_run_id, patch, label)
-        }
+        onDrilldown={(action) => drilldown(result.query_run_id, action)}
         onAction={submit}
         onOpen={openTarget}
       />
       <Pagination result={result} onDrilldown={drilldown} />
     </React.Fragment>
-  ));
+  );
 
+  const actions = {
+    renderResult,
+    onBack: back,
+    onDrilldown: drilldown,
+    onOpen: openTarget,
+    submit,
+  };
   return (
-    <article className="teacher-turn" data-turn-id={turn.id}>
-      <MessageByIndexProvider index={index - 1}>
-        <MessagePrimitive.Root className="bubble user">
-          <MessagePrimitive.Parts />
-        </MessagePrimitive.Root>
-      </MessageByIndexProvider>
-      {turn.pending ? (
+    <article
+      className="teacher-turn"
+      data-turn-id={turn.id}
+      onKeyDown={(event) => {
+        if (view && event.key === "Escape") {
+          event.stopPropagation();
+          back();
+        }
+      }}
+    >
+      {turn.input_mode !== "drilldown_patch" && (
+        <MessageByIndexProvider index={index - 1}>
+          <MessagePrimitive.Root className="bubble user">
+            <MessagePrimitive.Parts />
+          </MessagePrimitive.Root>
+        </MessageByIndexProvider>
+      )}
+      {turn.pending && !preview ? (
         <div className="bubble assistant loading-indicator">正在处理…</div>
       ) : (
         <MessagePrimitive.Root className="bubble assistant">
-          {!turn.answer && turn.fromHistory && results.length > 0 && (
+          {(native || preview) && !canReplay && (
+            <TeacherAnswer
+              messages={preview?.messages ?? turn.messages}
+              runIds={bindings?.map((result) => result.query_run_id) ?? runIds}
+              results={bindings ?? results}
+              streaming={!!preview}
+              api={preview ? undefined : api}
+              onOpen={preview ? undefined : openTarget}
+            />
+          )}
+          {!native && turn.fromHistory && results.length > 0 && (
             <small className="history-note">历史查询 · 提问时的结果</small>
           )}
-          {!turn.answer && <ToolSteps steps={turn.steps} />}
           {turn.assistant_message ? <p>{turn.assistant_message}</p> : null}
-          {!turn.answer &&
-            !turn.answer_error &&
-            !turn.assistant_message &&
-            !turn.clarification &&
-            !turn.access_revoked &&
+          {turn.fromHistory &&
+            !hasReply &&
+            !answerError &&
             turn.input_mode === "natural_language" &&
             turn.status === "succeeded" && (
-              <small>为保护隐私，历史记录不保留助手的文字解读。</small>
+              <small>本轮历史记录未保留助手的文字解读。</small>
             )}
-          {turn.answer_error && (
+          {answerError && (
             <p className="answer-error" role="status">
-              {turn.answer_error}
+              {results.length ? "这次回答未能生成，请重新提问。" : answerError}
             </p>
           )}
           {turn.clarification ? (
             <Clarification
               prompt={turn.clarification}
               hideMessage={
-                Array.isArray(turn.answer?.blocks) &&
-                turn.answer.blocks.some(
+                Array.isArray(answer?.blocks) &&
+                answer.blocks.some(
                   (block) =>
                     block?.type === "Text" &&
                     block.text === turn.clarification.message,
@@ -166,21 +263,34 @@ function Turn({
               onAction={submit}
             />
           ) : null}
-          {turn.answer && !canReplay ? (
+          {!native &&
+            !answer &&
+            !view?.main &&
+            (answerError ? (
+              <Sources
+                sources={results.map((result, index) => ({
+                  result,
+                  run: `r${index + 1}`,
+                }))}
+                renderResult={renderResult}
+              />
+            ) : (
+              results.map((result) => renderResult(result))
+            ))}
+          {notice && (
+            <p role="status" className="view-notice">
+              {notice}
+            </p>
+          )}
+          {!native && !canReplay && (answer || view) && (
             <TeacherAnswer
-              raw={turn.answer}
-              steps={turn.steps}
+              raw={answer}
               runIds={runIds}
               results={results}
-              onDrilldown={drilldown}
-              onOpen={openTarget}
-              submit={submit}
-              onAsk={onAsk}
-            >
-              {resultCards}
-            </TeacherAnswer>
-          ) : (
-            resultCards
+              messages={turn.messages}
+              view={view}
+              {...actions}
+            />
           )}
           {canReplay && runIds.length ? (
             <button
@@ -191,9 +301,6 @@ function Turn({
             >
               查看本轮结果
             </button>
-          ) : null}
-          {!results.length && turn.status === "failed" ? (
-            <p>本轮查询失败。</p>
           ) : null}
         </MessagePrimitive.Root>
       )}
@@ -211,10 +318,8 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
     updateConversation,
     draft,
     setDraft,
-    contextRun,
-    setContextRun,
     monitor,
-    canSteer,
+    updatePreview,
     finishRun,
     viewRun,
     activity,
@@ -253,14 +358,6 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
       focusNewChat.current = false;
     }
   }, [available, managing, selectedId, scrollTarget]);
-  function ask(result) {
-    setContextRun({
-      id: result.query_run_id,
-      label: result.summary?.headline || "查询结果",
-    });
-    inputRef.current?.focus();
-  }
-
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!open || !content) return;
@@ -285,7 +382,7 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
     isSendDisabled: !available,
     onNew: async ({ content }) => {
       const text = content.find((part) => part.type === "text")?.text;
-      if (text) submit(text, undefined, contextRun);
+      if (text) submit(text);
     },
   });
   useLayoutEffect(() => {
@@ -427,14 +524,14 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
                     {({ part }) =>
                       part.type === "data" && (
                         <Turn
+                          api={session.api}
                           turn={part.data}
                           index={message.index}
-                          cards={cards.get(message.id)}
+                          cards={cards.get(part.data.id)}
                           canReplay={
-                            !cards.has(message.id) &&
+                            !cards.has(part.data.id) &&
                             runIdsFor(part.data).length > 0
                           }
-                          onAsk={ask}
                           available={available}
                           submit={submit}
                           replay={replay}
@@ -464,40 +561,27 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
               )}
             </p>
           ) : null}
-          {contextRun && (
-            <div className="context-run">
-              <span>引用 · {contextRun.label}</span>
-              <button
-                type="button"
-                aria-label="取消引用"
-                onClick={() => {
-                  setContextRun(null);
-                  inputRef.current?.focus();
-                }}
-              >
-                ×
-              </button>
-            </div>
-          )}
-          <TurnRuntime
-            key={monitor?.path}
-            api={session.api}
-            monitor={monitor}
-            progressTarget={progressTarget}
-            canSteer={canSteer}
-            finishRun={finishRun}
-          >
-            <ComposerPrimitive.Root>
-              <ComposerPrimitive.Input
-                ref={inputRef}
-                aria-label="你的问题"
-                onChange={(event) => setDraft(event.target.value)}
-                disabled={!available}
-                maxLength={2000}
-                minRows={1}
-                maxRows={5}
-                placeholder={contextRun ? "继续询问这组数据…" : "发送消息…"}
+          <ComposerPrimitive.Root>
+            <ComposerPrimitive.Input
+              ref={inputRef}
+              aria-label="你的问题"
+              onChange={(event) => setDraft(event.target.value)}
+              disabled={!available && !monitor}
+              maxLength={2000}
+              minRows={1}
+              maxRows={5}
+              placeholder="发送消息…"
+            />
+            {monitor ? (
+              <TurnRuntime
+                key={monitor.path}
+                api={session.api}
+                monitor={monitor}
+                progressTarget={progressTarget}
+                onPreview={updatePreview}
+                finishRun={finishRun}
               />
+            ) : (
               <ComposerPrimitive.Send
                 className="send"
                 aria-label={turns.length ? "发送追问" : "发送问题"}
@@ -507,8 +591,8 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
                   <path d="M12 20V4m-7 7 7-7 7 7" />
                 </svg>
               </ComposerPrimitive.Send>
-            </ComposerPrimitive.Root>
-          </TurnRuntime>
+            )}
+          </ComposerPrimitive.Root>
         </footer>
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>

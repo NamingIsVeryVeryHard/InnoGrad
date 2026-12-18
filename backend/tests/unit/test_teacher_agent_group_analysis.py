@@ -1,9 +1,10 @@
 import json
+from typing import TypedDict, cast
 
 import pytest
 
-from app.teacher_agent.contract import BreakdownRow, METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
-from app.teacher_agent.answer import history_answer, parse_answer, preview_text, validate_bindings
+from app.teacher_agent.contract import LayoutNode, UIBlock, BreakdownRow, METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
+from app.teacher_agent.answer import parse_answer, preview_surface, preview_text, validate_bindings
 
 
 @pytest.mark.parametrize("wire", [
@@ -49,6 +50,29 @@ def paper_result(run_id, count, student_count, *, group_counts=None, metric="pap
 FACT = {"type": "Fact", "run": "r1", "metric": "paper_published_record_count"}
 
 
+def test_preview_streams_numbers_before_and_after_query():
+    partial = '{"blocks":[{"type":"Text","text":"共 12'
+    for results in ([], [paper_result("a", 12, 3)]):
+        assert preview_text(partial, results) == "共 12"
+        assert preview_text(partial + " 篇，涉及三人。", results) == "共 12 篇，涉及三人。"
+
+
+def test_json_repair_gets_location_without_repeating_model_text():
+    with pytest.raises(ValueError) as caught:
+        parse_answer('{"blocks":[\nprivate-marker]}', [])
+    assert "第 2 行第 1 列" in str(caught.value)
+    assert "private-marker" not in str(caught.value)
+    with pytest.raises(ValueError, match="同一个 blocks"):
+        parse_answer('{"blocks":[]} ,{"type":"Text","text":"test"}', [])
+
+
+def test_mixed_group_and_summary_fact_feedback():
+    result = paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])
+    fact = {**FACT, "group_key": {"degree": "博士"}}
+    with pytest.raises(ValueError, match="汇总指标不要传 group_key"):
+        parse_answer(json.dumps({"blocks": [fact]}), [result])
+
+
 @pytest.mark.parametrize("operation", ["difference", "ratio"])
 def test_comparisons_bind_the_same_metric_in_both_results(operation):
     results = [paper_result("a", 6, 3), paper_result("b", 2, 1)]
@@ -80,7 +104,21 @@ def test_zero_is_valid_for_a_difference_and_as_a_numerator():
     assert len(answer.blocks) == 2
 
 
-def test_ui_inside_answer_preserves_order_bindings_and_limits():
+class PreviewBinding(TypedDict):
+    metrics: list[object]
+    breakdown: list[dict[str, object]]
+
+
+class PreviewNode(TypedDict):
+    children: list[object]
+
+
+class PreviewBlock(TypedDict, total=False):
+    text: str
+    node: PreviewNode
+
+
+def test_ui_inside_answer_preserves_order_bindings_and_limits() -> None:
     result = paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])
     ui = {"type": "UI", "node": {"component": "BarChart", "run": "r1"}}
     blocks = [{"type": "Text", "text": "按学位分组。"}, ui, FACT, {"type": "Text", "text": "条。"}]
@@ -88,11 +126,79 @@ def test_ui_inside_answer_preserves_order_bindings_and_limits():
     answer = parse_answer(raw, [result])
     assert [block.type for block in answer.blocks] == ["Text", "UI", "Fact", "Text"]
     assert preview_text(raw, [result]) == "按学位分组。"
-    assert [block["type"] for block in history_answer(answer)["blocks"]] == ["UI", "Fact"]
     with pytest.raises(ValueError):
         parse_answer(raw, [])
     with pytest.raises(ValueError):
         parse_answer(json.dumps({"blocks": [ui] * 8, "surfaces": [ui["node"]]}), [result])
+
+
+def test_stream_nested_dashboard_exposes_only_bound_display_values():
+    results = [paper_result("private-id", 3, 2, group_counts=[("博士", 3, 2)]),
+               paper_result("unrelated", 96, 9)]
+    chart = {"component": "DonutChart", "run": "r1"}
+    node = {"component": "Tabs", "children": [{"component": "Section", "text": "概览 }",
+            "children": [chart, {"component": "DataTable", "run": "r1", "fields": ["degree"]}]}]}
+    wire = json.dumps({"blocks": [{"type": "UI", "node": node}, {"type": "Text", "text": "统计结束"}]},
+                      ensure_ascii=False)
+    assert preview_surface(wire.split('"r1"')[0] + '"r1"', results) is None
+    early = preview_surface(wire.split('"DataTable"')[0], results)
+    assert early is not None
+    bindings = cast(list[PreviewBinding | None], early["bindings"])
+    assert bindings[1] is None and bindings[0] is not None and bindings[0]["metrics"] == []
+    assert bindings[0]["breakdown"][0]["record_count"] == 3
+    assert "private-id" not in str(early) and "drilldown_patch" not in str(early)
+    late = preview_surface(wire.split("结束")[0], results)
+    assert late is not None
+    answer = cast(dict[str, list[dict[str, object]]], late["answer"])
+    assert answer["blocks"][-1]["text"] == "统计"
+    assert "DataTable" in str(late["messages"]) and "DataTable" not in str(early["messages"])
+    assert preview_surface(wire.replace("r1", "r3"), results) is None
+    payload = json.dumps({"blocks": [{"type": "UI", "node": node}]})
+    extra = payload[:-3] + "]" + payload[-3:]
+    assert parse_answer(extra, results) == parse_answer(payload, results)
+    with pytest.raises(ValueError):
+        parse_answer(payload + " unrelated", results)
+
+
+def test_flat_components_stream_in_agent_order_and_bind_to_their_own_run():
+    results = [paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])]
+    blocks = [{"type": "Text", "text": "分析"},
+              {"component": "Tabs", "id": "panel"},
+              {"component": "Section", "id": "overview", "parent": "panel", "text": "图"},
+              {"component": "BarChart", "run": "r1", "parent": "overview"},
+              {"component": "Section", "id": "details", "parent": "panel", "text": "表"},
+              {"component": "DataTable", "run": "r1", "fields": ["degree"], "parent": "details"}]
+    wire = json.dumps({"blocks": blocks})
+    early = preview_surface(wire.split('"DataTable"')[0], results)
+    assert early is not None
+    preview = cast(dict[str, list[PreviewBlock]], early["answer"])
+    panel = preview["blocks"][1]
+    assert "node" in panel and len(panel["node"]["children"]) == 1
+    answer = parse_answer(wire, results)
+    block = answer.blocks[1]
+    assert isinstance(block, UIBlock) and isinstance(block.node, LayoutNode)
+    chart, table = block.node.children
+    assert isinstance(chart, LayoutNode) and isinstance(table, LayoutNode)
+    assert [chart.text, table.text] == ["图", "表"]
+    assert parse_answer(wire.replace('"component":', '"type":'), results) == answer
+    with pytest.raises(ValueError):
+        parse_answer(wire.replace('"parent": "details"', '"parent": "missing"'), results)
+
+
+def test_nested_layout_accepts_flat_children_and_rejects_unauthorized_bindings() -> None:
+    results = [paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])]
+    blocks: list[dict[str, object]] = [{"type": "Tabs", "id": "root", "children": [
+        {"component": "Section", "id": "first", "parent": "root", "text": "图表"}]},
+        {"type": "DonutChart", "parent": "first", "run": "r1"}]
+    panel, = parse_answer(json.dumps({"blocks": blocks}), results).blocks
+    assert isinstance(panel, UIBlock) and isinstance(panel.node, LayoutNode)
+    section, = panel.node.children
+    assert isinstance(section, LayoutNode) and section.text == "图表"
+    chart, = section.children
+    assert chart.component == "DonutChart"
+    blocks.append({"component": "DataTable", "parent": "first", "run": "r2", "fields": ["student_name"]})
+    with pytest.raises(ValueError, match="run 只能引用本轮成功查询"):
+        parse_answer(json.dumps({"blocks": blocks}), results)
 
 
 def test_grouped_rows_cannot_substitute_for_summary_metrics():

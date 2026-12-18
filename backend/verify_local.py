@@ -1,15 +1,26 @@
-"""Reproducible isolated verification. Uses installed dependencies; no model or live DB."""
+"""Isolated verification using installed dependencies.
+
+Run `uv run --locked python verify_local.py --python [pytest arguments]` from backend.
+Set PYTHON_CHECK_BASE to compare against a Git revision other than HEAD.
+"""
 
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TypedDict
+
+
+class Check(TypedDict):
+    check: str
+    exit_code: int
+
 
 root = Path(__file__).resolve().parent
 evidence = Path(tempfile.mkdtemp(prefix="graduate-acceptance-"))
@@ -24,11 +35,11 @@ env = dict(
     PYTHON_DOTENV_DISABLED="1",
     PYTHONPYCACHEPREFIX=str(evidence / "pycache"),
 )
-checks = []
+checks: list[Check] = []
 
 
-def source_fingerprints():
-    result = {}
+def source_fingerprints() -> dict[str, str]:
+    result: dict[str, str] = {}
     for folder, pattern in [
         ("backend/app", "*.py"),
         ("backend/tests", "*.py"),
@@ -36,18 +47,24 @@ def source_fingerprints():
         ("frontend", "*.js"),
     ]:
         for path in (root.parent / folder).rglob(pattern):
+            if not path.is_file() or "node_modules" in path.parts:
+                continue
             result[str(path.relative_to(root.parent))] = hashlib.sha256(
                 path.read_bytes()
             ).hexdigest()
     return result
 
 
-started_fingerprints = source_fingerprints()
+python_only = sys.argv[1:2] == ["--python"]
+started_fingerprints = {} if python_only else source_fingerprints()
 
 
-def run(label, command, variables=None):
+def run(
+    label: str, command: list[str], variables: dict[str, str] | None = None
+) -> bool:
     result = subprocess.run(
         command,
+        check=False,
         cwd=root,
         env=variables or env,
         text=True,
@@ -57,8 +74,13 @@ def run(label, command, variables=None):
     (evidence / (label + ".txt")).write_text(result.stdout)
     checks.append({"check": label, "exit_code": result.returncode})
     print(f"{label}: {'PASS' if result.returncode == 0 else 'FAIL'}", flush=True)
+    if python_only and result.returncode:
+        print(result.stdout, flush=True)
     return result.returncode == 0
 
+
+if python_only:
+    run("python_checks", [sys.executable, "check_python.py"])
 
 run(
     "pytest",
@@ -68,8 +90,13 @@ run(
         "pytest",
         "-q",
         "--junitxml=" + str(evidence / "pytest.xml"),
+        *(sys.argv[2:] if python_only else []),
     ],
 )
+if python_only:
+    print("Evidence: " + str(evidence))
+    sys.exit(0 if all(c["exit_code"] == 0 for c in checks) else 1)
+
 migration_env = dict(env, DATABASE_URL=f"sqlite:///{evidence / 'migration.db'}")
 if run(
     "migration_previous",
@@ -127,8 +154,8 @@ checks.append(
         "exit_code": 0 if fingerprints == started_fingerprints else 1,
     }
 )
-report = {
-    "created_at": datetime.now(timezone.utc).isoformat(),
+report: dict[str, object] = {
+    "created_at": datetime.now(UTC).isoformat(),
     "data": "synthetic only",
     "external_model_calls": False,
     "checks": checks,

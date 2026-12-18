@@ -1,18 +1,21 @@
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from threading import Timer
 from unittest.mock import MagicMock
 
 import pytest
 
+from app.harness.contracts import ToolRegistry, VerifyReceipts
 from app.harness.dsh import run_dsh
 from app.teacher_agent.contract import PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, TurnBudget
+from app.teacher_agent.planner import tool_registry
 from app.teacher_agent.turn_control import TurnCancelled, TurnControl
 
 
 @pytest.fixture
-def runtime(tmp_path, monkeypatch):
+def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "ambient-secret")
     monkeypatch.setenv("NODE_OPTIONS", "ambient-options")
     executable = tmp_path / "dsh"
@@ -55,12 +58,16 @@ for line in sys.stdin:
 ''')
     executable.chmod(0o700)
 
-    def invoke(*updates, scenario=None, **kwargs):
+    def invoke(*updates: object, scenario: dict[str, object] | None = None,
+               registry: ToolRegistry | None = None, budget: TurnBudget | None = None,
+               mcp_url: str | None = None, token: str | None = None, control: TurnControl | None = None,
+               verify_receipts: VerifyReceipts | None = None, timeout_seconds: float = 5) -> str:
         (tmp_path / "scenario").write_text(json.dumps({"updates": updates, **(scenario or {})}))
         return run_dsh(
             base_url="https://example.invalid/v1", model="model-1", api_key="synthetic-key",
             system_prompt="synthetic-system", prompt="synthetic-input", dsh_bin=str(executable),
-            api="openai-completions", timeout_seconds=kwargs.pop("timeout_seconds", 5), **kwargs,
+            api="openai-completions", registry=registry, timeout_seconds=timeout_seconds,
+            budget=budget, mcp_url=mcp_url, token=token, control=control, verify_receipts=verify_receipts,
         )
 
     return invoke
@@ -82,7 +89,8 @@ def result(identifier="a", *, failed=False, **details):
             "content": [{"type": "content", "content": {"type": "text", "text": text}}]}
 
 
-TEACHER = {"mcp_url": "http://127.0.0.1/mcp", "token": "synthetic-mcp-token", "budget": TurnBudget()}
+TEACHER = {"mcp_url": "http://127.0.0.1/mcp", "token": "synthetic-mcp-token", "budget": TurnBudget(),
+           "registry": tool_registry()}
 RECEIPT = {"run": "r1", "query_run_id": "test-1"}
 
 
@@ -116,7 +124,7 @@ def test_teacher_binds_grant_and_verifies_only_successful_receipts(runtime, tmp_
         "name": "teacher", "type": "http", "url": TEACHER["mcp_url"],
         "headers": [{"name": "Authorization", "value": "Bearer synthetic-mcp-token"}],
     }]
-    assert TEACHER["token"] not in str(records[0])
+    assert str(TEACHER["token"]) not in str(records[0])
 
 
 def test_completed_turn_verifies_receipts_even_if_agent_disconnects_on_close(runtime):

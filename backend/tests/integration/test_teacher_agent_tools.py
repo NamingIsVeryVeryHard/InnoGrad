@@ -1,21 +1,25 @@
 import json
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
+from typing import Protocol, TypedDict
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Client, Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import Audit, Idempotency, QueryConversation, QueryRun, StudentProfile, Supervision, User
 from app.teacher_agent.api import _ConfiguredPlanner
 from app.teacher_agent.contract import (
     ConcurrencyConflictError, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError,
-    ResourceNotFoundError, TurnBudget,
+    ResourceNotFoundError, ResultEnvelope, TurnBudget,
 )
-from app.teacher_agent.conversation import ActiveTurnGrant, InMemoryTurnGrantStore, TeacherQueryEngine
+from app.teacher_agent.conversation import ActiveTurnGrant, InMemoryTurnGrantStore, QueryCall, TeacherQueryEngine
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
 from test_teacher_agent_mcp import rpc
 import test_workflow
@@ -23,6 +27,32 @@ from test_workflow import post
 
 
 env = test_workflow.env
+
+
+class RevisionView(TypedDict):
+    run: str
+    metrics: dict[str, int]
+
+
+class AgentRequest(Protocol):
+    def verify_receipts(self, receipts: list[dict[str, object]]) -> None: ...
+
+
+class Agent(Protocol):
+    teacher: Client
+    clients: dict[str, Client]
+    ids: dict[str, str]
+    conversation: str
+    sessions: sessionmaker[Session]
+    requests: list[AgentRequest]
+    revisions: list[tuple[str, str, str, list[RevisionView]]]
+
+    def ask(
+        self, callback: Callable[[str], str], key: str = "ask", *,
+        message: str = ..., version: int = 0, context_run_id: str | None = None,
+    ) -> Response: ...
+
+    def query(self, token: str, *, name: str = "query_papers", **body: object) -> Response: ...
 
 
 @pytest.fixture
@@ -74,7 +104,7 @@ def agent(clock, env, monkeypatch):
                            requests=requests, revisions=revisions, clients=clients, teacher=teacher, ids=ids)
 
 
-def tool_result(response, *, is_error=False):
+def tool_result(response: Response, *, is_error: bool = False):
     assert response.status_code == 200, response.text
     payload = response.json()["result"]
     assert payload["isError"] is is_error
@@ -442,7 +472,8 @@ def test_ambiguous_commit_uses_receipt_before_retrying(agent, monkeypatch):
     assert_persisted(agent, turns=1, runs=1)
 
 
-def test_duplicate_name_has_zero_cards_and_only_visible_candidates(agent):
+@pytest.mark.parametrize("reply", [text_answer("请选择学生。", "clarification"), "请选择学生。"])
+def test_duplicate_name_has_zero_cards_and_only_visible_candidates(agent, reply: str) -> None:
     with agent.sessions.begin() as session:
         for username in ("student1", "student2"):
             session.get(User, agent.ids[username]).name = "同名学生"
@@ -457,11 +488,13 @@ def test_duplicate_name_has_zero_cards_and_only_visible_candidates(agent):
         assert {candidate["student_id"] for candidate in view["clarification"]["student_candidates"]} == {
             agent.ids["student1"], agent.ids["student2"],
         }
-        return text_answer("请选择学生。", "clarification")
+        return reply
 
     response = agent.ask(analyze, message="查看同名学生的画像")
     assert response.status_code == 200, response.text
+    assert len(agent.requests) == 1
     body = response.json()
+    assert body["turn"]["answer"]["kind"] == "clarification"
     assert body["result"]["status"] == "clarification_needed"
     assert body["results"] == body["turn"]["run_ids"] == []
     assert body["result"]["query_run_id"] is None
@@ -584,6 +617,7 @@ def test_clarification_preserves_preceding_successful_query(agent):
     ("clarification", "您想查看今年还是去年的论文？", "clarification_needed"),
     ("unsupported", "目前无法查询这个范围。", "unsupported_domain"),
     ("answer", "可以先看 2026 年，再比较两个学期。", "chat_reply"),
+    ("answer", "可以分 3 条说明。", "chat_reply"),
 ])
 def test_zero_call_answer_keeps_literal_text_only_in_immediate_response(agent, kind, text, status):
     response = agent.ask(lambda _: text_answer(text, kind))
@@ -643,6 +677,7 @@ def test_unanswered_query_retries_with_a_fresh_grant_and_no_extra_history(agent,
     reply = agent.ask(followup, key="followup", message=message, version=int(follow_up))
     assert reply.status_code == 200, reply.text
     assert reply.json()["result"]["status"] == "ok"
+    assert reply.json()["result"]["applied_query"]["time_range"]["field"] == "publication_date"
     assert len(set(tokens)) == 2
     expected = 2 if follow_up else 1
     assert_persisted(agent, turns=expected, runs=expected)
@@ -688,10 +723,27 @@ def test_selected_student_uses_only_current_or_explicit_query_context(agent, cho
     assert all(value not in serialized for value in [*students, first, second, "演示学生一", "演示学生二"])
 
 
-def test_multiple_tool_queries_have_one_turn_and_no_reusable_grant(agent):
-    tokens, run_ids = [], []
+def test_agent_paper_list_includes_bindable_counts_even_for_an_items_only_projection(agent: Agent) -> None:
+    spec = {"operation": "list", "include": ["items"]}
+    public = tool_result(agent.query(agent.teacher.cookies["session"], spec=spec))
+    assert public["summary"]["metrics"] == []
 
-    def analyze(token):
+    def analyze(token: str) -> str:
+        view = tool_result(agent.query(token, spec=spec))
+        assert {"paper_record_count", "paper_student_count"} <= view["metrics"].keys()
+        return fact_answer("paper_student_count")
+
+    response = agent.ask(analyze)
+    assert response.status_code == 200, response.text
+    assert response.json()["turn"]["answer_error"] is None
+    assert agent.revisions == []
+
+
+def test_multiple_tool_queries_have_one_turn_and_no_reusable_grant(agent: Agent) -> None:
+    tokens: list[str] = []
+    run_ids: list[str] = []
+
+    def analyze(token: str) -> str:
         tokens.append(token)
         for year in (2026, 2025):
             response = agent.query(token, spec={"time_range": {"from": f"{year}-01-01", "to": f"{year}-12-31"}})
@@ -722,14 +774,13 @@ def test_multiple_tool_queries_have_one_turn_and_no_reusable_grant(agent):
     assert invalid_after_revoke.status_code == 404
     assert "result" not in invalid_after_revoke.json()
     with agent.sessions.begin() as session:
-        session.get(QueryRun, run_ids[0]).created_at = "2099-01-01"
-        session.get(QueryRun, run_ids[1]).created_at = "2000-01-01"
+        session.get_one(QueryRun, run_ids[0]).created_at = "2099-01-01"
+        session.get_one(QueryRun, run_ids[1]).created_at = "2000-01-01"
     replay = agent.ask(lambda _: pytest.fail("duplicate model call")).json()
     assert replay["turn"]["run_ids"] == run_ids
-    assert replay["turn"]["answer"]["blocks"] == facts[:-1]
+    assert [result["query_run_id"] for result in replay["results"]] == run_ids
     history = agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}").json()
     assert len(history["turns"]) == 1
-    assert history["turns"][0]["answer"] == replay["turn"]["answer"]
     assert "建议比较两个学期。" not in json.dumps([history, replay], ensure_ascii=False)
     assert [item["query_run_id"] for item in history["latest_results"]] == run_ids
     assert agent.clients["manager"].get(f"{ROOT}/runs/{run_ids[0]}").status_code == 404
@@ -745,7 +796,7 @@ def test_failed_agent_turn_rolls_back_calls_and_caps_queries(agent):
     def analyze(token):
         assert tool_result(agent.query(token, spec={}, teacher_id=agent.ids["manager"]), is_error=True)[
             "code"] == "RETRYABLE_TOOL_INPUT"
-        for _ in range(5):
+        for _ in range(TurnBudget().max_queries):
             tool_result(agent.query(token, spec={}))
         assert agent.query(token, spec={}).status_code == 404
         raise PlannerUnavailableError("连接中断")
@@ -755,13 +806,13 @@ def test_failed_agent_turn_rolls_back_calls_and_caps_queries(agent):
 
 
 @pytest.mark.parametrize("invalid", [
-    "导师组已发表 99999 篇论文",
+    '<a2ui>\nroot = Metric("r1", "paper_record_count", 99999)\n</a2ui>',
     '{"blocks":[{"type":"Fact","run":"r1","metric":"paper_record_count","value":99999}]}',
 ])
-def test_invalid_answer_keeps_only_final_verified_results(agent, invalid):
+def test_invalid_answer_keeps_only_final_verified_results(agent: Agent, invalid: str) -> None:
     runs = []
 
-    def analyze(token):
+    def analyze(token: str) -> str:
         runs.append(tool_result(agent.query(token, spec={}))["query_run_id"])
         return invalid
 
@@ -783,16 +834,16 @@ def test_invalid_answer_keeps_only_final_verified_results(agent, invalid):
     assert body["results"][0]["query_run_id"] == body["turn"]["run_ids"][0]
 
 
-def test_query_retry_still_allows_one_tool_free_answer_repair(agent, monkeypatch):
+def test_query_retry_still_allows_one_tool_free_answer_repair(agent: Agent, monkeypatch: pytest.MonkeyPatch) -> None:
     calls, revisions = [], []
 
-    def analyze(token):
+    def analyze(token: str) -> str:
         if len(agent.requests) == 1:
             raise PlannerUnavailableError("连接提前断开")
         calls.append(tool_result(agent.query(token, name="summarize_papers", year=2026))["query_run_id"])
         return '{"blocks":[{"type":"Text","text":"已收到"}]}],"surfaces":[]}'
 
-    def revise(self, question, rejected, error, available):
+    def revise(self: _ConfiguredPlanner, question: str, rejected: str, error: str, available: list[RevisionView]) -> str:
         revisions.append(available)
         return fact_answer("paper_record_count")
 
@@ -810,7 +861,7 @@ def test_query_retry_still_allows_one_tool_free_answer_repair(agent, monkeypatch
     (fact_answer("paper_record_count").replace("r1", "r9"), "回答引用"),
 ])
 def test_answer_error_identifies_what_failed_without_invalidating_query(agent, invalid, notice):
-    def analyze(token):
+    def analyze(token: str) -> str:
         tool_result(agent.query(token, spec={}))
         return invalid
 
@@ -820,18 +871,19 @@ def test_answer_error_identifies_what_failed_without_invalidating_query(agent, i
 
 
 @pytest.mark.parametrize("revoke", [False, True])
-def test_answer_revision_reuses_verified_query_and_rechecks_scope(agent, monkeypatch, revoke):
+def test_answer_revision_reuses_verified_query_and_rechecks_scope(agent: Agent, monkeypatch: pytest.MonkeyPatch, revoke: bool) -> None:
     runs = []
 
-    def analyze(token):
+    def analyze(token: str) -> str:
         runs.append(tool_result(agent.query(token, spec={}))["query_run_id"])
         return "{}"
 
-    def revise(self, question, rejected, error, available):
+    def revise(self: _ConfiguredPlanner, question: str, rejected: str, error: str, available: list[RevisionView]) -> str:
         assert rejected == "{}" and error and available[0]["run"] == "r1"
         if revoke:
             with agent.sessions.begin() as session:
                 link = session.scalar(select(Supervision).where(Supervision.teacher_id == agent.ids["teacher"]))
+                assert link is not None
                 link.valid_to = "2000-01-01"
         return fact_answer("paper_record_count")
 
@@ -849,8 +901,8 @@ def test_answer_revision_reuses_verified_query_and_rechecks_scope(agent, monkeyp
 
 
 @pytest.mark.parametrize("change", ["identifier", "value", "dropped", "none"])
-def test_runtime_receipts_match_authorized_calls(agent, change):
-    def analyze(token):
+def test_runtime_receipts_match_authorized_calls(agent: Agent, change: str) -> None:
+    def analyze(token: str) -> str:
         view = tool_result(agent.query(token, name="summarize_papers", year=2026))
         if change == "identifier":
             view["query_run_id"] = str(uuid4())
@@ -865,9 +917,9 @@ def test_runtime_receipts_match_authorized_calls(agent, change):
     assert_persisted(agent, turns=expected, runs=expected)
 
 
-def test_tool_portrait_respects_live_teacher_scope(agent):
-    def analyze(token):
-        def portrait(student_id):
+def test_tool_portrait_respects_live_teacher_scope(agent: Agent) -> None:
+    def analyze(token: str) -> str:
+        def portrait(student_id: str) -> Response:
             return agent.query(token, spec={"operation": "portrait",
                                "filters": [{"field": "student_id", "value": student_id}]})
 
@@ -880,11 +932,12 @@ def test_tool_portrait_respects_live_teacher_scope(agent):
     assert agent.ask(analyze).status_code == 200
 
 
-def test_revocation_and_expiry_invalidate_live_callbacks(agent, clock):
-    def analyze(token):
+def test_revocation_and_expiry_invalidate_live_callbacks(agent: Agent, clock: SimpleNamespace) -> None:
+    def analyze(token: str) -> str:
         tool_result(agent.query(token, spec={}))
         with agent.sessions.begin() as session:
             relation = session.scalar(select(Supervision).where(Supervision.teacher_id == agent.ids["teacher"]))
+            assert relation is not None
             relation.valid_to = "2000-01-01"
         assert agent.query(token, spec={"filters": [
             {"field": "student_name", "value": "未登记合成学生"},
@@ -893,7 +946,7 @@ def test_revocation_and_expiry_invalidate_live_callbacks(agent, clock):
 
     assert agent.ask(analyze).status_code == 409
 
-    def expire(token):
+    def expire(token: str) -> str:
         assert tool_result(agent.query(token, spec={}))["run"] == "r1"
         clock.now += 60
         assert tool_result(agent.query(token, spec={}))["run"] == "r2"
@@ -916,31 +969,34 @@ def test_grant_store_serializes_claims_and_keeps_expired_results_for_owner():
     claimed = Event()
     queued = Event()
 
-    def initial():
+    def call(page: int) -> QueryCall:
+        return {"result": ResultEnvelope(status="chat_reply"), "receipt": {"page": page}}
+
+    def initial() -> None:
         with grants.claim("first") as active:
-            active.calls.append({"spec": {"page": 1}})
+            active.calls.append(call(1))
             claimed.set()
             assert queued.wait(5)
         active.calls.clear()
 
-    def refine():
+    def refine() -> None:
         assert claimed.wait(5)
         queued.set()
         with grants.claim("first") as active:
-            assert active.calls == [{"spec": {"page": 1}}]
-            active.calls.append({"spec": {"page": 2}})
+            assert active.calls == [call(1)]
+            active.calls.append(call(2))
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = pool.submit(initial), pool.submit(refine)
         first.result(timeout=5)
         second.result(timeout=5)
 
-    grant.calls.append({"spec": {"page": 3}})
+    grant.calls.append(call(3))
     clock.now = 15
     with pytest.raises(ResourceNotFoundError), grants.claim("first"):
         pytest.fail("expired grant was accepted")
     with grants.finalize("first") as final:
-        assert final.calls == [{"spec": {"page": 1}}, {"spec": {"page": 2}}]
+        assert final.calls == [call(1), call(2)]
     with pytest.raises(ResourceNotFoundError), grants.finalize("first"):
         pytest.fail("grant was finalized twice")
     grants.revoke("first")
@@ -997,3 +1053,33 @@ def test_grant_store_rejects_multiple_workers(monkeypatch):
     grants = InMemoryTurnGrantStore()
     with pytest.raises(PlannerConfigError), grants.claim("turn"):
         pytest.fail("多 worker 模式不应允许使用 Pi grant")
+
+
+def test_invalid_express_binding_rejects_partial_answer_and_preserves_verified_query(agent: Agent) -> None:
+    draft = (
+        '暂无申报。<a2ui>\nroot = Metric("r1", "paper_record_count")\n</a2ui>'
+        '<a2ui>\nroot = Metric("r9", "unavailable")\n</a2ui>后续说明。'
+    )
+
+    def analyze(token: str) -> str:
+        tool_result(agent.query(token, spec={}))
+        return draft
+
+    response = agent.ask(analyze)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    turn = body["turn"]
+    assert turn["answer"] is None and "回答引用" in turn["answer_error"]
+    assert turn["run_ids"] == [body["result"]["query_run_id"]]
+    assert body["result"]["status"] == "ok"
+    (_, rejected, feedback, available), = agent.revisions
+    assert rejected == draft
+    assert all(value in feedback for value in ("Metric", "r9", "可用：r1"))
+    assert available[0]["metrics"]["paper_record_count"] == 0
+    for text in ("暂无申报。", "后续说明。", "unavailable"):
+        assert text not in str(turn)
+    history = agent.teacher.get(f"{CONVERSATIONS}/{agent.conversation}").json()["turns"][0]
+    assert history["answer_error"] == turn["answer_error"]
+    assert not history.get("messages")
+    assert history["run_ids"] == turn["run_ids"]
+    assert_persisted(agent, turns=1, runs=1)

@@ -1,6 +1,7 @@
 """Authorized submission queries and response projections."""
 
 from collections import defaultdict
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 
@@ -19,10 +20,11 @@ from ..db import (
 )
 from ..model_client.requests import SEMANTIC_REVIEW_MODES
 from . import annual
+from .forms import ACHIEVEMENT_KINDS
 from .review import assess
 
 
-def latest_review_job(submission_id, version_id):
+def latest_review_job(submission_id: Any, version_id: Any):
     return (
         select(AIJob)
         .where(AIJob.submission_id == submission_id, AIJob.version_id == version_id)
@@ -50,10 +52,35 @@ def assessment_job_status(job):
     return job.status
 
 
-def material_outcome(job):
+def student_action_advice(status: str | None, kind: str | None) -> dict[str, str]:
+    if status == "archived":
+        if kind in ACHIEVEMENT_KINDS:
+            return {
+                "action": "progress_update",
+                "advice": "当前归档认定继续有效；请学生查看具体问题后，通过「更新成果进展」修改材料并补充证明重新提交。",
+            }
+        return {
+            "action": "correction_request",
+            "advice": "当前归档认定继续有效；请学生查看具体问题后，通过「申请更正」修改材料并补充证明。",
+        }
+    if status == "returned":
+        return {
+            "action": "edit_and_resubmit",
+            "advice": "材料已退回补正，请按具体意见修改表单或补充证明材料后重新提交。",
+        }
+    return {
+        "action": "edit_and_resubmit",
+        "advice": "发现待学生核实或补充的材料问题，请查看审核意见并补充修改。",
+    }
+
+
+def material_outcome(
+    job: Any, *, status: str | None = None, kind: str | None = None
+) -> dict[str, Any]:
     if not job:
         return {"state": "not_started", "label": "尚未启动", "issues": 0}
-    if (job.result or {}).get("assessment_error"):
+    result: dict[str, Any] = job.result or {}
+    if result.get("assessment_error"):
         return {"state": "failed", "label": "自动评分失败，待教师复核", "issues": 0}
     if job.config.get("mode") not in SEMANTIC_REVIEW_MODES:
         return {"state": "not_agent", "label": "未执行 Agent 审核", "issues": 0}
@@ -70,12 +97,53 @@ def material_outcome(job):
             "issues": 0,
         }
     outcome, reason = assess(job)
+    label = reason
+    if outcome == "student_action_required":
+        if status == "archived":
+            label = (
+                "历史复查发现材料问题，当前归档仍有效；请学生通过「更新成果进展」修改并补充证明后重新提交"
+                if kind in ACHIEVEMENT_KINDS
+                else "历史复查发现材料问题，当前归档仍有效；请学生按审核意见申请更正并补充证明"
+            )
+        elif status == "returned":
+            label = "已退回学生修改并补充证明"
+    checks: list[dict[str, Any]] = result.get("checks", [])
     return {
         "state": outcome,
-        "label": reason,
+        "label": label,
         "issues": sum(
-            c.get("conclusion") != "compliant"
-            for c in (job.result or {}).get("checks", [])
+            c.get("conclusion") not in ("compliant", "not_applicable") for c in checks
+        ),
+    }
+
+
+def ordinary_review_fields(
+    job: Any,
+    *,
+    status: str | None = None,
+    kind: str | None = None,
+    active: bool = True,
+) -> dict[str, Any]:
+    job_state = assess(job)[0] if job else None
+    institution_required = bool(
+        active
+        and job is not None
+        and status == "pending_review"
+        and job_state == "exception"
+    )
+    student_action_required = bool(
+        active
+        and job is not None
+        and kind not in ASSESSMENT_KINDS
+        and status in ("pending_review", "returned", "archived")
+        and job_state == "student_action_required"
+    )
+    return {
+        "outcome": material_outcome(job, status=status, kind=kind),
+        "institution_required": institution_required,
+        "student_action_required": student_action_required,
+        "student_action": (
+            student_action_advice(status, kind) if student_action_required else None
         ),
     }
 
@@ -138,16 +206,18 @@ def review_todo_scope(user):
     return scope
 
 
-def review_queue(session, user):
+def review_queue(session: Any, user: Any) -> list[dict[str, Any]]:
     allowed = Submission.student_id == user.id
     if user.role in ("teacher", "manager"):
         allowed = allowed | Submission.student_id.in_(supervised_students(user))
-    rows = current_review_rows(session, allowed, review_todo_scope(user))
-    result = []
+    rows: list[tuple[Any, Any, Any, Any]] = list(
+        current_review_rows(session, allowed, review_todo_scope(user))
+    )
+    result: list[dict[str, Any]] = []
     for sub, version, review, job in rows:
         view = annual.projection(user, sub, version, review, job)
-        entry = (
-            queue_entry(sub.id, version.id, sub.status, job)
+        entry: dict[str, Any] = (
+            queue_entry(sub.id, version.id, sub.status, job, kind=sub.kind)
             if not view
             else {
                 "submission_id": sub.id,
@@ -187,7 +257,9 @@ def operations_jobs():
     )
 
 
-def queue_entry(sid, vid, status, job):
+def queue_entry(
+    sid: Any, vid: Any, status: Any, job: Any, *, kind: Any = None
+) -> dict[str, Any]:
     return {
         "submission_id": sid,
         "version_id": vid,
@@ -195,8 +267,7 @@ def queue_entry(sid, vid, status, job):
         "job_status": assessment_job_status(job) if job else None,
         "simulation": bool(job and job.config.get("simulation")),
         "mode": job.config.get("mode") if job else None,
-        "outcome": material_outcome(job),
-        "institution_required": assess(job)[0] == "exception" if job else False,
+        **ordinary_review_fields(job, status=status, kind=kind, active=True),
         "error": job.error if job else None,
         "business_status": status,
         "annual_review": None,

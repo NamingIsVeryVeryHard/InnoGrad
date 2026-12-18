@@ -132,6 +132,7 @@ def test_scholarship_drilldowns_preserve_group_details_and_selection(app_env):
 def test_scholarship_null_group_drills_into_only_missing_titles(app_env):
     app, _, ids = app_env
     task = make_task(app_env, "scholarship")
+    assert isinstance(task, str)
     missing, version, _ = submit(app_env, task, "scholarship")
     submit(app_env, task, "scholarship", name="student2")
     with app.state.sessions() as session:

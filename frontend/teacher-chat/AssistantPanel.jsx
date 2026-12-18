@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import { conversationsPath } from "./useTeacherConversation.js";
-import { toolSummary } from "./TurnRuntime.jsx";
 
 const engines = { pi: "Pi", dsh: "DSH", disabled: "未启用" };
 const states = {
@@ -537,8 +536,7 @@ export default function AssistantPanel({
                     ),
                   )}
                   <small>
-                    {new Date(item.updated_at).toLocaleString("zh-CN")}{" "}
-                    {toolSummary(item.tools)}
+                    {new Date(item.updated_at).toLocaleString("zh-CN")}
                   </small>
                 </button>
               ))}

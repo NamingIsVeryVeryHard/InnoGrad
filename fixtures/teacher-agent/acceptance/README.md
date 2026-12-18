@@ -11,7 +11,7 @@ PI_BIN="$(command -v pi)" DSH_BIN="$(command -v dsh)" \
 
 ## Browser acceptance
 
-Run `backend/.venv/bin/python fixtures/teacher-agent/acceptance/run_acceptance.py --worktree --suite rpc` to test in-flight controls with the configured model. With Pi, Chromium appends a degree filter to a live request and saves `steer.png`. With DSH, Chromium includes the filter in the initial question, checks that steering controls are hidden and saves `running.png`. Both cases check the narrowed query and server-side receipts, stop the next turn, expect HTTP 409 with `TURN_CANCELLED`, and verify that only committed runs are stored. The runner saves `stopped.png`. It also checks the final answer, opens the tool list and saves `tools.png`. When public text arrives before completion, it captures `streaming.png`. The final two messages test ordinary conversation without tools, then reopen the saved chat and verify both replies in `chat.png`. The controls must be clicked before the model settles.
+Run `backend/.venv/bin/python fixtures/teacher-agent/acceptance/run_acceptance.py --worktree --suite rpc` to test in-flight controls with the configured model. Chromium includes the degree filter in the initial question on both engines. It checks for a single composer, types the next question while the answer streams, and verifies the draft survives completion. It saves `running.png`. Both cases check the narrowed query and server-side receipts, stop the next turn, expect HTTP 409 with `TURN_CANCELLED`, and verify that only committed runs are stored. The runner saves `stopped.png`. It checks that tool calls stay hidden during generation and after completion, then saves `answer.png`. When public text arrives before completion, it captures `streaming.png`. The final two messages test ordinary conversation without tools, then reopen the saved chat and verify both replies in `chat.png`. The controls must be clicked before the model settles.
 
 Install the backend dependencies in `backend/.venv`, the frontend dependencies in `frontend/node_modules`, the selected CLI, and Playwright with Chromium. The runner uses Playwright from `frontend/node_modules`. Set `PLAYWRIGHT_NODE_PATH` to use another installation.
 
@@ -48,6 +48,16 @@ backend/.venv/bin/python "$runner" --worktree --invalid-receipt
 ```
 
 The worktree build copies tracked and unignored application files, excluding symlinks and `.env*`. `source.json` gives the Git head and SHA-256 hashes of copied files. The `agent` build uses a Vite plugin to capture batches passed to the official A2UI message processor. It forwards the original arguments. The `paper` build runs without the observer.
+
+To compare answer design, run the same model with each engine and both commands below. The control empties only the isolated copy of `teacher-answer-design/SKILL.md`. Both builds use the same query planner, AgentAnswer contract, binding checks and repair budget.
+
+```sh
+cases=01,03,s1,06,09,15,16,17,18,19,20,u2,v2,v4
+backend/.venv/bin/python fixtures/teacher-agent/acceptance/run_acceptance.py --worktree --suite agent --cases "$cases" --without-answer-design
+backend/.venv/bin/python fixtures/teacher-agent/acceptance/run_acceptance.py --worktree --suite agent --cases "$cases"
+```
+
+Compare the same 19 steps in `turns.jsonl`. The number of browser assertions depends on the generated components. For `s1`, inspect the written explanation alongside the chart. Counts by current status cannot establish a single paper's status history.
 
 `agent_cases.cjs` specifies the questions, expectations and conversation boundaries. `--cases` includes the preceding turns in each selected conversation. Cases `01` through `20` cover facts, filters, grouping, date comparisons, cross-domain work, portraits, ambiguity, follow-ups, missing data, evidence, changes of view, replay, revocation, parameter repair and unsupported requests. Case `19` deliberately adds an invalid argument to the first MCP call. It requires a real retryable error followed by a successful query. `u1` through `u4` cover two phrasings about an out-of-scope student, a mobile paraphrase and a status distinction. `v1` through `v10` ask for different presentations of the same annual paper data. The driver records each failed check, continues with later questions and returns a nonzero exit status for failures. A passed structural check cannot establish the quality of free-form interpretation. Read the recorded answer and screenshot alongside its SQL evidence.
 

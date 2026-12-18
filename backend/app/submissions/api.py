@@ -5,7 +5,7 @@ import os
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi import File as Upload
@@ -52,7 +52,10 @@ from .forms import (
 )
 from .queries import (
     assessment_job_status,
+    latest_review_job,
+    material_outcome,
     operations_jobs,
+    ordinary_review_fields,
     review_queue,
     serialize,
     submissions_page,
@@ -682,32 +685,28 @@ def ai_run(
 
 
 @router.get("/api/v1/ai-jobs/{ident}")
-def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_session)):
+def ai_status(
+    ident: str, user: Any = Depends(authenticated), session: Any = Depends(get_session)
+) -> dict[str, Any]:
     row = session.get(AIJob, ident)
     if not row:
         error(404, "初审任务不存在")
     sub = get_sub(session, user, row.submission_id)
     from ..db import Decision
 
-    used_for_archive = (
+    used_for_decision = (
         session.scalar(select(Decision.id).where(Decision.ai_job_id == row.id))
         is not None
     )
-    current = sub.current_version_id == row.version_id and (
-        sub.status == "pending_review" or used_for_archive
-    )
-    from .review import assess
-    from .queries import material_outcome
-
+    is_current_version = sub.current_version_id == row.version_id
     version = session.get(Version, row.version_id)
+    is_annual = annual.enabled(sub, version.snapshot, row)
     review = None
     historical_issues = None
-    if annual.enabled(sub, version.snapshot, row):
+    if is_annual:
         active_review, active_job = annual.review_job(session, sub, version)
         current = (
-            sub.current_version_id == row.version_id
-            and active_job is not None
-            and active_job.id == row.id
+            is_current_version and active_job is not None and active_job.id == row.id
         )
         if current:
             review = annual.projection(user, sub, version, active_review, active_job)
@@ -726,15 +725,38 @@ def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_sessi
                     if item["state"] != "needs_evidence"
                 ]
             )
-    fields = annual.queue_fields(review) if review else None
+        fields = annual.queue_fields(review) if review else None
+        institution_required = fields["institution_required"] if fields else False
+        student_action_required = fields["student_action_required"] if fields else False
+        student_action = None
+        material_review = (
+            fields["outcome"]
+            if fields
+            else material_outcome(row, status=sub.status, kind=sub.kind)
+        )
+    else:
+        latest_id = session.scalar(
+            latest_review_job(sub.id, row.version_id).with_only_columns(AIJob.id)
+        )
+        is_latest = latest_id == row.id
+        current = is_current_version and (
+            (sub.status == "pending_review" and is_latest) or used_for_decision
+        )
+        ordinary = ordinary_review_fields(
+            row,
+            status=sub.status,
+            kind=sub.kind,
+            active=is_current_version and (is_latest or used_for_decision),
+        )
+        institution_required = ordinary["institution_required"]
+        student_action_required = ordinary["student_action_required"]
+        student_action = ordinary["student_action"]
+        material_review = ordinary["outcome"]
     return {
-        "institution_required": fields["institution_required"]
-        if fields
-        else (
-            assess(row)[0] == "exception"
-            and not annual.enabled(sub, version.snapshot, row)
-        ),
-        "material_review": fields["outcome"] if fields else material_outcome(row),
+        "institution_required": institution_required,
+        "student_action_required": student_action_required,
+        "student_action": student_action,
+        "material_review": material_review,
         "id": row.id,
         "version_id": row.version_id,
         "status": assessment_job_status(row),

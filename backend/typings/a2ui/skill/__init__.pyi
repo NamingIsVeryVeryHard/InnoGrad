@@ -1,0 +1,9 @@
+from a2ui.inference_formats.express import ExpressFormat
+
+class _Skill:
+    content: str
+
+class SkillGenerator:
+    def __init__(self, inference_format: ExpressFormat) -> None: ...
+    def generate_core_skill(self) -> _Skill: ...
+    def generate_catalog_skill(self, *, include_examples: bool) -> _Skill: ...

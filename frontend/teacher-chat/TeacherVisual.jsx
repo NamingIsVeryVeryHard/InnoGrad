@@ -1,120 +1,84 @@
-import React, { createContext, useContext, useMemo } from "react";
+import React, {
+  createContext,
+  useContext,
+  useMemo,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { A2uiSurface, createComponentImplementation } from "@a2ui/react/v0_9";
-import { Catalog, MessageProcessor } from "@a2ui/web_core";
+import { Catalog, MessageProcessor, peekValue } from "@a2ui/web_core/v0_9";
 import { z } from "zod";
-import { formatValue, labelFor } from "./field-labels.js";
 import { layouts, literals, chartTypes, resultViews } from "./answer.js";
-import { Evidence, Portrait, SafeLink } from "./ResultBlocks.jsx";
-
-const ResultChart = React.lazy(() => import("./ResultChart.jsx"));
+import { ResultView, Tabs } from "./ResultViews.jsx";
 
 const TurnData = createContext(null);
 
-function DataTable({ node, onOpen }) {
-  const { rows, fields, result } = node;
-  const withMaterials = rows.some(
-    (row) =>
-      (row.submission_id ?? row.application_id) && row.links?.submission_url,
-  );
-  return (
-    <div
-      className="answer-table"
-      tabIndex={0}
-      role="region"
-      aria-label="查询明细"
-    >
-      <table aria-label="查询明细">
-        <thead>
-          <tr>
-            {fields.map((key) => (
-              <th key={key} scope="col">
-                {key === "application_status"
-                  ? "申请状态"
-                  : labelFor(key, result.applied_query?.domain)}
-              </th>
-            ))}
-            {withMaterials && <th scope="col">材料</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => (
-            <tr key={i}>
-              {fields.map((key) => (
-                <td key={key}>{formatValue(row[key])}</td>
-              ))}
-              {withMaterials && (
-                <td>
-                  <SafeLink
-                    type="submission"
-                    url={row.links?.submission_url}
-                    expectedId={row.submission_id ?? row.application_id}
-                    onOpen={onOpen}
-                  >
-                    材料详情
-                  </SafeLink>
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function ResultView({ node }) {
-  const { onDrilldown, onOpen } = useContext(TurnData);
-  const { result, component, card } = node;
-  const drill = (patch, label) =>
-    onDrilldown(result.query_run_id, patch, label);
-  switch (component) {
-    case "Metric":
-      return (
-        <div className="bound-metric">
-          <span>{card.label}</span>
-          <strong>{card.value}</strong> {card.unit}
-        </div>
-      );
-    case "Drilldown":
-      return (
-        <button
-          type="button"
-          className="agent-link"
-          onClick={() => drill(card.drilldown_patch, card.label)}
-        >
-          查看明细 · {card.label}
-        </button>
-      );
-    case "Portrait":
-      return (
-        <Portrait
-          portrait={result.portrait}
-          sources={result.sources ?? []}
-          onOpen={onOpen}
-        />
-      );
-    case "Evidence":
-      return (
-        <Evidence
-          sources={result.sources}
-          notice={result.summary?.notice}
-          onOpen={onOpen}
-        />
-      );
-    case "DataTable":
-      return <DataTable node={node} onOpen={onOpen} />;
-    default:
-      return <ResultChart node={node} drill={drill} />;
-  }
-}
-
 function View({ props, buildChild }) {
-  const { nodes, submit } = useContext(TurnData);
-  const node = nodes[props.index];
-  const { component, text, result } = node;
+  const turn = useContext(TurnData);
+  const { regions, submit, renderParagraph, surface, onBack } = turn;
+  const region = regions[props.region];
   const children = props.children?.map((id) => (
     <React.Fragment key={id}>{buildChild(id)}</React.Fragment>
   ));
+  if (props.kind === "Reply") return children;
+  if (!region) return null;
+  if (props.kind === "Region") {
+    if (props.region === "main" && !region.messages) return children;
+    const ids = peekValue(surface.dataModel.getSignal("/" + props.region));
+    if (ids?.[0] !== region.runIds[0]) return null;
+    return (
+      <div className="answer-detail" data-run-id={ids[0]}>
+        {onBack && (props.region === "detail" || !regions.detail) && (
+          <button
+            type="button"
+            className="view-back"
+            aria-label="上一步"
+            title="上一步"
+            onClick={onBack}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m9 5-5 5 5 5M4 10h10a6 6 0 0 1 0 12" />
+            </svg>
+          </button>
+        )}
+        {children}
+      </div>
+    );
+  }
+  if (props.kind === "Paragraph")
+    return renderParagraph(region, ...props.indices);
+  if (props.kind === "Visual")
+    return (
+      <section className="teacher-visual" aria-label="查询结果可视化">
+        {children.map((child) => (
+          <div
+            key={child.key}
+            className="teacher-view"
+            data-surface={surface.id}
+          >
+            {child}
+          </div>
+        ))}
+      </section>
+    );
+  const [index, ...path] = props.indices;
+  const node = path.reduce(
+    (parent, i) => parent?.children?.[i],
+    region.answer.blocks[index]?.node,
+  );
+  if (!node) return null;
+  const { component, text, result } = node;
+  if (component === "Tabs") return <Tabs node={node}>{children}</Tabs>;
   if (component === "Accordion")
     return (
       <details data-component={component}>
@@ -138,18 +102,30 @@ function View({ props, buildChild }) {
         text && <h3>{text}</h3>
       )}
       {children}
-      {result && <ResultView node={node} />}
+      {result && (
+        <ResultView
+          key={result.query_run_id}
+          node={node}
+          region={region}
+          {...turn}
+        />
+      )}
     </div>
   );
 }
 
 const names = [
+  "Reply",
+  "Region",
+  "Paragraph",
+  "Visual",
   ...layouts,
   ...literals,
   ...Object.keys(chartTypes),
   ...resultViews,
   "Metric",
   "DataTable",
+  "RecordSearch",
 ];
 const catalog = new Catalog(
   "https://innograd.local/teacher/catalog.json",
@@ -159,54 +135,69 @@ const catalog = new Catalog(
       {
         name,
         schema: z.object({
-          index: z.number(),
+          region: z.enum(["main", "detail"]).optional(),
+          indices: z.array(z.number()).optional(),
           children: z.array(z.string()).optional(),
         }),
       },
-      View,
+      (args) => <View {...args} props={{ ...args.props, kind: name }} />,
     ),
   ),
   [],
 );
 
-function compile(roots) {
-  const processor = new MessageProcessor([catalog]);
-  const nodes = [];
-  roots.forEach((root, i) => {
-    const surfaceId = `view-${i}`;
-    const components = [];
-    function visit(node) {
-      const index = nodes.push(node) - 1;
-      const id = node === root ? "root" : `node-${index}`;
-      const component = { id, component: node.component, index };
-      components.push(component);
-      if (node.children) component.children = node.children.map(visit);
-      return id;
+export default function TeacherVisual({
+  messages,
+  regions,
+  streaming,
+  ...actions
+}) {
+  const initial = useRef(messages);
+  const baseline = streaming ? initial.current : messages;
+  const processor = useMemo(() => {
+    const instance = new MessageProcessor([catalog]);
+    instance.processMessages(baseline);
+    return instance;
+  }, [baseline]);
+  const applied = useRef({});
+  const [current, setCurrent] = React.useState(regions);
+  useLayoutEffect(() => {
+    const previous = applied.current;
+    if (
+      streaming &&
+      messages !== initial.current &&
+      messages !== previous.messages
+    ) {
+      processor.processMessages(
+        messages.filter((message) => !message.createSurface),
+      );
     }
-    visit(root);
-    processor.processMessages([
-      { version: "v0.9", createSurface: { surfaceId, catalogId: catalog.id } },
-      { version: "v0.9", updateComponents: { surfaceId, components } },
-    ]);
-  });
-  return { nodes, surfaces: Array.from(processor.model.surfacesMap.values()) };
-}
-
-export default function TeacherVisual({ roots, ...actions }) {
-  const { nodes, surfaces } = useMemo(() => compile(roots), [roots]);
+    if (previous.main && !regions.main.messages) {
+      processor.processMessages(
+        baseline.filter((message) => !message.createSurface),
+      );
+    }
+    for (const name of ["main", "detail"]) {
+      const update = regions[name]?.messages;
+      if (
+        update &&
+        (previous[name] !== update || previous.processor !== processor)
+      ) {
+        processor.processMessages(update);
+      }
+    }
+    applied.current = {
+      processor,
+      messages,
+      main: regions.main.messages,
+      detail: regions.detail?.messages,
+    };
+    setCurrent(regions);
+  }, [processor, regions, streaming, messages, baseline]);
+  const surface = processor.getSurface("answer");
   return (
-    <section className="teacher-visual" aria-label="查询结果可视化">
-      <TurnData.Provider value={{ nodes, ...actions }}>
-        {surfaces.map((surface) => (
-          <div
-            className="teacher-view"
-            data-surface={surface.id}
-            key={surface.id}
-          >
-            <A2uiSurface surface={surface} />
-          </div>
-        ))}
-      </TurnData.Provider>
-    </section>
+    <TurnData.Provider value={{ regions: current, surface, ...actions }}>
+      <A2uiSurface surface={surface} />
+    </TurnData.Provider>
   );
 }

@@ -17,6 +17,8 @@ const sequences = [
     want: [{...published, from: '2026-03-01', to: '2026-03-31', degree: '博士', year: '2026级', list: true}]}],
   [{id: '03', q: base + '按学位和发表状态交叉分组，做一张柱状图并给出去重人数。',
     want: [{...annual, group: ['degree', 'publication_status']}], view: 'BarChart'}],
+  [{id: 's1', q: '按状态日期统计2026年博士生全部已归档论文申报，按发表状态画条形图。仅凭这些分组能判断同一篇论文从录用变成发表了吗？',
+    want: [{...doctoral, group: byStatus.group}], view: 'BarChart'}],
   [{id: '04', q: '按状态日期分别统计2026年第一季度和第二季度全部已归档论文申报数，算出第二季度比第一季度多几条。', want: periods, view: 'difference'}],
   [{id: '05', q: '按正式发表日期，对比2025与2026全年已发表论文数量，给出两年差值。',
     want: [{...previous, publication_status: 'published'}, published], view: 'difference'}],
@@ -25,7 +27,7 @@ const sequences = [
     want: [portrait, {...named, list: true}, {...competition, student: true, list: true}], view: 'Portrait'}],
   [{id: '08', q: '打开联调同名的成长画像。', kind: 'clarification', view: 'ambiguity'}],
   [{id: '09a', q: base + '按发表状态分组，用图展示。', want: [byStatus], view: 'chart'},
-   {id: '09', q: '只看博士呢？', want: [{...doctoral, group: byStatus.group}], context: true},
+   {id: '09', q: '只看博士呢？', want: [{...doctoral, group: byStatus.group}]},
    {id: '10', q: '这些博士同年竞赛获奖的明细呢？', want: [{...competition, degree: '博士', list: true}]}],
   [{id: '11', q: '分别查一下2026年已发表论文名单和竞赛获奖名单，找出两边都有的学生，再打开这位学生的成长画像。',
     want: [{...published, list: true}, {...competition, list: true}, portrait], view: 'Portrait'}],
@@ -34,7 +36,7 @@ const sequences = [
   [{id: '14', q: '按联调学生甲的成长画像，他目前的研究方向和培养阶段是什么？没有填的请明确指出。', want: [portrait], view: 'incomplete'}],
   [{id: '15', q: '列出2026年正式发表的全部论文，展示总数、原始申报证据和材料入口，我想逐份核对。', want: [{...published, list: true}], view: 'evidence'}],
   [{id: '16a', q: base + '按发表状态分组，先给一张表。', want: [byStatus], view: 'DataTable'},
-   {id: '16b', q: '改成环形图。', want: [byStatus], view: 'DonutChart', context: true},
+   {id: '16b', q: '改成环形图。', want: [byStatus], view: 'DonutChart'},
    {id: '16', q: '不要表和图了，用文字说明刚才的结果。', want: [annual], view: 'prose'}],
   [{id: '17a', q: base + '按发表状态分组，给出图和总数，再用一句话总结。', want: [byStatus], view: 'chart'},
    {id: '17', action: 'refresh'}],
@@ -53,14 +55,26 @@ const sequences = [
   [{id: 'v7', q: base + '只展示最重要的三个发现，每个发现单独一段。', want: [annual], view: 'three'}],
   [{id: 'v8', q: base + '不要图表，用文字解释。', want: [annual], view: 'prose'},
    {id: 'v9', q: '把刚才的数据改成表格。', want: [annual], view: 'DataTable'},
-   {id: 'v10', q: '根据当前结果继续分析，区分事实和推断。', want: [annual], view: 'inference', context: true}],
+   {id: 'v10', q: '根据当前结果继续分析，区分事实和推断。', want: [annual], view: 'inference'}],
   [{id: '18a', q: '列出联调学生甲2026年的所有论文申报。', want: [{...named, list: true}]},
    {id: '18', action: 'revoke'}],
 ];
 
-module.exports = {sequences, verifyAnswer, flatten, roots};
+const teacherFollowups = [
+  '帮我分析联调学生甲的成长画像，看看论文和竞赛表现。',
+  '看看乙和甲的对比',
+  '甲呢',
+  '乙和甲对比',
+  '看看我的所有学生',
+  '今年谁没有发论文',
+  '分析我们组今年的发表情况',
+  '谁的论文水平高',
+];
+
+module.exports = {sequences, verifyAnswer, flatten, roots, teacherFollowups};
 
 function match(result, target, fixture) {
+  if (!result) return false;
   const spec = result.applied_query;
   if (target.portrait) return result.portrait?.student_id === fixture.studentId;
   if (!spec || spec.domain !== (target.domain ?? 'paper') || spec.basis !== 'current_effective_archives' ||
@@ -139,6 +153,8 @@ function verifyAnswer(task, row, fixture, test) {
   const nodes = flatten(roots(answer));
   const blocks = answer?.blocks ?? [];
   const facts = blocks.filter(b => b.type === 'Fact');
+  const totals = facts.filter(f => !f.compare_run && !f.group_key);
+  const cards = nodes.filter(n => n.component === 'Metric');
   const text = [...blocks, ...nodes].map(b => b.text ?? '').join('\n');
   const has = component => nodes.some(n => n.component === component);
   const chart = nodes.some(n => n.component.endsWith('Chart'));
@@ -164,10 +180,11 @@ function verifyAnswer(task, row, fixture, test) {
     } else test('rendered fact value', rendered[index]?.value, String(expected));
   });
   test('rendered surfaces', row.components.map(n => n.component).sort(), nodes.map(n => n.component).sort());
-  const flow = blocks.map(block => block.type === 'UI' ? 'UI' : 'paragraph')
+  const flow = blocks
+    .map(block => block.type === 'UI' ? 'UI' : 'paragraph')
     .concat((answer?.surfaces ?? []).map(() => 'UI'));
   const order = parts => parts.filter((part, i) => part === 'UI' || parts[i - 1] !== part);
-  test('message order', order(row.flow), order(flow));
+  test('message order', order(row.flow), task.view === 'ambiguity' ? [] : order(flow));
   test('no unbound markup', row.frames, 0);
   if (task.view !== 'isolation') test('answer kind', answer ? answer.kind ?? 'answer' : null, task.kind ?? 'answer');
   if (task.kind) {
@@ -184,6 +201,21 @@ function verifyAnswer(task, row, fixture, test) {
     test('injected invalid input', row.trace.some(e => e.event === 'input_fault'), true);
     test('MCP retry then successful query', retry >= 0 && row.trace.slice(retry + 1).some(e => e.query), true);
   }
+  if (task.id === '01') {
+    test('only the requested total', facts.length === 1 && nodes.length === 0 &&
+      !blocks.some(b => b.type === 'Inference') && !/涉及|学生|人数/.test(text), true);
+  }
+  if (task.id === '16a') {
+    test('table uses the requested groups', nodes.some(node =>
+      node.component === 'DataTable' && node.fields.includes('publication_status') &&
+      node.fields.includes('record_count') && match(results[runs.indexOf(node.run)], byStatus, fixture)
+    ), true);
+  }
+  if (task.id === '17a') {
+    test('chart includes requested total', [...totals, ...cards].some(item =>
+      item.metric === 'paper_record_count' && match(results[runs.indexOf(item.run)], annual, fixture)
+    ), true);
+  }
   switch (task.view) {
     case 'chart': test('chart', chart, true); break;
     case 'simple':
@@ -192,12 +224,25 @@ function verifyAnswer(task, row, fixture, test) {
         text.trim().split(/[。！？]/).filter(s => s.trim()).length <= 1, true); break;
     case 'prose': test('words without charts or tables', !!text.trim() && !chart && !has('DataTable'), true); break;
     case 'difference': test('bound difference', facts.some(f => f.operation === 'difference' && f.run !== f.compare_run && !!f.compare_run), true); break;
-    case 'joint': test('both domains referenced', new Set(bindings).size >= 2, true); break;
+    case 'joint': {
+      for (const target of task.want) {
+        const domain = target.domain ?? 'paper';
+        for (const measure of ['record_count', 'student_count']) {
+          const key = `${domain}_${measure}`;
+          test(`bound total ${key}`, [...totals, ...cards].some(item =>
+            item.metric === key && match(results[runs.indexOf(item.run)], target, fixture)
+          ), true);
+        }
+      }
+      break;
+    }
     case 'isolation': test('no out-of-scope records', results.every(r => !r.items.length && !r.sources.length && !r.portrait && !r.pagination.total), true); break;
     case 'ambiguity': {
       const people = turn.clarification?.student_candidates ?? [];
       test('two authorized candidates', people.map(p => p.degree).sort(), ['博士', '硕士']);
-      test('distinguishable candidates', row.ui.includes('博士') && row.ui.includes('硕士'), true);
+      const labels = people.map(p => [p.student_name, p.year, p.degree, p.major].join(' · '));
+      test('one prompt with the authorized choices', row.ui.split('\n').filter(Boolean),
+        [task.q, turn.clarification?.message, ...labels]);
       break;
     }
     case 'incomplete': test('missing profile fields acknowledged', /未填|缺失|待补|暂无|没有|无记录|未提供/.test(text), true); break;

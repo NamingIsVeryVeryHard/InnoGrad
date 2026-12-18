@@ -1,5 +1,6 @@
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from threading import Timer
 from types import SimpleNamespace
@@ -7,16 +8,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.harness.contracts import VerifyReceipts
 from app.harness.pi_rpc import run_pi
 from app.harness.runtime import review_json
 from app.teacher_agent.contract import (
     PlannerConfigError, PlannerInvalidOutputError, RetryablePlannerOutputError, TurnBudget,
 )
+from app.teacher_agent.planner import tool_registry
 from app.teacher_agent.turn_control import TurnCancelled, TurnControl
 
 
 @pytest.fixture
-def runtime(tmp_path, monkeypatch):
+def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     executable = tmp_path / "pi"
     executable.write_text(f"#!{sys.executable}\n" + r'''
 import json, os, sys, time
@@ -89,21 +92,30 @@ send(type='agent_settled', aborted=False)
     executable.chmod(0o700)
     monkeypatch.setenv('TEACHER_AGENT_API_KEY', 'unrelated')
 
-    def invoke(*updates, control=None, teacher=False, budget=None, verify=pytest.fail, token='turn_synthetic',
-               **scenario):
+    def invoke(*updates: object, control: TurnControl | None = None, teacher: bool = False,
+               budget: TurnBudget | None = None, verify: VerifyReceipts | None = None,
+               token: str | Callable[[], str] = 'turn_synthetic', **scenario: object):
         (tmp_path / 'scenario').write_text(json.dumps(dict(updates=updates, teacher=teacher, **scenario)))
-        config = dict(base_url='https://example.invalid', model='test', api_key='synthetic', api='openai-completions')
+        executable_path = str(executable)
         if scenario.get('review'):
-            return review_json(SimpleNamespace(mode='pi', executable=str(executable), **config), 'system', 'input', 5)
-        if teacher:
-            config.update(mcp_url='http://127.0.0.1/mcp', token=token, budget=budget or TurnBudget(),
-                          verify_receipts=verify, grants=tmp_path / 'grants')
+            config = dict(base_url='https://example.invalid', model='test', api_key='synthetic', api='openai-completions')
+            return review_json(SimpleNamespace(mode='pi', executable=executable_path, **config), 'system', 'input', 5)
+        directory = None
         if scenario.get('persistent'):
             (tmp_path / 'work').mkdir()
-            (tmp_path / 'stage').mkdir()
-            config.update(session_dir=tmp_path / 'stage')
-        return run_pi(pi_bin=str(executable), system_prompt='system', prompt='input', timeout_seconds=5,
-                      control=control, **config)
+            directory = tmp_path / 'stage'
+            directory.mkdir()
+        return run_pi(
+            pi_bin=executable_path, system_prompt='system', prompt='input', timeout_seconds=5,
+            base_url='https://example.invalid', model='test', api_key='synthetic', api='openai-completions',
+            control=control, session_dir=directory, grants=str(tmp_path / 'grants'),
+            mcp_url='http://127.0.0.1/mcp' if teacher else None, token=token if teacher else None,
+            budget=(budget or TurnBudget()) if teacher else None, registry=tool_registry() if teacher else None,
+            verify_receipts=(verify or unexpected_receipts) if teacher else None,
+        )
+
+    def unexpected_receipts(receipts: list[dict[str, object]]) -> None:
+        pytest.fail(f"Unexpected receipts: {receipts}")
 
     return invoke
 

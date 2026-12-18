@@ -1,6 +1,7 @@
 """Local SQLite+immutable file backup. Restore only to a new isolated directory."""
 
 import argparse
+from collections.abc import Iterator
 import hashlib
 import json
 from pathlib import Path
@@ -30,7 +31,7 @@ def _native_logs(db, root):
     return logs
 
 
-def _native_files(db, root, *, exact):
+def _native_files(db, root, *, exact) -> Iterator[tuple[Path, memoryview]]:
     for path, markers in _native_logs(db, root).items():
         markers.sort(key=lambda marker: marker["end"])
         length = markers[-1]["end"]
@@ -49,18 +50,10 @@ def _native_files(db, root, *, exact):
             segment = hashlib.sha256(data[start:end]).hexdigest()
             if digest.hexdigest() != marker["sha256"] or segment != marker["segment"]:
                 raise ValueError("Session integrity mismatch")
-            if "revision" in marker:
-                answer = path.with_name(f"{segment}.answer")
-                if answer.is_symlink() or not answer.is_file() or answer.stat().st_size > 4 * 65536:
-                    raise ValueError("Invalid session revision")
-                revised = answer.read_bytes()
-                if hashlib.sha256(revised).hexdigest() != marker["revision"]:
-                    raise ValueError("Session revision integrity mismatch")
-                yield answer, revised
         yield path, data
 
 
-def _files(db, root, destination=None):
+def _files(db: sqlite3.Connection, root: Path, destination: Path | None = None) -> int:
     if root.is_symlink():
         raise ValueError("Invalid file directory")
     if destination is not None:

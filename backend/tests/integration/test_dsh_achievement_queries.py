@@ -1,13 +1,18 @@
 import json
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from app.access import relation
 from app.worker import drain
 from test_dsh_teacher_mcp import call
+from test_teacher_agent_conversations import AppEnv
 from test_workflow import post
+
+AchievementCase = tuple[str, str, dict[str, object], str, str, str]
 
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures"
@@ -24,14 +29,21 @@ def fixture_form(kind, path):
     return data.get("form", data)
 
 
-def submit_record(env, kind, form, proof_role=None):
+class SubmissionReceipt(TypedDict):
+    version_id: str
+    lock_version: int
+
+
+def submit_record(
+    env: AppEnv, kind: str, form: dict[str, object], proof_role: str | None = None,
+) -> tuple[str, SubmissionReceipt]:
     _, clients, ids = env
     student = clients["student1"]
-    created = post(student, "/api/v1/submissions", {"kind": kind, "reviewer_id": ids["teacher"]})
+    created: Response = post(student, "/api/v1/submissions", {"kind": kind, "reviewer_id": ids["teacher"]})
     assert created.status_code == 201, created.text
     submission_id = created.json()["id"]
     url = f"/api/v1/submissions/{submission_id}"
-    draft = {"expected_lock_version": 0, "form": form}
+    draft: dict[str, object] = {"expected_lock_version": 0, "form": form}
     if proof_role:
         proof = student.post(url + "/files", files={"file": ("proof.pdf", b"%PDF-1.7 synthetic", "application/pdf")})
         assert proof.status_code == 201, proof.text
@@ -39,7 +51,7 @@ def submit_record(env, kind, form, proof_role=None):
         draft.update(file_ids=[file_id], file_roles={file_id: proof_role})
     saved = student.patch(url + "/draft", json=draft)
     assert saved.status_code == 200, saved.text
-    submitted = post(student, url + "/submit", {"expected_lock_version": saved.json()["lock_version"]})
+    submitted: Response = post(student, url + "/submit", {"expected_lock_version": saved.json()["lock_version"]})
     assert submitted.status_code == 202, submitted.text
     return submission_id, submitted.json()
 
@@ -93,6 +105,8 @@ def test_teacher_retrieves_known_record(app_env, teacher, kind, tool, path, proo
     archive(app_env, submission_id, submitted)
     listing = call(teacher, tool, arguments)
     assert listing["pagination"]["total"] == 1
+    assert "metrics" not in listing and "drilldowns" not in listing
+    assert call(teacher, tool, {"distinct_subject": "student"}, is_error=True)["code"] == "INVALID_ARGUMENTS"
     item, = listing["items"]
     assert item["title"] == title and item["submission_id"] == submission_id
     assert item["version_id"] == submitted["version_id"] and item["review_status"] == "archived"
@@ -156,7 +170,7 @@ def achievement_case(request):
     return kind, tool, fixture_form(kind, path), title_key, date_key, role
 
 
-def test_selected_version_evidence(app_env, teacher, achievement_case):
+def test_selected_version_evidence(app_env: AppEnv, teacher: TestClient, achievement_case: AchievementCase) -> None:
     app, clients, _ = app_env
     kind, tool, form, title_key, date_key, role = achievement_case
     ident, first = submit_record(app_env, kind, form, role)
@@ -178,7 +192,7 @@ def test_selected_version_evidence(app_env, teacher, achievement_case):
         "file_ids": [file_id], "file_roles": {file_id: role},
     })
     draft.raise_for_status()
-    submitted = post(student, url + "/submit", {"expected_lock_version": draft.json()["lock_version"]})
+    submitted: Response = post(student, url + "/submit", {"expected_lock_version": draft.json()["lock_version"]})
     submitted.raise_for_status()
     second = submitted.json()
 
@@ -204,7 +218,7 @@ def test_selected_version_evidence(app_env, teacher, achievement_case):
     check({}, *revision)
 
 
-def test_grade_round_trip(app_env, teacher, achievement_case):
+def test_grade_round_trip(app_env: AppEnv, teacher: TestClient, achievement_case: AchievementCase) -> None:
     _, clients, ids = app_env
     kind, tool, form, _, _, role = achievement_case
     ident, submitted = submit_record(app_env, kind, form, role)
@@ -253,7 +267,7 @@ def test_competition_award_filters_same_year_before_pagination(app_env, teacher)
     assert call(teacher, tool, {"year": 2026, "award_level": "国家级二等奖"})["items"] == []
 
 
-def test_filters_reject_invalid_dates_and_fields_from_other_categories(teacher):
+def test_filters_reject_invalid_dates_and_fields_from_other_categories(teacher: TestClient) -> None:
     for arguments in (
         {"date_from": "2026-01-01"}, {"date_from": "2026-02-30", "date_to": "2026-03-01"},
         {"date_from": "2026-11-12", "date_to": "2026-11-01"},

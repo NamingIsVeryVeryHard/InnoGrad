@@ -1,17 +1,41 @@
 import json
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from typing import Protocol, TypedDict
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Client, Response
 from sqlalchemy import func, select
 
 from app.db import Idempotency, QueryConversation, QueryRun, Supervision, User
 from app.teacher_agent import ActorContext, PaperQuerySpec
-from app.teacher_agent.contract import ResourceNotFoundError
+from app.teacher_agent.contract import QuerySpec, ResourceNotFoundError
 import test_workflow
 from test_workflow import post, submitted
 
 env = test_workflow.env
+AppEnv = tuple[FastAPI, dict[str, Client], dict[str, str]]
+
+
+def post_json(client: Client, path: str, body: object, key: str | None = None) -> Response:
+    return post(client, path, body, key)
+
+
+class HistoryQuery(TypedDict):
+    filters: list[dict[str, object]]
+
+
+class HistoryEntry(TypedDict):
+    question: str
+    queries: list[HistoryQuery]
+
+
+class PlannerInput(Protocol):
+    user_message: str
+    history: tuple[HistoryEntry, ...]
+    previous_spec: QuerySpec | None
 
 
 ROOT = "/api/v1/teacher-agent"
@@ -22,7 +46,7 @@ def question(message, version):
     return {"expected_lock_version": version, "input": {"mode": "natural_language", "message": message}}
 
 
-def test_visible_then_revoked_history_and_retries(env):
+def test_visible_then_revoked_history_and_retries(env: AppEnv, monkeypatch: pytest.MonkeyPatch) -> None:
     app, clients, ids = env
     submission_id, _, _, submitted_response = submitted(env)
     decision = post(
@@ -45,10 +69,45 @@ def test_visible_then_revoked_history_and_retries(env):
     assert created.json()["title"] == "成果查询"
     url = f"{CONVERSATIONS}/{created.json()['id']}"
     overview_request = {"expected_lock_version": 0, "input": {"mode": "structured_spec", "spec": {"domain": "paper"}}}
-    overview = post(teacher, url + "/turns", overview_request, "overview")
+    overview = post_json(teacher, url + "/turns", overview_request, "overview")
     assert overview.status_code == 200, overview.text
     assert overview.json()["result"]["pagination"]["total"] == 1
     assert overview.json()["turn"]["answer"] is None
+    parent_id = overview.json()["result"]["query_run_id"]
+    drill_url = f"{ROOT}/runs/{parent_id}/drilldown"
+    before = teacher.get(url).json()
+    surface = overview.json()["turn"]["messages"][0]["createSurface"]["surfaceId"]
+
+    def design(available: dict[str, list[str]]) -> str:
+        assert "student_name" in available["fields"]
+        return json.dumps({"surfaces": [
+            {"component": "Filters", "run": "r1"},
+            {"component": "DataTable", "run": "r1", "fields": ["student_name"]},
+        ]})
+
+    monkeypatch.setattr(app.state.teacher_query_engine.planner, "render_surface", design)
+    assert post(teacher, drill_url, {"operation": "list", "distinct_subject": "student"}).status_code == 422
+    people = post_json(teacher, drill_url, {"metric": "paper_student_count"})
+    assert people.status_code == 200, people.text
+    update = people.json()
+    assert update["answer"]["surfaces"][0]["component"] == "Filters"
+    assert update["target"] == "detail"
+    data, components = update["messages"]
+    assert data["updateDataModel"] == {
+        "surfaceId": surface, "path": "/detail", "value": [update["result"]["query_run_id"]],
+    }
+    assert components["updateComponents"]["surfaceId"] == surface
+    assert {node["component"] for node in components["updateComponents"]["components"]} == {
+        "Filters", "DataTable", "Visual", "Region",
+    }
+    result = people.json()["result"]
+    assert result["items"][0]["student_id"] == ids["student1"]
+    assert result["turn_id"] is None
+    detail = post_json(teacher, f"{ROOT}/runs/{result['query_run_id']}/drilldown",
+                  {"metric": "paper_record_count"})
+    assert detail.json()["result"]["items"][0]["submission_id"] == submission_id
+    assert teacher.get(url).json() == before
+    assert post(clients["manager"], drill_url, {"metric": "paper_record_count"}).status_code == 404
     portrait_request = {"expected_lock_version": 1, "input": {"mode": "structured_spec", "spec": {
         "domain": "paper", "operation": "portrait", "include": ["portrait"],
         "filters": [{"field": "student_name", "value": "演示学生一"}],
@@ -82,6 +141,7 @@ def test_visible_then_revoked_history_and_retries(env):
     assert history.json()["turns"][1]["access_revoked"]
     assert history.json()["turns"][1]["run_id"] is None and history.json()["turns"][1]["run_ids"] == []
     assert teacher.get(run_url).status_code == 404
+    assert post(teacher, drill_url, {"metric": "paper_record_count"}).status_code == 404
     assert post(teacher, url + "/turns", portrait_request, "portrait").status_code == 404
     drill = {"expected_lock_version": 2, "input": {"mode": "drilldown_patch",
              "parent_run_id": portrait.json()["result"]["query_run_id"], "patch": {"operation": "list"}}}
@@ -156,7 +216,7 @@ def test_same_key_race_and_conflicting_turns(env):
         assert session.scalar(select(func.count()).select_from(QueryRun)) == 2
 
 
-def test_replay_sees_turn_committed_after_conversation_was_loaded(env):
+def test_replay_sees_turn_committed_after_conversation_was_loaded(env: AppEnv) -> None:
 
     app, clients, ids = env
     teacher = clients["teacher"]
@@ -173,20 +233,17 @@ def test_replay_sees_turn_committed_after_conversation_was_loaded(env):
         assert replay.turn.id == result.json()["turn"]["id"]
 
 
-def test_legacy_receipt_replays_only_within_its_conversation(env):
+def test_receipt_replays_only_within_its_conversation(env: AppEnv) -> None:
     app, clients, _ = env
     teacher = clients["teacher"]
     first, second = [post(teacher, CONVERSATIONS, {}).json()["id"] for _ in range(2)]
     paths = [f"{CONVERSATIONS}/{ident}/turns" for ident in (first, second)]
     body = {"expected_lock_version": 0, "input": {"mode": "structured_spec", "spec": {"domain": "paper"}}}
     one, two = [post(teacher, path, body, "turn").json() for path in paths]
-    with app.state.sessions.begin() as session:
-        receipt = session.scalar(select(Idempotency).where(Idempotency.operation == f"teacher_agent.turn/{first}"))
-        receipt.response = {"turn_id": one["turn"]["id"], "query_run_id": one["turn"]["run_id"]}
     assert post(teacher, paths[0], body, "turn").json()["turn"]["id"] == one["turn"]["id"]
     with app.state.sessions.begin() as session:
         receipt = session.scalar(select(Idempotency).where(Idempotency.operation == f"teacher_agent.turn/{first}"))
-        receipt.response = {"turn_id": two["turn"]["id"], "query_run_id": two["turn"]["run_id"]}
+        receipt.response = {"turn_id": two["turn"]["id"]}
     assert post(teacher, paths[0], body, "turn").status_code == 404
     assert post(teacher, paths[1], body, "turn").json()["turn"]["id"] == two["turn"]["id"]
 
@@ -208,7 +265,7 @@ def test_history_hides_stale_embedded_run_references(env):
     assert post(teacher, path + "/turns", body, "turn").status_code == 404
 
 
-def test_structured_ambiguity_keeps_no_run_or_candidate_data_in_history(env):
+def test_structured_ambiguity_keeps_no_run_or_candidate_data_in_history(env: AppEnv) -> None:
     app, clients, ids = env
     with app.state.sessions.begin() as session:
         for username in ("student1", "student2"):
@@ -252,10 +309,13 @@ def test_structured_ambiguity_keeps_no_run_or_candidate_data_in_history(env):
         assert [c["student_id"] for c in view["clarification"]["student_candidates"]] == [ids["student1"]]
 
 
-def test_sessions_roles_no_store_and_archive(env):
+def test_sessions_roles_no_store_and_archive(env: AppEnv) -> None:
     app, clients, _ = env
-    for client, status in [(TestClient(app), 401), (clients["student1"], 403),
-                           (clients["operator"], 403), (clients["manager"], 200)]:
+    cases: list[tuple[Client, int]] = [
+        (TestClient(app), 401), (clients["student1"], 403),
+        (clients["operator"], 403), (clients["manager"], 200),
+    ]
+    for client, status in cases:
         result = client.get(ROOT + "/schemas")
         assert result.status_code == status
         assert result.headers["Cache-Control"] == "no-store"
@@ -266,22 +326,22 @@ def test_sessions_roles_no_store_and_archive(env):
     assert teacher.get(CONVERSATIONS).json() == []
     assert post(teacher, url + "/turns", question("查看论文", 0)).status_code == 409
     teacher.headers.pop("X-CSRF-Token")
-    denied = post(teacher, CONVERSATIONS, {})
+    denied = post_json(teacher, CONVERSATIONS, {})
     assert denied.status_code == 403
     assert denied.headers["Cache-Control"] == "no-store"
 
 
-def test_pi_reply_redacts_literal_text_and_preserves_query_context(env, monkeypatch):
+def test_pi_reply_redacts_literal_text_and_preserves_query_context(env: AppEnv, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.teacher_agent.api import _ConfiguredPlanner
     from test_teacher_agent_mcp import rpc
     from test_teacher_agent_tools import fact_answer, text_answer, tool_result
 
     _, clients, _ = env
     teacher = clients["teacher"]
-    sent = []
+    sent: list[PlannerInput] = []
     greeting = "你好！我可以帮你查论文。"
 
-    def analyze(self, request, issue_token):
+    def analyze(self: _ConfiguredPlanner, request: PlannerInput, issue_token: Callable[[], str]) -> str:
         sent.append(request)
         token = issue_token()
         if request.user_message == "你好":
@@ -295,31 +355,32 @@ def test_pi_reply_redacts_literal_text_and_preserves_query_context(env, monkeypa
 
     monkeypatch.setattr(_ConfiguredPlanner, "mode", "pi")
     monkeypatch.setattr(_ConfiguredPlanner, "analyze", analyze)
-    created = post(teacher, CONVERSATIONS, {})
+    created = post_json(teacher, CONVERSATIONS, {})
     url = f"{CONVERSATIONS}/{created.json()['id']}"
-    query = post(teacher, url + "/turns", question("今年博士生已发表论文", 0))
+    query = post_json(teacher, url + "/turns", question("今年博士生已发表论文", 0))
     assert query.status_code == 200, query.text
     assert query.json()["result"]["applied_query"]["filters"][0]["value"] == "博士"
     reply_request = question("你好", 1)
-    reply = post(teacher, url + "/turns", reply_request, "hello")
+    reply = post_json(teacher, url + "/turns", reply_request, "hello")
     assert reply.status_code == 200, reply.text
     assert reply.json()["result"]["status"] == "chat_reply"
     assert reply.json()["results"] == []
     turn = reply.json()["turn"]
     assert turn["answer"]["blocks"][0]["text"] == greeting
     assert turn.get("assistant_message") is None and turn["clarification"] is None
-    replay = post(teacher, url + "/turns", reply_request, "hello").json()
+    replay = post_json(teacher, url + "/turns", reply_request, "hello").json()
     history = teacher.get(url).json()
     assert len(sent) == 2
     assert history["turns"][-1] == replay["turn"]
     assert replay["turn"]["id"] == turn["id"] and replay["turn"]["answer"] is None
     assert greeting not in json.dumps([history, replay], ensure_ascii=False)
     assert history["active_query"] == query.json()["result"]["applied_query"]
-    followup = post(teacher, url + "/turns", question("再看看博士生的论文", 2))
+    followup = post_json(teacher, url + "/turns", question("再看看博士生的论文", 2))
     assert followup.status_code == 200, followup.text
     context = sent[-1].history
     assert [entry["question"] for entry in context] == ["今年博士生已发表论文", "你好"]
     assert context[0]["queries"][0]["filters"][0]["value"] == "博士"
     assert context[1]["queries"] == []
     assert greeting not in json.dumps(context, ensure_ascii=False)
+    assert sent[-1].previous_spec is not None
     assert sent[-1].previous_spec.filters[0].value == "博士"

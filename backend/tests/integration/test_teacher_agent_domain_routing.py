@@ -1,8 +1,8 @@
 import pytest
 from sqlalchemy import func, select
 
-from app.db import Audit, Idempotency, QueryConversation, QueryRun, uid
-from app.teacher_agent.contract import ScholarshipQuerySpec
+from app.db import Audit, QueryRun
+from app.teacher_agent.contract import TurnTimelineItem
 from test_assessments import make_task, scholarship, submit
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
 import test_teacher_agent_tools as tools
@@ -91,63 +91,6 @@ def test_structured_scholarship_retains_notice_without_execution(env, role):
         assert execution_counts(session) == (1, 1)
 
 
-def test_legacy_structured_scholarship_receipt_keeps_history_without_result_cards(env):
-    app, clients, ids = env
-    teacher = clients["teacher"]
-    created = post(teacher, CONVERSATIONS, {})
-    assert created.status_code == 201, created.text
-    conversation_id = created.json()["id"]
-    path = f"{CONVERSATIONS}/{conversation_id}"
-    response = post(teacher, f"{path}/turns", SCHOLARSHIP_TURN, "legacy")
-    assert response.status_code == 200, response.text
-    original = response.json()["turn"]
-    spec = ScholarshipQuerySpec().model_dump(mode="json", by_alias=True)
-    run_id = original["run_id"] or uid()
-    with app.state.sessions.begin() as session:
-        conversation = session.get(QueryConversation, conversation_id)
-        if original["run_id"] is None:
-            stamp = original["created_at"]
-            conversation.turns_json = [
-                {**conversation.turns_json[0], "run_ids": [run_id], "resolved_query_spec": spec},
-            ]
-            session.add(QueryRun(
-                id=run_id, teacher_id=ids["teacher"], conversation_id=conversation_id, turn_id=original["id"],
-                domain=spec["domain"], operation=spec["operation"], basis=spec["basis"], applied_query=spec,
-                scope_digest=conversation.scope_digest_snapshot, scope_size=conversation.scope_size_snapshot,
-                data_as_of=stamp, created_at=stamp, result_version=response.json()["result"]["schema_version"],
-                metric_receipt={}, source_refs=[],
-            ))
-            session.add(Audit(actor_id=ids["teacher"], action="teacher_agent.query", object_id=run_id))
-        stored_turns = conversation.turns_json
-        receipt = session.scalar(select(Idempotency).where(
-            Idempotency.operation == f"teacher_agent.turn/{conversation_id}", Idempotency.key == "legacy",
-        ))
-        receipt_id = receipt.id
-        assert receipt.response == {"turn_id": original["id"]}
-
-    retry = post(teacher, f"{path}/turns", SCHOLARSHIP_TURN, "legacy")
-    reopened = teacher.get(path)
-    assert retry.status_code == reopened.status_code == 200
-    body, detail = retry.json(), reopened.json()
-    check_unsupported_scholarship_turn(body["turn"], body["result"], body["results"])
-    assert body["turn"]["id"] == original["id"]
-    assert body["turn"]["created_at"] == original["created_at"]
-    assert detail["turns"] == [body["turn"]]
-    assert detail["latest_result"] == body["result"] and detail["latest_results"] == []
-
-    legacy_url = f"{ROOT}/runs/{run_id}"
-    old_run = teacher.get(legacy_url)
-    assert old_run.status_code == 200 and old_run.json()["query_run_id"] == run_id
-    assert old_run.json()["status"] == "unsupported_domain"
-    assert old_run.json()["clarification"]["message"] == UNSUPPORTED_DOMAIN_NOTICE
-    assert clients["manager"].get(legacy_url).status_code == 404
-    with app.state.sessions() as session:
-        assert execution_counts(session) == (1, 1)
-        assert session.get(QueryRun, run_id).applied_query == spec
-        assert session.get(QueryConversation, conversation_id).turns_json == stored_turns
-        assert session.get(Idempotency, receipt_id).response == {"turn_id": original["id"]}
-
-
 @pytest.mark.parametrize("ongoing", [False, True])
 def test_scholarship_query_survives_refresh_and_retry(env, agent, ongoing):
     task = make_task(env, "scholarship")
@@ -187,7 +130,11 @@ def test_scholarship_query_survives_refresh_and_retry(env, agent, ongoing):
     replay = post(agent.teacher, path + "/turns", question(message, version), "ask")
     assert history.status_code == replay.status_code == 200
     detail = history.json()
-    assert detail["turns"][-1] == replay.json()["turn"] == initial["turn"]
+    reopened = TurnTimelineItem.model_validate(detail["turns"][-1])
+    retried = TurnTimelineItem.model_validate(replay.json()["turn"])
+    for turn in (reopened, retried):
+        assert turn.id == initial["turn"]["id"]
+        assert turn.user_message == message and turn.run_ids == [run_id]
     assert detail["active_query"] == card["applied_query"]
     assert len(detail["turns"]) == version + 1
     for results in (detail["latest_results"], replay.json()["results"]):
@@ -195,7 +142,8 @@ def test_scholarship_query_survives_refresh_and_retry(env, agent, ongoing):
         assert result["query_run_id"] == run_id
         assert result["summary"]["metrics"] == card["summary"]["metrics"]
     if previous:
-        assert detail["turns"][0] == previous["turn"]
+        assert detail["turns"][0]["id"] == previous["turn"]["id"]
+        assert detail["turns"][0]["run_ids"] == previous["turn"]["run_ids"]
         run = agent.teacher.get(f"{ROOT}/runs/{previous['turn']['run_id']}")
         assert run.status_code == 200, run.text
         assert run.json()["applied_query"] == previous["result"]["applied_query"]

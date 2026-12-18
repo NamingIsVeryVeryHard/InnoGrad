@@ -15,6 +15,7 @@ for (const [scenario, previous] of [['fresh install', ''], ['upgrade', previousG
     t.after(() => rm(root, { recursive: true, force: true }));
     const patch = join(root, 'patch.mjs');
     await copyFile(new URL('./patch.mjs', import.meta.url), patch);
+    await copyFile(new URL('./teacher-tools.json', import.meta.url), join(root, 'teacher-tools.json'));
     const { patchInstallation, version } = await import(patch);
     const packages = join(root, 'node_modules', '@deepseek-ai');
     const bundles = {
@@ -22,9 +23,18 @@ for (const [scenario, previous] of [['fresh install', ''], ['upgrade', previousG
       'dsh-host-webserver': 'const handle = async (req, res) => {\nthis.server.on("upgrade", (req, socket, head) => {\n//#endregion\nexport {',
       'dsh-client-connection': 'isAuthenticated(request, secure = false) {',
       'dsh-llm': 'iterator = dispatch(this.forAdapter(projectedOptions, adapter))[Symbol.asyncIterator]();',
-      'dsh-tools': `export default { checkGuards(exec) {${previous}
+      'dsh-tools': `const guard = {
+        view(names) {
+          const visible = new Map(names.map(name => [name, {}]));
+          const registrations = new Map(visible);
+          return {\n\t\t\tvisible,\n\t\t\tregistrations,
+          };
+        },
+        checkGuards(exec) {${previous}
         return exec.denial;
-      } };`,
+      } };
+//#endregion
+export { guard as default };`,
     };
     for (const [name, source] of Object.entries(bundles)) {
       const directory = join(packages, name);
@@ -38,6 +48,10 @@ for (const [scenario, previous] of [['fresh install', ''], ['upgrade', previousG
     patchInstallation(root);
     assert.equal(await readFile(tools, 'utf8'), patched);
     const { default: guard } = await import(tools);
+    const candidates = ['bash', 'retired_tool', 'list_papers', 'mcp__teacher__query_papers', 'mcp__other__list_papers'];
+    const { visible, registrations } = guard.view(candidates);
+    assert.deepEqual([...visible.keys()], ['list_papers', 'mcp__teacher__query_papers']);
+    assert.deepEqual([...registrations.keys()], [...visible.keys()]);
     for (const name of ['query_papers', 'mcp__teacher__query_papers', 'list_papers', 'mcp__teacher__list_papers']) {
       assert.equal(guard.checkGuards({ name }), undefined, name);
       assert.equal(guard.checkGuards({ name, denial: 'other restriction' }), 'other restriction');
@@ -45,5 +59,12 @@ for (const [scenario, previous] of [['fresh install', ''], ['upgrade', previousG
     for (const name of ['retired_tool', 'mcp__teacher__retired_tool', 'mcp__other__list_papers', 'list_papers_extra', 'bash', ['list_papers']]) {
       assert.ok(guard.checkGuards({ name })?.reason, String(name));
     }
+    await writeFile(join(root, 'teacher-tools.json'), JSON.stringify(['new_query']));
+    const updated = await import(`${patch}?updated`);
+    updated.patchInstallation(root);
+    const { default: next } = await import(`${tools}?updated`);
+    assert.deepEqual([...next.view([...candidates, 'new_query']).visible.keys()], ['new_query']);
+    assert.equal(next.checkGuards({ name: 'mcp__teacher__new_query' }), undefined);
+    assert.ok(next.checkGuards({ name: 'list_papers' })?.reason);
   });
 }

@@ -63,6 +63,11 @@ def test_dsh_scope_requires_live_teacher_and_tracks_guidance_changes(env):
         assert dsh.get(path).status_code == 401
 
 
+def test_roster_includes_students_without_papers(cohort: TestClient) -> None:
+    assert call(cohort, "list_students", {})["pagination"]["total"] == 14
+    assert call(cohort, "list_papers", {"subject": "student"})["pagination"]["total"] == 12
+
+
 def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env):
     handshake = rpc(cohort, "initialize", params={
         "protocolVersion": "2025-06-18", "clientInfo": {"name": "acceptance", "version": "1"}, "capabilities": {},
@@ -71,7 +76,7 @@ def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env
     cohort.headers["MCP-Protocol-Version"] = handshake.json()["result"]["protocolVersion"]
     discovery = rpc(cohort, "tools/list").json()["result"]["tools"]
     assert {tool["name"] for tool in discovery} == {
-        "query_papers", "summarize_papers", "list_papers", "get_student_portrait", "list_software_copyrights",
+        "query_papers", "summarize_papers", "list_papers", "list_students", "get_student_portrait", "list_software_copyrights",
         "list_research_projects", "list_competitions", "list_academic_exchanges",
         "summarize_scholarships", "list_scholarships",
     }

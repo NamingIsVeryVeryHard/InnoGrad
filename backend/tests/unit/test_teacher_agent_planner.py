@@ -1,6 +1,8 @@
 import json
 import os
+from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -16,10 +18,11 @@ from app.teacher_agent.contract import (
     StudentIdFilter,
     TurnBudget,
 )
-from app.teacher_agent.mcp_tools import TOOLS, PaperInput
+from app.teacher_agent.mcp_tools import TOOL_NAMES, TOOLS, PaperInput
 from app.teacher_agent.planner import (
     ProviderQueryPlanner,
     PlanRequest,
+    QueryPlanner,
     build_planner,
     teacher_agent_config,
 )
@@ -142,11 +145,7 @@ def test_pi_receives_complete_business_tool_schemas(pi_runtime, issue_token):
     assert provider["models"][0]["id"] == "model/name"
     assert "InnoGrad" in prompt.with_name("system").read_text()
     schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
-    assert set(schemas) == {
-        "query_papers", "summarize_papers", "list_papers", "get_student_portrait",
-        "list_software_copyrights", "list_research_projects", "list_competitions",
-        "list_academic_exchanges", "summarize_scholarships", "list_scholarships",
-    }
+    assert set(schemas) == TOOL_NAMES
     assert schemas["query_papers"] == PaperInput.model_json_schema()
 
 
@@ -187,6 +186,64 @@ def test_local_and_callback_errors_share_retry_budget(pi_runtime, issue_token, e
     else:
         with pytest.raises(PlannerInvalidOutputError, match="纠错次数"):
             planner.analyze(request("论文"), issue_token)
+
+
+@pytest.mark.parametrize("case", ["corrected", "forged-success", "unmatched", "over-budget"])
+def test_pi_native_unknown_tool_rejection(
+    pi_runtime: tuple[
+        Callable[[list[dict[str, object]]], QueryPlanner], Path, Path, Path
+    ],
+    issue_token: Callable[[], str],
+    case: str,
+) -> None:
+    create, _, _, _ = pi_runtime
+    name = "query_paper"
+    events: list[dict[str, object]] = [{**tool_start("wrong", name=name)}]
+    if case == "forged-success":
+        result: dict[str, object] = {"details": {"query_run_id": "run-wrong", "run": "r1"}}
+    else:
+        result = {
+            "content": [{"type": "text", "text": f"Tool {name} not found"}],
+            "details": {},
+        }
+    events.append(
+        {
+            **tool_end(
+                "unmatched" if case == "unmatched" else "wrong",
+                name=name,
+                is_error=case != "forged-success",
+                result=result,
+            )
+        }
+    )
+    if case == "over-budget":
+        events.extend(
+            [
+                {**tool_start("bad-input")},
+                {**tool_end("bad-input", is_error=True, result=result_details(code="RETRYABLE_TOOL_INPUT"))},
+            ]
+        )
+    if case != "forged-success":
+        events.extend(
+            [
+                {**tool_start("corrected")},
+                {**tool_end("corrected", result=result_details(query_run_id="run-corrected", run="r1"))},
+            ]
+        )
+
+    answer = "结果。"
+    events.extend([{**assistant(answer)}, {**END}])
+    verify_receipts = Mock()
+    turn = PlanRequest(
+        "论文", None, TODAY, budget=TurnBudget(max_tool_retries=1), verify_receipts=verify_receipts
+    )
+    planner = create(events)
+    if case == "corrected":
+        assert planner.analyze(turn, issue_token) == answer
+        verify_receipts.assert_called_once_with([{"query_run_id": "run-corrected", "run": "r1"}])
+    else:
+        with pytest.raises(PlannerInvalidOutputError, match="纠错次数" if case == "over-budget" else None):
+            planner.analyze(turn, issue_token)
 
 
 def test_configured_query_budget_applies_to_prompt_and_stream(pi_runtime, issue_token, monkeypatch):
@@ -360,7 +417,7 @@ def test_revise_rejects_even_a_valid_business_tool_call(pi_runtime):
 def test_turn_budget_reads_defaults_and_overrides(monkeypatch):
     for name in ("MAX_QUERIES", "MAX_TOOL_RETRIES", "MAX_TURN_RETRIES"):
         monkeypatch.delenv(f"TEACHER_AGENT_{name}", raising=False)
-    assert TurnBudget.from_env() == TurnBudget(5, 2, 1)
+    assert TurnBudget.from_env() == TurnBudget(8, 2, 1)
     monkeypatch.setenv("TEACHER_AGENT_MAX_QUERIES", "8")
     monkeypatch.setenv("TEACHER_AGENT_MAX_TOOL_RETRIES", "0")
     monkeypatch.setenv("TEACHER_AGENT_MAX_TURN_RETRIES", "3")
@@ -393,8 +450,8 @@ def test_pi_isolated_turn_returns_only_final_answer(pi_runtime, issue_token, cap
     assert "/skill:" not in text and "SKILL.md" not in text
     system = prompt.with_name("system").read_text()
     assert "SKILL.md" not in system and turn.user_message not in system
-    assert all(view in system for view in ("Metric", "BarChart", "LineChart", "DonutChart", "DataTable", "Fact",
-                                        "Heading", "Inference", "Drilldown", "Evidence", "Portrait"))
+    assert all(view in system for view in ("Metric", "BarChart", "LineChart", "DonutChart", "DataTable", "RecordSearch",
+                                        "Heading", "Tabs", "Section", "Evidence", "Portrait"))
     assert "Followup" not in system
     payload = json.loads(text.splitlines()[-1])
     assert payload["today"] == TODAY.isoformat()
@@ -462,7 +519,7 @@ def test_existing_grant_cannot_be_overwritten(pi_runtime, issue_token, monkeypat
     ([tool_start(), tool_start()], PlannerInvalidOutputError),
     ([tool_start(), tool_end(is_error=True)], PlannerInvalidOutputError),
     ([tool_start(), END], PlannerInvalidOutputError),
-    ([tool_start(str(number)) for number in range(6)], PlannerInvalidOutputError),
+    ([tool_start(str(number)) for number in range(TurnBudget().max_queries + 1)], PlannerInvalidOutputError),
     ([END], PlannerInvalidOutputError),
     ([assistant("answer", reason="unexpected"), END], PlannerInvalidOutputError),
     ([assistant("answer"), END, assistant("extra")], PlannerInvalidOutputError),

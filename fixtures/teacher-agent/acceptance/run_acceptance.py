@@ -39,7 +39,7 @@ def save(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def unpack_and_build(home, commit, output, suite):
+def unpack_and_build(home, commit, output, suite, *, without_answer_design=False):
     if commit == 'worktree':
         files = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
                                          '--', 'backend', 'frontend'], cwd=REPO).decode().split('\0')
@@ -50,7 +50,11 @@ def unpack_and_build(home, commit, output, suite):
                 continue
             target = home / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
+            if without_answer_design and name == 'backend/skills/teacher-answer-design/SKILL.md':
+                # Only the isolated control build omits the design guidance.
+                target.write_text('', encoding='utf-8')
+            else:
+                shutil.copyfile(source, target)
             manifest[name] = hashlib.sha256(target.read_bytes()).hexdigest()
         save(output / 'source.json', {'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'],
              cwd=REPO, text=True).strip(), 'sha256': manifest})
@@ -308,8 +312,12 @@ def main():
     source.add_argument('--worktree', action='store_true')
     parser.add_argument('--suite', choices=['paper', 'agent', 'rpc'], default='paper')
     parser.add_argument('--cases', help='Comma-separated agent scenario IDs. Includes preceding turns in a sequence.')
+    parser.add_argument('--without-answer-design', action='store_true',
+                        help='Run a worktree control with the same AgentAnswer protocol but no design skill.')
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.without_answer_design and not args.worktree:
+        parser.error('--without-answer-design requires --worktree')
     if (args.suite != 'paper' and args.invalid_receipt) or (args.cases and args.suite != 'agent'):
         parser.error('--invalid-receipt requires paper and --cases requires agent')
     harness = harness_environment()
@@ -330,6 +338,7 @@ def main():
     passed = summary["browser_returncode"] == 0 and summary["browser_checks"] > 0 and traced
     save(output / "run-summary.json", {
         'suite': args.suite, 'ai_mode': harness['AI_MODE'], 'receipt_checks': traced,
+        'answer_design': not args.without_answer_design, 'model': harness['AI_MODEL'],
         "commit": commit, "status": "passed" if passed else "failed",
         "test_clock": TEST_CLOCK.isoformat(), "invalid_receipt": args.invalid_receipt, **summary,
     })
@@ -341,7 +350,8 @@ def run(args, commit, output, harness, trace):
     with TemporaryDirectory(prefix="innograd-paper-runtime-") as workdir, ExitStack() as stack:
         home = Path(workdir)
         suite = getattr(args, 'suite', 'paper')
-        unpack_and_build(home, commit, output, suite)
+        unpack_and_build(home, commit, output, suite,
+                         without_answer_design=getattr(args, 'without_answer_design', False))
         db_path = home / "fixture.db"
         listener = stack.enter_context(socket.socket())
         listener.bind(("127.0.0.1", 0))

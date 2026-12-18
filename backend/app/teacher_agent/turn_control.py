@@ -3,8 +3,9 @@ from contextvars import ContextVar
 from threading import Event, Lock
 
 from ..harness.runs import RunJournal, recover
-from .answer import preview_text
-from .contract import ConcurrencyConflictError, RetryablePlannerOutputError, TeacherAgentError
+from .answer import _preview_result, binding_options, preview_surface, preview_text
+from .native_ui import TeacherStream
+from .contract import ResultEnvelope, ConcurrencyConflictError, RetryablePlannerOutputError, TeacherAgentError
 
 
 class TurnCancelled(TeacherAgentError):
@@ -26,14 +27,16 @@ class TurnControl:
         self.delivered = 0
         self.pending = {}
         self.phase = "thinking"
-        self.deltas = []
+        self.deltas: list[str] = []
+        self.compiler: TeacherStream | None = None
         self.length = 0
-        self.results = []
+        self.results: list[ResultEnvelope] = []
         self.resolve_results = None
 
-    def _reset(self, phase):
+    def _reset(self, phase: str) -> None:
         self.phase = phase
         self.deltas.clear()
+        self.compiler = None
         self.length = 0
 
     def begin_message(self):
@@ -46,23 +49,42 @@ class TurnControl:
             if self.phase == "thinking" and not self.pending:
                 self.phase = "reasoning"
 
-    def stream_text(self, delta):
+    def stream_text(self, delta: str) -> None:
         with self.lock:
-            if self.cancelled.is_set() or self.pending or self.phase == "revising" or not delta:
+            if self.cancelled.is_set() or self.pending or not delta:
                 return
             self.phase = "writing"
             self.length += len(delta)
             if self.length <= 65536:
                 self.deltas.append(delta)
+                if self.compiler:
+                    self.compiler.feed(delta)
+                else:
+                    prefix = "".join(self.deltas).lstrip()
+                    if prefix and not prefix.startswith(("{", "`")):
+                        self.compiler = TeacherStream(self.results)
+                        self.compiler.feed(prefix)
             else:
                 self.deltas.clear()
 
-    def preview(self):
+    def preview(self) -> dict[str, object] | None:
         with self.lock:
             if self.status not in ("waiting", "running"):
                 return None
+            if self.compiler and self.compiler.messages:
+                bindings = [
+                    _preview_result(result, set(binding_options(result)["fields"]),
+                                    {m.key for m in result.summary.metrics}, True)
+                    for result in self.results if result.summary
+                ]
+                return {"phase": self.phase, "text": "", "surface": {
+                    "messages": self.compiler.messages.copy(), "bindings": bindings,
+                }}
             phase, text, results = self.phase, "".join(self.deltas), self.results
-        return {"phase": phase, "text": preview_text(text, results) if text else ""}
+        preview: dict[str, object] = {"phase": phase, "text": preview_text(text, results) if text else ""}
+        if text and (surface := preview_surface(text, results)):
+            preview["surface"] = surface
+        return preview
 
     def record_tool(self, call_id, name):
         with self.lock:
@@ -138,7 +160,7 @@ class TurnControl:
         with self.lock:
             self.check()
             self.status = "waiting"
-            self._reset("verifying")
+            self.phase = "verifying"
             if self.delivered != len(self.steering):
                 raise RetryablePlannerOutputError("追加指令尚未送达，请按最新完整问题查询。")
 

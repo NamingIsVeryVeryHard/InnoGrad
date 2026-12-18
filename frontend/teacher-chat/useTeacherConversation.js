@@ -8,7 +8,7 @@ const runtimeUrl = (id, key) =>
 const activeRun = (item) =>
   ["waiting", "running", "stopping"].includes(item.status);
 export const runNotices = {
-  failed: "查询失败，请重新提问。",
+  failed: "查询失败，请重新提问或缩小查询范围后再试。",
   cancelled: "查询已停止，可重新提问。",
   interrupted: "查询已中断，请重新提问。",
 };
@@ -33,14 +33,12 @@ function revokedTurn({ id, turn_index }) {
   return { id, turn_index, access_revoked: true };
 }
 
-function legacyPrompt(result) {
-  return result?.query_run_id ? undefined : result?.clarification;
-}
-
 function readHistory(detail) {
-  const turns = (detail.turns || []).map((turn) =>
-    turn.access_revoked ? revokedTurn(turn) : { ...turn, fromHistory: true },
-  );
+  const turns = (detail.turns || []).map((turn) => {
+    if (turn.access_revoked) return revokedTurn(turn);
+    const { answer: _legacyAnswer, ...rest } = turn;
+    return { ...rest, fromHistory: true };
+  });
   const latest = turns.at(-1);
   const cards = new Map();
   for (const turn of turns) {
@@ -48,13 +46,6 @@ function readHistory(detail) {
     if (!turn.access_revoked && saved?.length) cards.set(turn.id, saved);
   }
   if (latest && !latest.access_revoked) {
-    const prompt = legacyPrompt(detail.latest_result);
-    if (!latest.clarification && prompt) {
-      turns[turns.length - 1] = {
-        ...latest,
-        clarification: prompt,
-      };
-    }
     cards.set(
       latest.id,
       uniqueResults(detail.latest_results, detail.latest_result),
@@ -72,10 +63,8 @@ export function useTeacherConversation(session, open) {
   const [history, setHistory] = useState(emptyHistory);
   const [selectedId, setSelectedId] = useState(null);
   const [summaries, setSummaries] = useState([]);
-  const [contextRun, setContextRun] = useState(null);
   const [draft, setDraft] = useState("");
   const [monitor, setMonitor] = useState(null);
-  const [canSteer, setCanSteer] = useState(false);
   const [updatingId, setUpdatingId] = useState(null);
   const [activity, setActivity] = useState("");
   const [status, setStatus] = useState("");
@@ -121,7 +110,6 @@ export function useTeacherConversation(session, open) {
         "正在读取最近对话…",
         async (scope, request, signal) => {
           setHistory(emptyHistory);
-          setContextRun(null);
           if (selected !== undefined) {
             if (!selected && scope.selected !== "") scope.createKey = null;
             scope.selected = selected;
@@ -135,8 +123,6 @@ export function useTeacherConversation(session, open) {
               : null,
           ]);
           signal.throwIfAborted();
-          if (harness || record?.can_steer != null)
-            setCanSteer((record ?? harness)?.can_steer === true);
           const runs = harness?.runs ?? [];
           if (list) {
             setSummaries(conversations ?? []);
@@ -187,7 +173,6 @@ export function useTeacherConversation(session, open) {
           } else if (current) {
             if (scope.lastWrite?.key === current.key) {
               scope.lastWrite = null;
-              if (current.status === "finished") setDraft("");
             }
             return runNotices[current.status];
           }
@@ -206,7 +191,6 @@ export function useTeacherConversation(session, open) {
         createKey: null,
         lastWrite: null,
       };
-      setCanSteer(false);
       setSelectedId(null);
       setSummaries([]);
       setDraft("");
@@ -215,7 +199,6 @@ export function useTeacherConversation(session, open) {
     setUpdatingId(null);
     if (!open) {
       setMonitor(null);
-      setContextRun(null);
       setHistory(emptyHistory);
       setSummaries([]);
       setActivity("");
@@ -286,17 +269,25 @@ export function useTeacherConversation(session, open) {
     }
   }
 
-  const submit = (input, displayLabel, reference) => {
+  const updatePreview = useCallback((preview) => {
+    setHistory((previous) => {
+      const pending = previous.turns.at(-1);
+      if (!pending?.pending || pending.preview === preview) return previous;
+      return {
+        ...previous,
+        turns: [...previous.turns.slice(0, -1), { ...pending, preview }],
+      };
+    });
+  }, []);
+
+  const submit = (input, displayLabel) => {
     const text = typeof input === "string" ? input.trim() : "";
-    if (
-      !available ||
-      (!text && !["drilldown_patch", "structured_spec"].includes(input?.mode))
-    )
-      return;
+    if (!available || (!text && input?.mode !== "structured_spec")) return;
+    if (text) setDraft("");
     const displayText = displayLabel || text || input.label || "查看筛选结果";
     const payload = text ? { mode: "natural_language", message: text } : input;
-    if (text && reference) payload.context_run_id = reference.id;
     void run("submitting", "", async (scope, request, signal) => {
+      const clientId = crypto.randomUUID();
       let active = history.conversation;
       let write;
       let writeConfirmed = false;
@@ -306,6 +297,7 @@ export function useTeacherConversation(session, open) {
           ...previous.turns,
           {
             id: "pending",
+            clientId,
             turn_index: previous.turns.length + 1,
             user_message: displayText,
             pending: true,
@@ -352,7 +344,6 @@ export function useTeacherConversation(session, open) {
         });
         setMonitor(null);
         writeConfirmed = true;
-        setContextRun(null);
         const needsHistory =
           reply.conversation_lock_version !== active.lock_version + 1 ||
           history.turns.some((turn) => turn.id === reply.turn.id);
@@ -382,8 +373,6 @@ export function useTeacherConversation(session, open) {
             ...previous.filter((item) => item.id !== active.id),
           ]);
           scope.lastWrite = null;
-          if (text)
-            setDraft((previous) => (previous.trim() === text ? "" : previous));
           setScrollTarget({ turnId: saved?.id });
           return;
         }
@@ -391,9 +380,8 @@ export function useTeacherConversation(session, open) {
           ? revokedTurn(reply.turn)
           : {
               ...reply.turn,
+              clientId,
               displayText,
-              clarification:
-                reply.turn.clarification ?? legacyPrompt(reply.result),
             };
         const conversation = {
           ...active,
@@ -419,35 +407,19 @@ export function useTeacherConversation(session, open) {
           conversation,
           ...previous.filter((item) => item.id !== conversation.id),
         ]);
-        if (text)
-          setDraft((previous) => (previous.trim() === text ? "" : previous));
         setScrollTarget({});
       } catch (error) {
         if (signal.aborted) throw error;
         setMonitor(null);
+        if (text && !writeConfirmed) setDraft((previous) => previous || text);
         if (!writeConfirmed && error.status >= 400 && error.status < 500) {
           if (write) scope.lastWrite = null;
           else scope.createKey = null;
         }
         setHistory(emptyHistory);
-        if (error.status === 401) setContextRun(null);
         if (active && error.status !== 401) {
           const fresh = await getHistory(request, active.id).catch(() => null);
           signal.throwIfAborted();
-          const source =
-            reference &&
-            fresh?.turns.find(
-              (turn) =>
-                !turn.access_revoked && runIdsFor(turn).includes(reference.id),
-            );
-          setContextRun(
-            source
-              ? {
-                  id: reference.id,
-                  label: `第 ${source.turn_index} 轮查询结果`,
-                }
-              : null,
-          );
           if (fresh) {
             setHistory(fresh);
             setSummaries((previous) =>
@@ -457,6 +429,13 @@ export function useTeacherConversation(session, open) {
             );
             setScrollTarget({});
           }
+        }
+        if (text && write && !writeConfirmed) {
+          if (error.status === 503) return "助手暂时不可用，请稍后重新发送。";
+          if (error.status === 502)
+            return error.message?.includes("请新建对话")
+              ? "此对话无法继续，请新建对话后重新提问。"
+              : runNotices.failed;
         }
         throw error;
       }
@@ -470,7 +449,6 @@ export function useTeacherConversation(session, open) {
       "正在读取本轮结果…",
       async (scope, request, signal) => {
         setHistory(emptyHistory);
-        setContextRun(null);
         const fresh = await getHistory(request, scope.selected);
         signal.throwIfAborted();
         const turn = fresh.turns.find((item) => item.id === turnId);
@@ -531,10 +509,8 @@ export function useTeacherConversation(session, open) {
     updateConversation,
     draft,
     setDraft,
-    contextRun,
-    setContextRun,
     monitor,
-    canSteer,
+    updatePreview,
     viewRun: (record) => load({ selected: record.conversation_id, record }),
     finishRun: (ended) =>
       load({ record: { ...monitor.record, status: ended } }),

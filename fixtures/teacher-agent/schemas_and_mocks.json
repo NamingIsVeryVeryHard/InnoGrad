@@ -24,6 +24,15 @@
             "title": "Operation",
             "type": "string"
           },
+          "distinct_subject": {
+            "default": "achievement_record",
+            "enum": [
+              "achievement_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
           "basis": {
             "default": "current_effective_archives",
             "enum": [
@@ -638,7 +647,9 @@
             "default": "paper_record",
             "enum": [
               "paper_record",
-              "student"
+              "student",
+              "roster",
+              "unmatched_students"
             ],
             "title": "Distinct Subject",
             "type": "string"
@@ -745,6 +756,7 @@
           "group_by": {
             "items": {
               "enum": [
+                "month",
                 "publication_status",
                 "review_status",
                 "degree",
@@ -1721,6 +1733,15 @@
             "title": "Operation",
             "type": "string"
           },
+          "distinct_subject": {
+            "default": "achievement_record",
+            "enum": [
+              "achievement_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
           "basis": {
             "default": "current_effective_archives",
             "enum": [
@@ -3041,7 +3062,9 @@
             "default": "paper_record",
             "enum": [
               "paper_record",
-              "student"
+              "student",
+              "roster",
+              "unmatched_students"
             ],
             "title": "Distinct Subject",
             "type": "string"
@@ -3148,6 +3171,7 @@
           "group_by": {
             "items": {
               "enum": [
+                "month",
                 "publication_status",
                 "review_status",
                 "degree",
@@ -3963,6 +3987,7 @@
                   "anyOf": [
                     {
                       "enum": [
+                        "month",
                         "publication_status",
                         "review_status",
                         "degree",
@@ -3999,7 +4024,9 @@
               {
                 "enum": [
                   "paper_record",
-                  "student"
+                  "student",
+                  "roster",
+                  "unmatched_students"
                 ],
                 "type": "string"
               },
@@ -4008,6 +4035,13 @@
                   "applicant",
                   "application",
                   "award_application"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "achievement_record",
+                  "student"
                 ],
                 "type": "string"
               },
@@ -5182,7 +5216,7 @@
             "type": "string"
           },
           "matched_record_count": {
-            "minimum": 1,
+            "minimum": 0,
             "title": "Matched Record Count",
             "type": "integer"
           },
@@ -5217,7 +5251,6 @@
             "items": {
               "type": "string"
             },
-            "minItems": 1,
             "title": "Source Ids",
             "type": "array"
           },
@@ -5527,6 +5560,15 @@
               "aggregate"
             ],
             "title": "Operation",
+            "type": "string"
+          },
+          "distinct_subject": {
+            "default": "achievement_record",
+            "enum": [
+              "achievement_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
             "type": "string"
           },
           "basis": {
@@ -6218,7 +6260,9 @@
             "default": "paper_record",
             "enum": [
               "paper_record",
-              "student"
+              "student",
+              "roster",
+              "unmatched_students"
             ],
             "title": "Distinct Subject",
             "type": "string"
@@ -6325,6 +6369,7 @@
           "group_by": {
             "items": {
               "enum": [
+                "month",
                 "publication_status",
                 "review_status",
                 "degree",
@@ -6691,6 +6736,7 @@
                   "anyOf": [
                     {
                       "enum": [
+                        "month",
                         "publication_status",
                         "review_status",
                         "degree",
@@ -6727,7 +6773,9 @@
               {
                 "enum": [
                   "paper_record",
-                  "student"
+                  "student",
+                  "roster",
+                  "unmatched_students"
                 ],
                 "type": "string"
               },
@@ -6736,6 +6784,13 @@
                   "applicant",
                   "application",
                   "award_application"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "achievement_record",
+                  "student"
                 ],
                 "type": "string"
               },
@@ -7702,6 +7757,15 @@
             "title": "Operation",
             "type": "string"
           },
+          "distinct_subject": {
+            "default": "achievement_record",
+            "enum": [
+              "achievement_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "type": "string"
+          },
           "basis": {
             "default": "current_effective_archives",
             "enum": [
@@ -8056,14 +8120,18 @@
                   "DonutChart": "#/$defs/ChartNode",
                   "Drilldown": "#/$defs/ResultNode",
                   "Evidence": "#/$defs/ResultNode",
+                  "Filters": "#/$defs/ResultNode",
                   "Followup": "#/$defs/TextNode",
                   "Grid": "#/$defs/LayoutNode",
                   "Heading": "#/$defs/TextNode",
                   "LineChart": "#/$defs/ChartNode",
                   "Metric": "#/$defs/MetricNode",
+                  "Pagination": "#/$defs/ResultNode",
                   "Portrait": "#/$defs/ResultNode",
+                  "RecordSearch": "#/$defs/SearchNode",
                   "Row": "#/$defs/LayoutNode",
                   "Section": "#/$defs/LayoutNode",
+                  "Tabs": "#/$defs/LayoutNode",
                   "Text": "#/$defs/TextNode"
                 },
                 "propertyName": "component"
@@ -8083,6 +8151,9 @@
                 },
                 {
                   "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/SearchNode"
                 },
                 {
                   "$ref": "#/$defs/ResultNode"
@@ -9015,7 +9086,8 @@
               "Row",
               "Grid",
               "Section",
-              "Accordion"
+              "Accordion",
+              "Tabs"
             ],
             "title": "Component",
             "type": "string"
@@ -9031,14 +9103,18 @@
                   "DonutChart": "#/$defs/ChartNode",
                   "Drilldown": "#/$defs/ResultNode",
                   "Evidence": "#/$defs/ResultNode",
+                  "Filters": "#/$defs/ResultNode",
                   "Followup": "#/$defs/TextNode",
                   "Grid": "#/$defs/LayoutNode",
                   "Heading": "#/$defs/TextNode",
                   "LineChart": "#/$defs/ChartNode",
                   "Metric": "#/$defs/MetricNode",
+                  "Pagination": "#/$defs/ResultNode",
                   "Portrait": "#/$defs/ResultNode",
+                  "RecordSearch": "#/$defs/SearchNode",
                   "Row": "#/$defs/LayoutNode",
                   "Section": "#/$defs/LayoutNode",
+                  "Tabs": "#/$defs/LayoutNode",
                   "Text": "#/$defs/TextNode"
                 },
                 "propertyName": "component"
@@ -9058,6 +9134,9 @@
                 },
                 {
                   "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/SearchNode"
                 },
                 {
                   "$ref": "#/$defs/ResultNode"
@@ -9414,7 +9493,9 @@
             "default": "paper_record",
             "enum": [
               "paper_record",
-              "student"
+              "student",
+              "roster",
+              "unmatched_students"
             ],
             "title": "Distinct Subject",
             "type": "string"
@@ -9521,6 +9602,7 @@
           "group_by": {
             "items": {
               "enum": [
+                "month",
                 "publication_status",
                 "review_status",
                 "degree",
@@ -10336,6 +10418,7 @@
                   "anyOf": [
                     {
                       "enum": [
+                        "month",
                         "publication_status",
                         "review_status",
                         "degree",
@@ -10372,7 +10455,9 @@
               {
                 "enum": [
                   "paper_record",
-                  "student"
+                  "student",
+                  "roster",
+                  "unmatched_students"
                 ],
                 "type": "string"
               },
@@ -10381,6 +10466,13 @@
                   "applicant",
                   "application",
                   "award_application"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "achievement_record",
+                  "student"
                 ],
                 "type": "string"
               },
@@ -10704,7 +10796,9 @@
             "enum": [
               "Evidence",
               "Portrait",
-              "Drilldown"
+              "Drilldown",
+              "Filters",
+              "Pagination"
             ],
             "title": "Component",
             "type": "string"
@@ -11427,6 +11521,50 @@
         "title": "ScholarshipTimeRange",
         "type": "object"
       },
+      "SearchNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "RecordSearch",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          },
+          "filters": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Filters",
+            "type": "array"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "fields"
+        ],
+        "title": "SearchNode",
+        "type": "object"
+      },
       "SimulationFilter": {
         "additionalProperties": false,
         "properties": {
@@ -11789,7 +11927,7 @@
             "type": "string"
           },
           "matched_record_count": {
-            "minimum": 1,
+            "minimum": 0,
             "title": "Matched Record Count",
             "type": "integer"
           },
@@ -11824,7 +11962,6 @@
             "items": {
               "type": "string"
             },
-            "minItems": 1,
             "title": "Source Ids",
             "type": "array"
           },
@@ -12023,6 +12160,14 @@
       "TurnTimelineItem": {
         "additionalProperties": false,
         "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
           "steps": {
             "items": {
               "$ref": "#/$defs/ToolStep"
@@ -12211,14 +12356,18 @@
                 "DonutChart": "#/$defs/ChartNode",
                 "Drilldown": "#/$defs/ResultNode",
                 "Evidence": "#/$defs/ResultNode",
+                "Filters": "#/$defs/ResultNode",
                 "Followup": "#/$defs/TextNode",
                 "Grid": "#/$defs/LayoutNode",
                 "Heading": "#/$defs/TextNode",
                 "LineChart": "#/$defs/ChartNode",
                 "Metric": "#/$defs/MetricNode",
+                "Pagination": "#/$defs/ResultNode",
                 "Portrait": "#/$defs/ResultNode",
+                "RecordSearch": "#/$defs/SearchNode",
                 "Row": "#/$defs/LayoutNode",
                 "Section": "#/$defs/LayoutNode",
+                "Tabs": "#/$defs/LayoutNode",
                 "Text": "#/$defs/TextNode"
               },
               "propertyName": "component"
@@ -12238,6 +12387,9 @@
               },
               {
                 "$ref": "#/$defs/TableNode"
+              },
+              {
+                "$ref": "#/$defs/SearchNode"
               },
               {
                 "$ref": "#/$defs/ResultNode"
@@ -12354,6 +12506,15 @@
               "aggregate"
             ],
             "title": "Operation",
+            "type": "string"
+          },
+          "distinct_subject": {
+            "default": "achievement_record",
+            "enum": [
+              "achievement_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
             "type": "string"
           },
           "basis": {
@@ -12710,14 +12871,18 @@
                   "DonutChart": "#/$defs/ChartNode",
                   "Drilldown": "#/$defs/ResultNode",
                   "Evidence": "#/$defs/ResultNode",
+                  "Filters": "#/$defs/ResultNode",
                   "Followup": "#/$defs/TextNode",
                   "Grid": "#/$defs/LayoutNode",
                   "Heading": "#/$defs/TextNode",
                   "LineChart": "#/$defs/ChartNode",
                   "Metric": "#/$defs/MetricNode",
+                  "Pagination": "#/$defs/ResultNode",
                   "Portrait": "#/$defs/ResultNode",
+                  "RecordSearch": "#/$defs/SearchNode",
                   "Row": "#/$defs/LayoutNode",
                   "Section": "#/$defs/LayoutNode",
+                  "Tabs": "#/$defs/LayoutNode",
                   "Text": "#/$defs/TextNode"
                 },
                 "propertyName": "component"
@@ -12737,6 +12902,9 @@
                 },
                 {
                   "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/SearchNode"
                 },
                 {
                   "$ref": "#/$defs/ResultNode"
@@ -13732,7 +13900,8 @@
               "Row",
               "Grid",
               "Section",
-              "Accordion"
+              "Accordion",
+              "Tabs"
             ],
             "title": "Component",
             "type": "string"
@@ -13748,14 +13917,18 @@
                   "DonutChart": "#/$defs/ChartNode",
                   "Drilldown": "#/$defs/ResultNode",
                   "Evidence": "#/$defs/ResultNode",
+                  "Filters": "#/$defs/ResultNode",
                   "Followup": "#/$defs/TextNode",
                   "Grid": "#/$defs/LayoutNode",
                   "Heading": "#/$defs/TextNode",
                   "LineChart": "#/$defs/ChartNode",
                   "Metric": "#/$defs/MetricNode",
+                  "Pagination": "#/$defs/ResultNode",
                   "Portrait": "#/$defs/ResultNode",
+                  "RecordSearch": "#/$defs/SearchNode",
                   "Row": "#/$defs/LayoutNode",
                   "Section": "#/$defs/LayoutNode",
+                  "Tabs": "#/$defs/LayoutNode",
                   "Text": "#/$defs/TextNode"
                 },
                 "propertyName": "component"
@@ -13775,6 +13948,9 @@
                 },
                 {
                   "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/SearchNode"
                 },
                 {
                   "$ref": "#/$defs/ResultNode"
@@ -14131,7 +14307,9 @@
             "default": "paper_record",
             "enum": [
               "paper_record",
-              "student"
+              "student",
+              "roster",
+              "unmatched_students"
             ],
             "title": "Distinct Subject",
             "type": "string"
@@ -14238,6 +14416,7 @@
           "group_by": {
             "items": {
               "enum": [
+                "month",
                 "publication_status",
                 "review_status",
                 "degree",
@@ -15053,6 +15232,7 @@
                   "anyOf": [
                     {
                       "enum": [
+                        "month",
                         "publication_status",
                         "review_status",
                         "degree",
@@ -15089,7 +15269,9 @@
               {
                 "enum": [
                   "paper_record",
-                  "student"
+                  "student",
+                  "roster",
+                  "unmatched_students"
                 ],
                 "type": "string"
               },
@@ -15098,6 +15280,13 @@
                   "applicant",
                   "application",
                   "award_application"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "achievement_record",
+                  "student"
                 ],
                 "type": "string"
               },
@@ -15421,7 +15610,9 @@
             "enum": [
               "Evidence",
               "Portrait",
-              "Drilldown"
+              "Drilldown",
+              "Filters",
+              "Pagination"
             ],
             "title": "Component",
             "type": "string"
@@ -16144,6 +16335,50 @@
         "title": "ScholarshipTimeRange",
         "type": "object"
       },
+      "SearchNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "RecordSearch",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          },
+          "filters": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Filters",
+            "type": "array"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "fields"
+        ],
+        "title": "SearchNode",
+        "type": "object"
+      },
       "SimulationFilter": {
         "additionalProperties": false,
         "properties": {
@@ -16506,7 +16741,7 @@
             "type": "string"
           },
           "matched_record_count": {
-            "minimum": 1,
+            "minimum": 0,
             "title": "Matched Record Count",
             "type": "integer"
           },
@@ -16541,7 +16776,6 @@
             "items": {
               "type": "string"
             },
-            "minItems": 1,
             "title": "Source Ids",
             "type": "array"
           },
@@ -16740,6 +16974,14 @@
       "TurnTimelineItem": {
         "additionalProperties": false,
         "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
           "steps": {
             "items": {
               "$ref": "#/$defs/ToolStep"
@@ -16928,14 +17170,18 @@
                 "DonutChart": "#/$defs/ChartNode",
                 "Drilldown": "#/$defs/ResultNode",
                 "Evidence": "#/$defs/ResultNode",
+                "Filters": "#/$defs/ResultNode",
                 "Followup": "#/$defs/TextNode",
                 "Grid": "#/$defs/LayoutNode",
                 "Heading": "#/$defs/TextNode",
                 "LineChart": "#/$defs/ChartNode",
                 "Metric": "#/$defs/MetricNode",
+                "Pagination": "#/$defs/ResultNode",
                 "Portrait": "#/$defs/ResultNode",
+                "RecordSearch": "#/$defs/SearchNode",
                 "Row": "#/$defs/LayoutNode",
                 "Section": "#/$defs/LayoutNode",
+                "Tabs": "#/$defs/LayoutNode",
                 "Text": "#/$defs/TextNode"
               },
               "propertyName": "component"
@@ -16955,6 +17201,9 @@
               },
               {
                 "$ref": "#/$defs/TableNode"
+              },
+              {
+                "$ref": "#/$defs/SearchNode"
               },
               {
                 "$ref": "#/$defs/ResultNode"
@@ -17270,7 +17519,8 @@
               "Row",
               "Grid",
               "Section",
-              "Accordion"
+              "Accordion",
+              "Tabs"
             ],
             "title": "Component",
             "type": "string"
@@ -17286,14 +17536,18 @@
                   "DonutChart": "#/$defs/ChartNode",
                   "Drilldown": "#/$defs/ResultNode",
                   "Evidence": "#/$defs/ResultNode",
+                  "Filters": "#/$defs/ResultNode",
                   "Followup": "#/$defs/TextNode",
                   "Grid": "#/$defs/LayoutNode",
                   "Heading": "#/$defs/TextNode",
                   "LineChart": "#/$defs/ChartNode",
                   "Metric": "#/$defs/MetricNode",
+                  "Pagination": "#/$defs/ResultNode",
                   "Portrait": "#/$defs/ResultNode",
+                  "RecordSearch": "#/$defs/SearchNode",
                   "Row": "#/$defs/LayoutNode",
                   "Section": "#/$defs/LayoutNode",
+                  "Tabs": "#/$defs/LayoutNode",
                   "Text": "#/$defs/TextNode"
                 },
                 "propertyName": "component"
@@ -17313,6 +17567,9 @@
                 },
                 {
                   "$ref": "#/$defs/TableNode"
+                },
+                {
+                  "$ref": "#/$defs/SearchNode"
                 },
                 {
                   "$ref": "#/$defs/ResultNode"
@@ -17404,7 +17661,9 @@
             "enum": [
               "Evidence",
               "Portrait",
-              "Drilldown"
+              "Drilldown",
+              "Filters",
+              "Pagination"
             ],
             "title": "Component",
             "type": "string"
@@ -17456,6 +17715,50 @@
           "run"
         ],
         "title": "ResultNode",
+        "type": "object"
+      },
+      "SearchNode": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "RecordSearch",
+            "title": "Component",
+            "type": "string"
+          },
+          "run": {
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          },
+          "filters": {
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Filters",
+            "type": "array"
+          }
+        },
+        "required": [
+          "component",
+          "run",
+          "fields"
+        ],
+        "title": "SearchNode",
         "type": "object"
       },
       "TableNode": {
@@ -17573,14 +17876,18 @@
                 "DonutChart": "#/$defs/ChartNode",
                 "Drilldown": "#/$defs/ResultNode",
                 "Evidence": "#/$defs/ResultNode",
+                "Filters": "#/$defs/ResultNode",
                 "Followup": "#/$defs/TextNode",
                 "Grid": "#/$defs/LayoutNode",
                 "Heading": "#/$defs/TextNode",
                 "LineChart": "#/$defs/ChartNode",
                 "Metric": "#/$defs/MetricNode",
+                "Pagination": "#/$defs/ResultNode",
                 "Portrait": "#/$defs/ResultNode",
+                "RecordSearch": "#/$defs/SearchNode",
                 "Row": "#/$defs/LayoutNode",
                 "Section": "#/$defs/LayoutNode",
+                "Tabs": "#/$defs/LayoutNode",
                 "Text": "#/$defs/TextNode"
               },
               "propertyName": "component"
@@ -17600,6 +17907,9 @@
               },
               {
                 "$ref": "#/$defs/TableNode"
+              },
+              {
+                "$ref": "#/$defs/SearchNode"
               },
               {
                 "$ref": "#/$defs/ResultNode"
@@ -17666,14 +17976,18 @@
               "DonutChart": "#/$defs/ChartNode",
               "Drilldown": "#/$defs/ResultNode",
               "Evidence": "#/$defs/ResultNode",
+              "Filters": "#/$defs/ResultNode",
               "Followup": "#/$defs/TextNode",
               "Grid": "#/$defs/LayoutNode",
               "Heading": "#/$defs/TextNode",
               "LineChart": "#/$defs/ChartNode",
               "Metric": "#/$defs/MetricNode",
+              "Pagination": "#/$defs/ResultNode",
               "Portrait": "#/$defs/ResultNode",
+              "RecordSearch": "#/$defs/SearchNode",
               "Row": "#/$defs/LayoutNode",
               "Section": "#/$defs/LayoutNode",
+              "Tabs": "#/$defs/LayoutNode",
               "Text": "#/$defs/TextNode"
             },
             "propertyName": "component"
@@ -17693,6 +18007,9 @@
             },
             {
               "$ref": "#/$defs/TableNode"
+            },
+            {
+              "$ref": "#/$defs/SearchNode"
             },
             {
               "$ref": "#/$defs/ResultNode"

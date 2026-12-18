@@ -1,4 +1,5 @@
 import React from "react";
+import { groupAction, metricAction } from "./answer.js";
 import {
   applicationFilterLabels,
   calendarDate,
@@ -72,27 +73,37 @@ export function titleFromQuery(query, fallback = "查询结果") {
       query.distinct_subject === "applicant" ? "申请学生" : "奖学金申请",
       ...applicationFilterLabels(query),
     );
+  if (query?.distinct_subject === "student" && query.operation === "list")
+    parts.push("学生名单");
   return parts.join(" · ") || fallback;
 }
 
-export function SafeLink({ type, url, expectedId, children, onOpen }) {
-  if (expectedId != null && !validId(expectedId)) return null;
+export function SafeLink({
+  type,
+  url,
+  expectedId,
+  children,
+  onOpen,
+  className = "agent-link",
+  fallback = null,
+}) {
+  if (expectedId != null && !validId(expectedId)) return fallback;
   let id = expectedId;
   if (url != null && url !== "") {
     const match =
       typeof url === "string" ? url.match(resourcePaths[type]) : null;
     if (!match || match[0] !== url || (id != null && id !== match[1]))
-      return null;
+      return fallback;
     id = match[1];
   }
   if (type === "file") {
     return id && url ? <a href={url}>{children}</a> : null;
   }
-  if (!id) return null;
+  if (!id) return fallback;
   return (
     <button
       type="button"
-      className="agent-link"
+      className={className}
       onClick={() => onOpen?.(type, id)}
     >
       {children}
@@ -100,7 +111,61 @@ export function SafeLink({ type, url, expectedId, children, onOpen }) {
   );
 }
 
-function FilterChips({ query, basis, names, onDrilldown }) {
+export const materialNames = new Set([
+  "title",
+  "task_title",
+  "competition_name",
+  "software_name",
+  "project_name",
+  "activity_name",
+  "presentation_title",
+]);
+
+export function submissionLabels(items) {
+  const groups = new Map();
+  for (const { title, submission_id: id } of items) {
+    if (!title || !validId(id)) continue;
+    if (!groups.has(title)) groups.set(title, new Set());
+    groups.get(title).add(id);
+  }
+  const labels = new Map();
+  for (const ids of groups.values()) {
+    if (ids.size < 2) continue;
+    const suffixes = new Set([...ids].map((id) => id.slice(-6)));
+    for (const id of ids) {
+      labels.set(id, suffixes.size === ids.size ? id.slice(-6) : id);
+    }
+  }
+  return labels;
+}
+
+export function RecordLink({ item, field, children, onOpen, submissionLabel }) {
+  const student = field === "student_name";
+  if (!item || !onOpen || (!student && !materialNames.has(field)))
+    return children;
+  const id = student
+    ? item.student_id
+    : (item.submission_id ?? item.application_id);
+  if (!id) return children;
+  const links = item.links ?? item;
+  return (
+    <SafeLink
+      type={student ? "portrait" : "submission"}
+      url={student ? links.portrait_url : links.submission_url}
+      expectedId={id}
+      className="record-link"
+      fallback={children}
+      onOpen={onOpen}
+    >
+      {children}
+      {submissionLabel && (
+        <small className="submission-label">编号 {submissionLabel}</small>
+      )}
+    </SafeLink>
+  );
+}
+
+export function FilterChips({ query, basis, names, onDrilldown }) {
   const filters = query?.filters ?? [];
   const period = rangeText(query?.time_range);
   const applicationLabels = applicationFilterLabels(query);
@@ -112,9 +177,7 @@ function FilterChips({ query, basis, names, onDrilldown }) {
         <button
           type="button"
           className="filter-chip"
-          onClick={() =>
-            onDrilldown({ clear_time_range: true }, `移除时间范围：${period}`)
-          }
+          onClick={() => onDrilldown({ clear_time_range: true })}
         >
           {period} <span aria-hidden="true">×</span>
         </button>
@@ -143,12 +206,7 @@ function FilterChips({ query, basis, names, onDrilldown }) {
             key={field}
             type="button"
             className="filter-chip"
-            onClick={() =>
-              onDrilldown(
-                { remove_filter_fields: [field] },
-                `移除筛选：${text}`,
-              )
-            }
+            onClick={() => onDrilldown({ remove_filter: field })}
           >
             {text} <span aria-hidden="true">×</span>
           </button>
@@ -171,6 +229,25 @@ export function publicationFilter(query) {
   )?.value;
 }
 
+export function CountLink({ action, people, label, drill, children }) {
+  if (!action || !children) return children;
+  const title =
+    people || action.measure === "student_count"
+      ? "查看学生名单"
+      : "查看记录明细";
+  return (
+    <button
+      type="button"
+      className="count-link"
+      title={title}
+      aria-label={`${label}，${title}`}
+      onClick={() => drill(action)}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function MetricStrip({ metrics = [], status, onDrilldown }) {
   const visible = metrics.filter(({ value }) => value > 0);
   const cards = visible.filter(({ key, value }) => {
@@ -190,12 +267,11 @@ export function MetricStrip({ metrics = [], status, onDrilldown }) {
           type="button"
           className="kpi"
           disabled={!item.drilldown_patch}
-          onClick={() =>
-            onDrilldown(
-              item.drilldown_patch,
-              `${item.label} ${item.value}${item.unit}`,
-            )
+          title={
+            item.drilldown_patch &&
+            (item.unit === "人" ? "查看学生名单" : "查看记录明细")
           }
+          onClick={() => onDrilldown(metricAction(item))}
         >
           <strong>
             {item.value}
@@ -224,10 +300,8 @@ export function publicationBreakdown(result, query) {
         label: status,
         record_count: recordMetric.value,
         student_count: studentMetric.value,
-        drilldown_patch: (query.distinct_subject === "student"
-          ? studentMetric
-          : recordMetric
-        ).drilldown_patch,
+        recordAction: metricAction(recordMetric),
+        studentAction: metricAction(studentMetric),
       },
     ];
   });
@@ -254,29 +328,38 @@ function Breakdown({ rows, onDrilldown, unit }) {
         ))}
       </div>
       <div className="breakdown-pills" aria-label="查询结果分布">
-        {visible.map((row) => (
-          <button
-            type="button"
-            className="breakdown-pill"
-            key={row.label}
-            disabled={!row.drilldown_patch}
-            onClick={() =>
-              onDrilldown(
-                row.drilldown_patch,
-                `${row.displayLabel} ${row.record_count}${unit}`,
-              )
-            }
-          >
-            {row.displayLabel} {row.record_count}
-            {unit} · {row.student_count}人
-          </button>
-        ))}
+        {visible.map((row) => {
+          const records = row.recordAction ?? groupAction(row, "record_count");
+          const students =
+            row.studentAction ?? groupAction(row, "student_count");
+          return (
+            <span className="breakdown-pill group-counts" key={row.label}>
+              <button
+                type="button"
+                disabled={!records}
+                onClick={() => onDrilldown(records)}
+              >
+                {row.displayLabel} {row.record_count}
+                {unit}
+              </button>
+              {" · "}
+              <button
+                type="button"
+                disabled={!students}
+                aria-label={`${row.displayLabel} ${row.student_count}人，查看学生名单`}
+                onClick={() => onDrilldown(students)}
+              >
+                {row.student_count}人
+              </button>
+            </span>
+          );
+        })}
       </div>
     </div>
   );
 }
 
-function MaterialFields({ fields }) {
+function MaterialFields({ fields, item, onOpen }) {
   const visible = fields.filter(([, value]) => value != null && value !== "");
   if (!visible.length) return null;
   return (
@@ -284,14 +367,25 @@ function MaterialFields({ fields }) {
       {visible.map(([key, value]) => (
         <div key={key}>
           <dt>{labelFor(key)}</dt>
-          <dd>{formatValue(value)}</dd>
+          <dd>
+            <RecordLink item={item} field={key} onOpen={onOpen}>
+              {formatValue(value)}
+            </RecordLink>
+          </dd>
         </div>
       ))}
     </dl>
   );
 }
 
-function PaperItem({ item, duplicate, onOpen, scholarship }) {
+function PaperItem({
+  item,
+  submissionLabel,
+  evidence,
+  onOpen,
+  scholarship,
+  recordLabel,
+}) {
   const isStudent = item.item_kind === "student_summary";
   const achievement = item.item_kind === "achievement_record";
   const dateField = scholarship
@@ -331,17 +425,41 @@ function PaperItem({ item, duplicate, onOpen, scholarship }) {
   const details = achievement
     ? Object.entries(item.fields)
     : fields.map((field) => [field, item[field]]);
-  if (duplicate) details.push(["submission_id", item.submission_id]);
+  if (submissionLabel) details.push(["submission_id", item.submission_id]);
   return (
     <article className="paper-item">
-      <div className="paper-student">{item.student_name || "未标注学生"}</div>
+      <div className="paper-student">
+        {item.student_name ? (
+          <RecordLink item={item} field="student_name" onOpen={onOpen}>
+            {item.student_name}
+          </RecordLink>
+        ) : (
+          "未标注学生"
+        )}
+        {isStudent && item.student_number && (
+          <small> {item.student_number}</small>
+        )}
+      </div>
       <div className="paper-title">
         <h5>
-          {isStudent
-            ? `${item.matched_record_count} ${scholarship ? "份奖学金申请" : "条论文记录"}`
-            : item.title ||
-              item.task_title ||
-              (scholarship ? "奖学金申请" : "未命名论文")}
+          {isStudent ? (
+            `${item.matched_record_count} ${scholarship ? "份" : "条"}${recordLabel}`
+          ) : (
+            <RecordLink
+              item={item}
+              field="title"
+              submissionLabel={submissionLabel}
+              onOpen={onOpen}
+            >
+              {item.title ||
+                item.task_title ||
+                (scholarship
+                  ? "奖学金申请"
+                  : achievement
+                    ? "未命名成果"
+                    : "未命名论文")}
+            </RecordLink>
+          )}
         </h5>
         {item.version_number != null ? (
           <span className="paper-meta">
@@ -371,44 +489,32 @@ function PaperItem({ item, duplicate, onOpen, scholarship }) {
           "—"
         )}
       </div>
-      <div className="paper-actions">
-        <SafeLink
-          type="submission"
-          url={item.links?.submission_url}
-          expectedId={item.submission_id ?? item.application_id}
-          onOpen={onOpen}
-        >
-          材料详情
-        </SafeLink>
-        <SafeLink
-          type="portrait"
-          url={item.links?.portrait_url}
-          expectedId={item.student_id}
-          onOpen={onOpen}
-        >
-          成长画像
-        </SafeLink>
-      </div>
+      {evidence?.files?.length > 0 && <SourceFiles source={evidence} />}
       {item.applications?.length ||
+      evidence?.field_pointers?.length ||
       details.some(([, value]) => value != null && value !== "") ? (
         <details>
           <summary>{isStudent ? "学生信息" : "材料字段"}</summary>
-          <MaterialFields fields={details} />
+          {evidence?.field_pointers?.length ? (
+            <SourceFields source={evidence} onOpen={onOpen} />
+          ) : null}
+          <MaterialFields
+            fields={details.filter(
+              ([key]) =>
+                !evidence?.field_pointers?.some((field) => field.field === key),
+            )}
+            item={item}
+            onOpen={onOpen}
+          />
           {item.applications?.map((application) => (
             <p key={application.application_id}>
-              {application.title || application.task_title || "奖学金申请"} ·{" "}
-              {formatValue(application.application_status)}
+              <RecordLink item={application} field="title" onOpen={onOpen}>
+                {application.title || application.task_title || "奖学金申请"}
+              </RecordLink>{" "}
+              · {formatValue(application.application_status)}
               {application.total != null
                 ? ` · 核定总分 ${application.total}`
-                : ""}{" "}
-              <SafeLink
-                type="submission"
-                url={application.links?.submission_url}
-                expectedId={application.application_id}
-                onOpen={onOpen}
-              >
-                材料详情
-              </SafeLink>
+                : ""}
             </p>
           ))}
         </details>
@@ -417,72 +523,63 @@ function PaperItem({ item, duplicate, onOpen, scholarship }) {
   );
 }
 
-export function PaperTable({ items, onOpen, scholarship = false }) {
+export function PaperTable({
+  items,
+  evidenceById,
+  onOpen,
+  domain = "paper",
+  scholarship = domain === "scholarship",
+}) {
   if (!items.length) return null;
-  const submissionsByTitle = new Map();
-  for (const item of items) {
-    if (
-      item.item_kind !== "paper_record" ||
-      !item.title ||
-      !validId(item.submission_id)
-    )
-      continue;
-    if (!submissionsByTitle.has(item.title))
-      submissionsByTitle.set(item.title, new Set());
-    submissionsByTitle.get(item.title).add(item.submission_id);
-  }
+  const labels = submissionLabels(items);
+  const recordLabel = scholarship
+    ? "奖学金申请"
+    : domain === "paper"
+      ? "论文记录"
+      : `${formatValue(domain)}记录`;
   const achievement = items[0].item_kind === "achievement_record";
   const grouped = items[0].item_kind === "student_summary";
   return (
-    <>
-      {[...submissionsByTitle]
-        .filter(([, submissions]) => submissions.size > 1)
-        .map(([title, submissions]) => (
-          <p className="duplicate-note" key={title}>
-            同标题存在多份申报：“{title}”有 {submissions.size}{" "}
-            份提交，请结合提交编号核对。
-          </p>
-        ))}
-      <div className="paper-table">
-        <div className="paper-table-head">
-          <span className="paper-student">学生</span>
-          <span className="paper-title">
-            {scholarship
-              ? "奖学金申请"
-              : achievement
-                ? "成果名称"
-                : grouped
-                  ? "论文记录"
-                  : "论文标题"}
-          </span>
-          <span className="paper-status">
-            {achievement || scholarship ? "审核状态" : "发表状态"}
-          </span>
-          <span className="paper-date">
-            {scholarship && !grouped
-              ? "提交日期"
-              : achievement
-                ? labelFor(items[0].date_field)
-                : grouped
-                  ? "最近状态日期"
-                  : "状态日期"}
-          </span>
-          <span className="paper-actions">操作</span>
-        </div>
-        {items.map((item, index) => (
-          <PaperItem
-            scholarship={scholarship}
-            key={
-              item.version_id ??
-              `${item.submission_id ?? item.student_id}-${index}`
-            }
-            item={item}
-            duplicate={submissionsByTitle.get(item.title)?.size > 1}
-            onOpen={onOpen}
-          />
-        ))}
+    <div className="paper-table">
+      <div className="paper-table-head">
+        <span className="paper-student">学生</span>
+        <span className="paper-title">
+          {grouped || scholarship
+            ? recordLabel
+            : achievement
+              ? "成果名称"
+              : "论文标题"}
+        </span>
+        <span className="paper-status">
+          {achievement || scholarship || domain !== "paper"
+            ? "审核状态"
+            : "发表状态"}
+        </span>
+        <span className="paper-date">
+          {scholarship && !grouped
+            ? "提交日期"
+            : achievement
+              ? labelFor(items[0].date_field)
+              : grouped
+                ? "最近状态日期"
+                : "状态日期"}
+        </span>
       </div>
-    </>
+      {items.map((item, index) => (
+        <PaperItem
+          scholarship={scholarship}
+          recordLabel={recordLabel}
+          key={
+            item.version_id ??
+            `${item.submission_id ?? item.student_id}-${index}`
+          }
+          item={item}
+          submissionLabel={labels.get(item.submission_id)}
+          evidence={evidenceById?.get(item.version_id)}
+          onOpen={onOpen}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -506,15 +603,12 @@ export function Portrait({ portrait, sources, onOpen }) {
   return (
     <div className="agent-portrait">
       <p>
-        {[
-          portrait.student_name,
-          portrait.year,
-          portrait.degree,
-          portrait.major,
-          portrait.stage,
-        ]
+        <RecordLink item={portrait} field="student_name" onOpen={onOpen}>
+          {portrait.student_name}
+        </RecordLink>
+        {[portrait.year, portrait.degree, portrait.major, portrait.stage]
           .filter(Boolean)
-          .join(" · ")}
+          .map((value) => ` · ${value}`)}
       </p>
       {portrait.teachers?.length ? (
         <p>指导教师：{portrait.teachers.map(({ name }) => name).join("、")}</p>
@@ -530,92 +624,123 @@ export function Portrait({ portrait, sources, onOpen }) {
         <p>待生成画像快照 {portrait.pending_snapshot_count} 条</p>
       ) : null}
       {portrait.notice ? <p>{portrait.notice}</p> : null}
-      <div className="paper-actions">
-        <SafeLink
-          type="portrait"
-          url={portrait.portrait_url}
-          expectedId={portrait.student_id}
-          onOpen={onOpen}
-        >
-          查看完整成长画像
-        </SafeLink>
-      </div>
       <PaperTable items={records} onOpen={onOpen} />
     </div>
   );
 }
 
-export function Evidence({ sources, notice, onOpen }) {
-  if (!sources.length) {
+function SourceFiles({ source }) {
+  return (
+    <div className="paper-actions">
+      {source.files?.map((file) => (
+        <SafeLink
+          key={file.file_id ?? file.download_url}
+          type="file"
+          url={file.download_url}
+          expectedId={file.file_id}
+        >
+          {file.name || "下载附件"}
+        </SafeLink>
+      ))}
+    </div>
+  );
+}
+
+function SourceFields({ source, onOpen }) {
+  const fields = source.field_pointers ?? [];
+  const verification = [
+    ...new Set(fields.map((field) => field.verification).filter(Boolean)),
+  ];
+  return (
+    <div className="source-detail">
+      {verification.length || source.archived_at ? (
+        <p>
+          {[
+            ...verification.map(formatValue),
+            source.archived_at ? `归档于${formatDate(source.archived_at)}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      ) : null}
+      <MaterialFields
+        item={source}
+        onOpen={onOpen}
+        fields={fields
+          .filter(({ field }) => field !== "title")
+          .map(({ field, value }) => [field, value])}
+      />
+    </div>
+  );
+}
+
+function Evidence({ sources, notice, onOpen, inline = false }) {
+  if (!sources.length)
     return notice ? <p className="data-as-of">{notice}</p> : null;
-  }
+  const records = sources.map((source) => ({
+    ...source,
+    title: source.field_pointers?.find(({ field }) => field === "title")?.value,
+  }));
+  const labels = submissionLabels(records);
+  const content = (
+    <>
+      {notice ? <p>{notice}</p> : null}
+      {records.map((source) => (
+        <div className="source-record" key={source.source_id}>
+          <strong>
+            <RecordLink
+              item={source}
+              field="title"
+              submissionLabel={labels.get(source.submission_id)}
+              onOpen={onOpen}
+            >
+              {source.title || labelFor(source.kind) || "材料依据"}
+            </RecordLink>
+            {source.version_number
+              ? ` · 提交版本 V${source.version_number}`
+              : ""}
+          </strong>
+          <SourceFields source={source} onOpen={onOpen} />
+          <SourceFiles source={source} />
+        </div>
+      ))}
+    </>
+  );
+  if (inline) return content;
   return (
     <details className="evidence-details">
-      <summary>查看材料依据（{sources.length}）</summary>
-      {notice ? <p>{notice}</p> : null}
-      {sources.map((source, index) => {
-        const fields = source.field_pointers ?? [];
-        const title = fields.find(({ field }) => field === "title")?.value;
-        const verification = [
-          ...new Set(fields.map((field) => field.verification).filter(Boolean)),
-        ];
-        return (
-          <div className="source-detail" key={source.source_id ?? index}>
-            <strong>
-              {title || labelFor(source.kind) || "材料依据"}
-              {source.version_number
-                ? ` · 提交版本 V${source.version_number}`
-                : ""}
-            </strong>
-            {verification.length || source.archived_at ? (
-              <p>
-                {[
-                  ...verification.map(formatValue),
-                  source.archived_at
-                    ? `归档于${formatDate(source.archived_at)}`
-                    : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            ) : null}
-            <MaterialFields
-              fields={fields
-                .filter(({ field }) => field !== "title")
-                .map(({ field, value }) => [field, value])}
-            />
-            <div className="paper-actions">
-              <SafeLink
-                type="submission"
-                url={source.submission_url}
-                expectedId={source.submission_id}
-                onOpen={onOpen}
-              >
-                原始提交
-              </SafeLink>
-              <SafeLink
-                type="portrait"
-                url={source.portrait_url}
-                expectedId={source.student_id}
-                onOpen={onOpen}
-              >
-                学生画像
-              </SafeLink>
-              {(source.files ?? []).map((file) => (
-                <SafeLink
-                  key={file.file_id ?? file.download_url}
-                  type="file"
-                  url={file.download_url}
-                  expectedId={file.file_id}
-                >
-                  {file.name || "下载附件"}
-                </SafeLink>
-              ))}
-            </div>
-          </div>
-        );
-      })}
+      <summary>来源（{sources.length}）</summary>
+      {content}
     </details>
+  );
+}
+
+function SourceCounts({ summary, domain, onDrilldown }) {
+  const keys =
+    domain === "scholarship"
+      ? ["application_count", "applicant_count"]
+      : [`${domain}_record_count`, `${domain}_student_count`];
+  const totals = summary.metrics?.filter(
+    (metric) => keys.includes(metric.key) && !metric.group_key,
+  );
+  if (!totals?.length) return summary.headline && <p>{summary.headline}</p>;
+  return (
+    <div className="source-counts">
+      {totals.map((metric) => (
+        <span key={metric.key}>
+          {metric.label}{" "}
+          <CountLink
+            action={metricAction(metric)}
+            people={metric.unit === "人"}
+            label={`${metric.label} ${metric.value}${metric.unit}`}
+            drill={onDrilldown}
+          >
+            {metric.value}
+          </CountLink>
+          {metric.unit}
+        </span>
+      ))}
+    </div>
   );
 }
 
@@ -644,6 +769,7 @@ function singleStudentName(result) {
 
 export function ResultCard({
   result,
+  sourceNumber,
   query,
   userMessage,
   onDrilldown,
@@ -663,6 +789,13 @@ export function ResultCard({
   const portrait = result.portrait;
   const student = singleStudentName(result);
   const sources = result.sources ?? [];
+  const compact =
+    !!sourceNumber || (specification?.operation === "list" && items.length > 0);
+  const evidenceById = new Map(
+    sources.map((source) => [source.source_id, source]),
+  );
+  const shown = new Set(items.map((item) => item.version_id).filter(Boolean));
+  const extraSources = sources.filter((source) => !shown.has(source.source_id));
   const names = new Map(
     [...items, ...(portrait ? [portrait] : [])]
       .filter((item) => item.student_name)
@@ -695,13 +828,22 @@ export function ResultCard({
       id={runAnchor(result.query_run_id)}
       tabIndex={-1}
     >
-      <h4>{heading}</h4>
-      <FilterChips
-        query={specification}
-        basis={specification?.basis ?? summary.basis}
-        names={names}
-        onDrilldown={onDrilldown}
-      />
+      {!sourceNumber && (
+        <>
+          <h4>
+            {heading}
+            {achievement && specification.distinct_subject === "student"
+              ? " · 学生名单"
+              : ""}
+          </h4>
+          <FilterChips
+            query={specification}
+            basis={specification?.basis ?? summary.basis}
+            names={names}
+            onDrilldown={onDrilldown}
+          />
+        </>
+      )}
       {summary.data_as_of ? (
         <p className="data-as-of">
           <time dateTime={summary.data_as_of}>
@@ -714,27 +856,53 @@ export function ResultCard({
         userMessage={userMessage}
         onAction={onAction}
       />
-      {summary.headline ? <p>{summary.headline}</p> : null}
-      <MetricStrip
-        metrics={summary.metrics}
-        status={publicationFilter(specification)}
-        onDrilldown={onDrilldown}
-      />
-      <Breakdown
-        rows={publicationBreakdown(result, specification)}
-        unit={scholarship ? "份" : "条"}
-        onDrilldown={onDrilldown}
-      />
+      {compact ? (
+        !portrait &&
+        (!sourceNumber || (!items.length && !sources.length)) && (
+          <SourceCounts
+            summary={summary}
+            domain={specification?.domain}
+            onDrilldown={onDrilldown}
+          />
+        )
+      ) : (
+        <>
+          {summary.headline ? <p>{summary.headline}</p> : null}
+          <MetricStrip
+            metrics={summary.metrics}
+            status={publicationFilter(specification)}
+            onDrilldown={onDrilldown}
+          />
+          <Breakdown
+            rows={publicationBreakdown(result, specification)}
+            unit={scholarship ? "份" : "条"}
+            onDrilldown={onDrilldown}
+          />
+          <Evidence sources={sources} notice={summary.notice} onOpen={onOpen} />
+        </>
+      )}
       {!portrait || specification?.operation !== "portrait" ? (
-        <PaperTable items={items} onOpen={onOpen} scholarship={scholarship} />
+        <PaperTable
+          items={items}
+          evidenceById={compact ? evidenceById : undefined}
+          onOpen={onOpen}
+          domain={specification?.domain}
+        />
       ) : null}
+      {compact && (
+        <Evidence
+          inline={!!sourceNumber}
+          sources={extraSources}
+          notice={summary.notice}
+          onOpen={onOpen}
+        />
+      )}
       {!summary.headline && result.pagination?.total === 0 && !portrait ? (
         <p>没有符合条件的记录。</p>
       ) : null}
       {portrait ? (
         <Portrait portrait={portrait} sources={sources} onOpen={onOpen} />
       ) : null}
-      <Evidence sources={sources} notice={summary.notice} onOpen={onOpen} />
     </section>
   );
 }
@@ -817,9 +985,7 @@ export function Pagination({ result, onDrilldown }) {
         <button
           type="button"
           key={label}
-          onClick={() =>
-            onDrilldown(result.query_run_id, { page: target }, label)
-          }
+          onClick={() => onDrilldown(result.query_run_id, { page: target })}
         >
           {label}
         </button>

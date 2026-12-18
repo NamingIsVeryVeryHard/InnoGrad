@@ -131,7 +131,7 @@ class ReceiptTrace:
                       and len(self.turns) == expected and all(status == 200 for status, _ in self.turns))
         else:
             passed = (self.valid and not self.pending and self.query_turns == expected
-                      and len(self.turns) == expected + 1 and all(status == 200 for status, _ in self.turns))
+                      and len(self.turns) == expected and all(status == 200 for status, _ in self.turns))
         summary = {"mcp_calls": self.calls, "query_receipts": self.receipts, "turns": len(self.turns),
                    "query_turns": self.query_turns, "receipt_injected": self.injected, "passed": passed}
         (self.output / "trace-summary.json").write_text(json.dumps(summary, indent=2) + "\n")

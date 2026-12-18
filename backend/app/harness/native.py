@@ -1,11 +1,14 @@
 import json
 import os
+from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Self
 from uuid import UUID
 
-from ..teacher_agent.contract import PlannerInvalidOutputError
+from ..model_client.settings import RuntimeSettings
+from .contracts import PlannerInvalidOutputError
 
 
 MAX_LOG = 64 * 1024 * 1024
@@ -62,54 +65,74 @@ def _log(bucket, marker):
     return path
 
 
-def read_turn(root, role, owner, conversation, scope, marker):
+def read_turn(
+    root: str | Path, role: str, owner: str, conversation: str, scope: str, marker: Mapping[str, object] | None,
+) -> tuple[str | None, str] | None:
+    if not marker or "revision" in marker or marker.get("invalid"):
+        return None
     bucket = _bucket(root, role, owner, conversation, scope)
     try:
         if marker["bucket"] != bucket.name:
             return None
+        start = int(str(marker["start"]))
+        end = int(str(marker["end"]))
+        mode = str(marker["mode"])
         with _log(bucket, marker).open("rb") as stream:
-            stream.seek(marker["start"])
-            data = stream.read(marker["end"] - marker["start"])
+            stream.seek(start)
+            data = stream.read(end - start)
         if sha256(data).hexdigest() != marker["segment"]:
             return None
-        question = _question(data, marker["mode"]) if marker.get("user_message") else None
-        if "revision" in marker:
-            path = bucket / f'{marker["segment"]}.answer'
-            if path.is_symlink() or path.stat().st_size > 4 * 65536:
+        raw_qb = marker.get("question_bytes")
+        question_bytes: int | None = None
+        if raw_qb is not None:
+            if type(raw_qb) is not int or not 0 < raw_qb <= len(data):
                 return None
-            revised = path.read_bytes()
-            if sha256(revised).hexdigest() != marker["revision"]:
-                return None
-            return question, revised.decode()
-        return question, _assistant(data, marker["mode"])
+            question_bytes = raw_qb
+        question = _question(data[:question_bytes], mode) if marker.get("user_message") else None
+        return question, _assistant(data, mode)
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
         return None
 
 
 class NativeSession:
-    def __init__(self, root, role, owner, conversation, scope, prior):
+    def __init__(
+        self, root: str | Path, role: str, owner: str, conversation: str, scope: str,
+        prior: dict[str, object] | None,
+    ) -> None:
         self.bucket = _bucket(root, role, owner, conversation, scope)
-        self.prior = prior
+        self.prior: dict[str, object] | None = prior
+        self.tmp: TemporaryDirectory[str] | None = None
+        self.previous_id: str | None = None
+        self.marker: dict[str, object] | None = None
+        self.mode: str = ""
+        self.provider: str = ""
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         self.tmp = None
         self.previous_id = None
         self.marker = None
         return self
 
-    def __exit__(self, *exc):
+    def reset(self) -> None:
         if self.tmp:
             self.tmp.cleanup()
+        self.tmp = None
+        self.previous_id = None
+        self.marker = None
 
-    def same_authority(self, runtime):
+    def __exit__(self, *exc: object) -> None:
+        self.reset()
+
+    def same_authority(self, runtime: RuntimeSettings) -> bool:
         return bool(self.prior and self.prior.get("bucket") == self.bucket.name
                     and self.prior.get("provider") == _identity(runtime))
 
-    def matches(self, runtime):
-        return (self.same_authority(runtime) and not self.prior.get("revision")
-                and not self.prior.get("invalid") and self.prior.get("location") == _digest(str(self.bucket)))
+    def matches(self, runtime: RuntimeSettings) -> bool:
+        return bool(self.prior and self.same_authority(runtime) and "revision" not in self.prior
+                    and not self.prior.get("invalid") and self.prior.get("location") == _digest(str(self.bucket)))
 
-    def prepare(self, runtime):
+    def prepare(self, runtime: RuntimeSettings) -> Path:
+        self.reset()
         self.mode = runtime.mode
         self.provider = _identity(runtime)
         try:
@@ -129,23 +152,26 @@ class NativeSession:
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise PlannerInvalidOutputError("原生会话无法恢复，请新建对话") from exc
 
-    def _restore(self):
+    def _restore(self) -> None:
         marker = self.prior
+        if marker is None:
+            raise ValueError("missing prior session")
+        end = int(str(marker["end"]))
         with _log(self.bucket, marker).open("rb") as stream:
-            data = stream.read(marker["end"])
+            data = stream.read(end)
         if sha256(data).hexdigest() != marker["sha256"]:
             raise ValueError("session changed")
         path = self.directory / "session.jsonl"
         if self.mode == "dsh":
-            project = marker["project"]
+            project = str(marker["project"])
             if not project or Path(project).name != project or project == "..":
                 raise ValueError("invalid project")
-            path = self.directory / "sessions" / project / str(UUID(marker["id"])) / "session.v4.jsonl"
+            path = self.directory / "sessions" / project / str(UUID(str(marker["id"]))) / "session.v4.jsonl"
             path.parent.mkdir(parents=True)
         path.write_bytes(data)
-        self.previous_id = marker["id"]
+        self.previous_id = str(marker["id"])
 
-    def capture(self, text, question=None):
+    def capture(self, text: str, question: str | None = None) -> dict[str, object] | None:
         if not self.tmp:
             return None
         try:
@@ -158,16 +184,31 @@ class NativeSession:
             sid = str(UUID(header["id"]))
             if header["type"] != "session" or header["version"] != (3 if self.mode == "pi" else 4):
                 raise ValueError("unexpected session format")
-            start = self.prior["end"] if self.previous_id else 0
-            if self.previous_id and (self.previous_id != sid or sha256(data[:start]).hexdigest() != self.prior["sha256"]):
+            start = int(str(self.prior["end"])) if self.previous_id and self.prior else 0
+            if self.previous_id and self.prior and (
+                self.previous_id != sid or sha256(data[:start]).hexdigest() != self.prior["sha256"]
+            ):
                 raise ValueError("history was replaced")
-            if _assistant(data[start:], self.mode) != text.strip():
+            draft = self.marker
+            if draft:
+                boundary = int(str(draft["end"]))
+                if draft["id"] != sid or sha256(data[:boundary]).hexdigest() != draft["sha256"]:
+                    raise ValueError("draft was replaced")
+            else:
+                boundary = start
+            if _assistant(data[boundary:], self.mode) != text.strip():
                 raise ValueError("answer mismatch")
             self.marker = {"id": sid, "mode": self.mode, "provider": self.provider, "bucket": self.bucket.name,
                            "location": _digest(str(self.bucket)),
                            "start": start, "end": len(data), "sha256": sha256(data).hexdigest(),
                            "segment": sha256(data[start:]).hexdigest()}
-            if question and _question(data[start:], self.mode) == question:
+            if draft:
+                if draft.get("user_message"):
+                    qb = int(str(draft["question_bytes"])) if "question_bytes" in draft else boundary - start
+                    if question is None or _question(data[start:start + qb], self.mode) == question:
+                        self.marker["question_bytes"] = qb
+                        self.marker["user_message"] = True
+            elif question and _question(data[start:], self.mode) == question:
                 self.marker["user_message"] = True
             if self.mode == "dsh":
                 if self.path.parent.name != sid:
@@ -177,18 +218,15 @@ class NativeSession:
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError) as exc:
             raise PlannerInvalidOutputError("原生会话与本轮回答不一致，未保存本轮记录") from exc
 
-    def save_revision(self, text):
-        corrected = self.directory / "revision"
-        corrected.write_bytes(text.encode())
-        corrected.chmod(0o600)
-        self.marker["revision"] = sha256(text.encode()).hexdigest()
+    def resume_draft(self, runtime: RuntimeSettings) -> tuple[Path, str]:
+        if not self.tmp or not self.marker or self.provider != _identity(runtime):
+            raise PlannerInvalidOutputError("当前会话没有可重试的回答")
+        return self.directory, str(self.marker["id"])
 
     def publish(self):
         if self.marker:
             target = _log(self.bucket, self.marker)
             if not self.previous_id and target.exists():
                 raise PlannerInvalidOutputError("原生会话标识重复")
-            if "revision" in self.marker:
-                os.replace(self.directory / "revision", self.bucket / f'{self.marker["segment"]}.answer')
             self.path.chmod(0o600)
             os.replace(self.path, target)

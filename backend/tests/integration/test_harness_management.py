@@ -1,3 +1,5 @@
+from typing import cast
+
 from sqlalchemy import select
 
 import test_teacher_agent_tools
@@ -57,28 +59,32 @@ def test_review_summary_is_limited_to_current_supervision_and_contains_no_materi
     assert clients["teacher"].get(url).json()["reviews"] == {}
 
 
-def test_recover_orphan_rechecks_permissions_and_retry_is_idempotent(agent):
+def test_recover_orphan_rechecks_permissions_and_retry_is_idempotent(agent: test_teacher_agent_tools.Agent):
     key = (agent.ids["teacher"], agent.conversation, "restart")
     with agent.sessions() as session:
-        digest = query_scope(session, session.get(User, key[0]))[1]
+        digest = query_scope(session, session.get_one(User, key[0]))[1]
     journal = RunJournal(agent.sessions, key, digest, "pi")
     journal.publish("running", "list_papers")
+    runtime = f"{ROOT}/conversations/{agent.conversation}/turns/restart/runtime"
+    assert agent.teacher.get(runtime).json()["activity"] == "核对论文明细"
     recover(agent.sessions)
     assert agent.teacher.get(ROOT + "/harness").json()["runs"][0]["status"] == "running"
     with agent.sessions.begin() as session:
-        session.get(AgentRun, key).lease_until = "2000-01-01T00:00:00+00:00"
+        session.get_one(AgentRun, key).lease_until = "2000-01-01T00:00:00+00:00"
     recover(agent.sessions)
     recover(agent.sessions)
     history = agent.teacher.get(ROOT + "/harness").json()["runs"]
     assert history[0]["status"] == "interrupted" and history[0]["seq"] == 3
+    assert "activity" not in agent.teacher.get(runtime).json()
+    assert agent.teacher.get(runtime + "/events").text.count('"activity"') == 1
     assert not agent.requests
     assert agent.ask(lambda _: text_answer("完成"), key="restart").status_code == 200
     assert agent.ask(lambda _: text_answer("重复"), key="restart").status_code == 200
     assert len(agent.requests) == 1
     with agent.sessions() as session:
-        run = session.get(AgentRun, key)
+        run = session.get_one(AgentRun, key)
         assert run.status == "finished"
-        assert set(run.events[-1]) == {"status", "at", "seq"}
+        assert set(cast(list[dict[str, object]], run.events)[-1]) == {"status", "at", "seq"}
     events = agent.teacher.get(
         f"{ROOT}/conversations/{agent.conversation}/turns/restart/runtime/events",
         headers={"Last-Event-ID": "3"},

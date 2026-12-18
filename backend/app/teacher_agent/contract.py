@@ -5,9 +5,19 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated, Any, Final, Literal, TypeVar, Union, get_args
+from typing import Annotated, Any, Final, Generic, Literal, Union, get_args
 
+from typing_extensions import TypeVar
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_serializer, field_validator, model_validator
+
+
+from ..harness import contracts
+
+TeacherAgentError = contracts.TeacherAgentError
+PlannerConfigError = contracts.PlannerConfigError
+PlannerInvalidOutputError = contracts.PlannerInvalidOutputError
+PlannerUnavailableError = contracts.PlannerUnavailableError
+RetryablePlannerOutputError = contracts.RetryablePlannerOutputError
 
 
 MCP_SERVER = "innograd_teacher"
@@ -47,9 +57,10 @@ PAPER_STATUS_DATE_FIELD: Final[dict[PublicationStatus, PaperExplicitDateField]] 
     "published": "publication_date",
 }
 
-PaperGroupDimension = Literal["publication_status", "review_status", "degree", "major"]
+PaperGroupDimension = Literal["month", "publication_status", "review_status", "degree", "major"]
 PaperGroupByField = Literal[PaperGroupDimension, "year", "stage"]
-PaperDistinctSubject = Literal["paper_record", "student"]
+PaperDistinctSubject = Literal["paper_record", "student", "roster", "unmatched_students"]
+AchievementDistinctSubject = Literal["achievement_record", "student"]
 PaperSortKey = Literal["status_date", "archived_at", "student_name"]
 PaperSortField = Literal[PaperSortKey, "year"]
 IncludeOption = Literal["metrics", "items", "students", "portrait", "sources"]
@@ -272,10 +283,10 @@ class ReviewStatusFilter(_StrictModel):
 
 
 class StudentSelection(_StrictModel):
-    student_id: str | None = Field(None, min_length=1, max_length=64, description="学生 ID，精确匹配。")
-    student_name: str | None = Field(None, min_length=1, max_length=100, description="学生姓名，同名时请确认身份。")
-    student_number: str | None = Field(None, min_length=1, max_length=100, description="学号，精确匹配。")
-    all_students: bool = Field(False, strict=True, description="已点名学生时，明确查询整个授权范围作对比。")
+    student_id: str | None = Field(default=None, min_length=1, max_length=64, description="学生 ID，精确匹配。")
+    student_name: str | None = Field(default=None, min_length=1, max_length=100, description="学生姓名，同名时请确认身份。")
+    student_number: str | None = Field(default=None, min_length=1, max_length=100, description="学号，精确匹配。")
+    all_students: bool = Field(default=False, strict=True, description="仅查询全体学生时使用。比较指定学生请逐人查询。")
 
     @model_validator(mode="after")
     def _one_scope(self):
@@ -619,6 +630,8 @@ class PaperQuerySpec(PaperQueryOptions):
                 raise ValueError("Unarchived records require submitted_latest")
         if self.time_range and self.time_range.field == "archived_at" and self.basis != "current_effective_archives":
             raise ValueError("time_range.field='archived_at' requires basis='current_effective_archives'")
+        if "month" in self.group_by and not self.time_range:
+            raise ValueError("按月统计请指定年份或日期范围。")
         if len(set(self.group_by)) != len(self.group_by):
             raise ValueError("group_by must not contain duplicates")
         if len(set(self.include)) != len(self.include):
@@ -634,17 +647,17 @@ class PaperQuerySpec(PaperQueryOptions):
 class ScholarshipFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
-    period: str | None = Field(None, min_length=1, max_length=80, exclude_if=lambda value: value is None,
+    period: str | None = Field(default=None, min_length=1, max_length=80, exclude_if=lambda value: value is None,
                                description="批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。")
-    task_id: str | None = Field(None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
-    title: str | None = Field(None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
-    keyword: str | None = Field(None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
+    task_id: str | None = Field(default=None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
+    title: str | None = Field(default=None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
+    keyword: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
                                 description="申请标题或任务标题包含的关键词。")
     review_status: VisibleReviewStatus | None = Field(
-        None, exclude_if=lambda value: value is None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
-    degree: StudentDegree | None = Field(None, description="学生学位，显式传 null 查询空白学位。")
-    grade: str | None = Field(None, min_length=1, max_length=30, description="学生入学年级，如 2023级，显式传 null 查询空白年级。")
-    major: str | None = Field(None, min_length=1, max_length=100, description="学生专业，显式传 null 查询空白专业。")
+        default=None, exclude_if=lambda value: value is None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
+    degree: StudentDegree | None = Field(default=None, description="学生学位，显式传 null 查询空白学位。")
+    grade: str | None = Field(default=None, min_length=1, max_length=30, description="学生入学年级，如 2023级，显式传 null 查询空白年级。")
+    major: str | None = Field(default=None, min_length=1, max_length=100, description="学生专业，显式传 null 查询空白专业。")
 
 
 ScholarshipGroup = Literal["review_status", "task", "title", "degree", "grade", "major"]
@@ -696,6 +709,7 @@ class AchievementTimeRange(_DateRangeBase):
 class AchievementQuerySpec(_StrictModel):
     domain: AchievementDomain
     operation: Literal["list", "aggregate"] = "list"
+    distinct_subject: AchievementDistinctSubject = "achievement_record"
     basis: QueryBasis = "current_effective_archives"
     time_range: AchievementTimeRange | None = None
     filters: list[QueryFilter] = Field(default_factory=list, max_length=16)
@@ -741,12 +755,12 @@ class QueryPatch(_StrictModel):
     clear_time_range: bool = False
     set_filters: list[QueryFilter] = Field(default_factory=list, max_length=16)
     application_filters: dict[str, str | None] | None = Field(
-        None, exclude_if=lambda filters: filters is None,
+        default=None, exclude_if=lambda filters: filters is None,
         description="整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
     )
     remove_filter_fields: list[str] = Field(default_factory=list, max_length=16)
     group_by: list[PaperGroupByField | ScholarshipGroupByField] | None = None
-    distinct_subject: PaperDistinctSubject | ScholarshipDistinctSubject | None = None
+    distinct_subject: PaperDistinctSubject | ScholarshipDistinctSubject | AchievementDistinctSubject | None = None
     include: list[IncludeOption] | None = None
     sort: PaperSort | ScholarshipSort | None = None
     page: int | None = Field(default=None, ge=1, le=500)
@@ -960,11 +974,17 @@ class StudentSummaryItem(_StrictModel):
     major: str
     direction: str
     stage: str
-    matched_record_count: int = Field(ge=1)
+    matched_record_count: int = Field(ge=0)
     applications: list[ScholarshipRecordItem] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     status_counts: dict[str, int] = Field(default_factory=dict)
     latest_status_date: str | None = Field(default=None, pattern=ISO_DATE_PATTERN)
-    source_ids: list[str] = Field(min_length=1)
+    source_ids: list[str]
+
+    @model_validator(mode="after")
+    def _match_sources(self) -> StudentSummaryItem:
+        if bool(self.source_ids) != bool(self.matched_record_count):
+            raise ValueError("student source references must agree with matched records")
+        return self
     links: EvidenceLinks
 
 
@@ -1091,7 +1111,7 @@ class ClarificationPrompt(_StrictModel):
     message: str
     suggestions: list[str] = Field(default_factory=list)
     student_candidates: list[DisambiguationCandidate] = Field(default_factory=list)
-    selection_query: QuerySpec | None = Field(None, exclude_if=lambda value: value is None)
+    selection_query: QuerySpec | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ResultEnvelope(_StrictModel):
@@ -1192,7 +1212,7 @@ class FactBlock(_StrictModel):
     type: Literal["Fact"]
     run: RunRef
     metric: MetricKey | Literal["record_count", "student_count"]
-    group_key: dict[str, str | None] | None = Field(None, min_length=1, max_length=12, exclude_if=lambda v: v is None)
+    group_key: dict[str, str | None] | None = Field(default=None, min_length=1, max_length=12, exclude_if=lambda v: v is None)
     compare_run: RunRef | None = None
     operation: Literal["difference", "ratio"] | None = None
 
@@ -1207,7 +1227,7 @@ class FactBlock(_StrictModel):
 
 
 class LayoutNode(_StrictModel):
-    component: Literal["Column", "Row", "Grid", "Section", "Accordion"]
+    component: Literal["Column", "Row", "Grid", "Section", "Accordion", "Tabs"]
     children: list[AnswerNode] = Field(min_length=1, max_length=64)
     text: AnswerText | None = None
 
@@ -1230,20 +1250,31 @@ class ChartNode(_StrictModel):
     dimension: FieldName | None = None
 
 
-class TableNode(_StrictModel):
-    component: Literal["DataTable"]
+_TableComponent = TypeVar("_TableComponent", bound=Literal["DataTable", "RecordSearch"], default=Literal["DataTable"])
+
+
+class TableNode(_StrictModel, Generic[_TableComponent]):
+    component: _TableComponent
     run: RunRef
     fields: list[FieldName] = Field(min_length=1, max_length=32)
 
 
+class SearchNode(TableNode[Literal["RecordSearch"]]):
+    filters: list[FieldName] = Field(default_factory=list, max_length=8)
+
+
+# The answer error formatter reads the literal directly from the unspecialized model.
+TableNode.model_fields["component"].annotation = Literal["DataTable"]
+
+
 class ResultNode(_StrictModel):
-    component: Literal["Evidence", "Portrait", "Drilldown"]
+    component: Literal["Evidence", "Portrait", "Drilldown", "Filters", "Pagination"]
     run: RunRef
     metric: MetricKey | None = None
 
 
 AnswerNode = Annotated[
-    LayoutNode | TextNode | MetricNode | ChartNode | TableNode | ResultNode,
+    LayoutNode | TextNode | MetricNode | ChartNode | TableNode | SearchNode | ResultNode,
     Field(discriminator="component"),
 ]
 LayoutNode.model_rebuild()
@@ -1287,12 +1318,44 @@ class AgentAnswer(_StrictModel):
         return self
 
 
+class MetricClick(_StrictModel):
+    metric: MetricKey
+
+
+class GroupClick(_StrictModel):
+    group_key: dict[str, str | None] = Field(min_length=1, max_length=12)
+    measure: Literal["record_count", "student_count"]
+
+
+class RemoveFilter(_StrictModel):
+    remove_filter: FieldName
+
+
+class ClearTimeRange(_StrictModel):
+    clear_time_range: Literal[True]
+
+
+class PageChange(_StrictModel):
+    page: int = Field(ge=1, le=500)
+
+
+SurfaceAction = MetricClick | GroupClick | RemoveFilter | ClearTimeRange | PageChange
+
+
+class SurfaceUpdate(_StrictModel):
+    target: Literal["main", "detail"]
+    messages: list[dict[str, Any]]
+    answer: AgentAnswer
+    result: ResultEnvelope
+
+
 class ToolStep(_StrictModel):
     tool: FieldName
     status: Literal["running", "completed", "retry", "clarification", "failed"]
 
 
 class TurnTimelineItem(_StrictModel):
+    messages: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda messages: not messages)
     steps: list[ToolStep] = Field(default_factory=list, exclude_if=lambda steps: not steps)
     id: str
     turn_index: int = Field(ge=1)
@@ -1348,15 +1411,6 @@ def export_schemas() -> dict[str, Any]:
     }
 
 
-class TeacherAgentError(Exception):
-    status_code = 422
-    code = "INVALID_QUERY"
-
-    def __init__(self, message, *, retry_after_seconds=None):
-        super().__init__(message)
-        self.retry_after_seconds = retry_after_seconds
-
-
 class ResourceNotFoundError(TeacherAgentError):
     status_code = 404
     code = "NOT_FOUND"
@@ -1377,32 +1431,13 @@ class IdempotencyConflictError(TeacherAgentError):
     code = "IDEMPOTENCY_CONFLICT"
 
 
-class PlannerUnavailableError(TeacherAgentError):
-    status_code = 503
-    code = "PLANNER_UNAVAILABLE"
-
-
-class PlannerConfigError(TeacherAgentError):
-    status_code = 503
-    code = "PLANNER_CONFIG_ERROR"
-
-
-class PlannerInvalidOutputError(TeacherAgentError):
-    status_code = 502
-    code = "INVALID_PLANNER_OUTPUT"
-
-
-class RetryablePlannerOutputError(PlannerInvalidOutputError):
-    pass
-
-
 class RetryableToolInputError(TeacherAgentError):
     code = "RETRYABLE_TOOL_INPUT"
 
 
 @dataclass(frozen=True, slots=True)
 class TurnBudget:
-    max_queries: int = 5
+    max_queries: int = 8
     max_tool_retries: int = 2
     max_turn_retries: int = 1
 

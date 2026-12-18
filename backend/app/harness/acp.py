@@ -1,6 +1,6 @@
 from contextlib import suppress
 
-from ..teacher_agent.contract import PlannerInvalidOutputError, PlannerUnavailableError
+from .contracts import PlannerInvalidOutputError, PlannerUnavailableError
 from .transport import _object, _require, _text, open_process
 
 

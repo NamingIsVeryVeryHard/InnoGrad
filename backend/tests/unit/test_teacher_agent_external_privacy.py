@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.teacher_agent.answer import history_answer, parse_answer, validate_bindings
+from app.teacher_agent.answer import parse_answer, validate_bindings
 from app.teacher_agent.contract import (
     BreakdownRow, PaperQuerySpec, PlannerInvalidOutputError, ResourceNotFoundError,
     ResultEnvelope, RetryableToolInputError, ScholarshipQuerySpec, TeacherAgentError,
@@ -171,7 +171,7 @@ def test_aggregate_view_suppresses_detail_and_ui_metadata(portrait):
         agent_tool_view(ResultEnvelope(status="clarification_needed", clarification={"message": "请选择学生"}))
 
 
-def test_history_rebinds_only_facts_and_data_nodes(portrait):
+def test_layout_rejects_unavailable_portrait_sources_and_row_fields(portrait):
     literal = "仅即时回答可见的 2026 年解读"
     fact = {"type": "Fact", "run": "r1", "metric": "paper_record_count"}
     nodes = [
@@ -189,13 +189,9 @@ def test_history_rebinds_only_facts_and_data_nodes(portrait):
         ]}],
     }), [portrait])
     assert answer.blocks[0].text == answer.blocks[1].text == literal
-    saved = history_answer(answer)
-    assert saved == {"kind": "answer", "blocks": [fact], "surfaces": [{"component": "Section", "children": nodes}]}
-    replay = parse_answer(json.dumps(saved), [portrait])
-    assert history_answer(replay) == saved
     for missing in [{"portrait": None}, {"sources": []}, {"items": []}]:
         with pytest.raises(ValueError):
-            validate_bindings(replay, [portrait.model_copy(update=missing)])
+            validate_bindings(answer, [portrait.model_copy(update=missing)])
 
 
 @pytest.mark.parametrize("field", [
@@ -208,11 +204,10 @@ def test_table_cannot_fetch_nested_or_unknown_values(portrait, field):
 
 
 @pytest.mark.parametrize("kind", ["answer", "clarification", "unsupported"])
-def test_text_is_ephemeral_and_does_not_undergo_semantic_rewriting(kind):
+def test_answer_parser_preserves_literal_text(kind):
     text = "2026 年 12 条记录？[r9]\\n需要核实。"
     answer = parse_answer(json.dumps({"kind": kind, "blocks": [{"type": "Text", "text": text}]}), [])
     assert answer.blocks[0].text == text
-    assert history_answer(answer) is None
 
 
 @pytest.mark.parametrize("payload", [

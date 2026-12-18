@@ -28,14 +28,27 @@ const answerSchema = z.strictObject({
   blocks: z.array(block).max(64).default([]),
   surfaces: z.array(z.unknown()).max(8).default([]),
 });
-export const layouts = ["Column", "Row", "Grid", "Section", "Accordion"];
+export const layouts = [
+  "Column",
+  "Row",
+  "Grid",
+  "Section",
+  "Accordion",
+  "Tabs",
+];
 export const literals = ["Heading", "Text", "Followup"];
 export const chartTypes = {
   BarChart: "bar",
   LineChart: "line",
   DonutChart: "doughnut",
 };
-export const resultViews = ["Evidence", "Portrait", "Drilldown"];
+export const resultViews = [
+  "Evidence",
+  "Portrait",
+  "Drilldown",
+  "Filters",
+  "Pagination",
+];
 const nodeSchema = z.discriminatedUnion("component", [
   z.strictObject({
     component: z.enum(layouts),
@@ -54,6 +67,12 @@ const nodeSchema = z.discriminatedUnion("component", [
     component: z.literal("DataTable"),
     run,
     fields: z.array(field).min(1).max(32),
+  }),
+  z.strictObject({
+    component: z.literal("RecordSearch"),
+    run,
+    fields: z.array(field).min(1).max(32),
+    filters: z.array(field).max(8).default([]),
   }),
   z.strictObject({
     component: z.enum(resultViews),
@@ -88,7 +107,17 @@ function visibleColumn(key) {
   );
 }
 
-function tableRows({ items, summary }, fields) {
+export function groupAction(row, measure) {
+  return row.drilldown_patch && row[measure]
+    ? { group_key: row.group_key, measure }
+    : null;
+}
+
+export function metricAction(card) {
+  return card.drilldown_patch ? { metric: card.key } : null;
+}
+
+export function tableRows({ items, summary }, fields) {
   const groups = summary.breakdown;
   check(new Set(fields).size === fields.length && fields.every(visibleColumn));
   if (
@@ -103,8 +132,11 @@ function tableRows({ items, summary }, fields) {
   ) {
     return groups.map((row) => ({
       ...row.group_key,
+      group_key: row.group_key,
+      groupLabel: Object.values(row.group_key).map(formatValue).join(" / "),
       record_count: row.record_count,
       student_count: row.student_count,
+      drilldown_patch: row.drilldown_patch,
     }));
   }
   const rows = items?.map((item) =>
@@ -138,6 +170,7 @@ export function bindAnswer(raw, runIds, results) {
     check(id && result?.status === "ok");
     return result;
   }
+  const evidenceRuns = new Set();
   let remaining = 64;
   let characters = 12000;
   function bindNode(rawNode, depth) {
@@ -152,7 +185,14 @@ export function bindAnswer(raw, runIds, results) {
     if (node.metric) node.card = metricFor(result, node.metric);
     if (node.component === "Drilldown") check(node.card?.drilldown_patch);
     if (node.component === "Portrait") check(result.portrait);
-    if (node.component === "Evidence") check(result.sources?.length);
+    if (node.component === "Evidence") {
+      check(result.sources?.length);
+      evidenceRuns.add(node.run);
+    }
+    if (node.component === "RecordSearch") {
+      check(node.filters.every((key) => node.fields.includes(key)));
+      node.rows = tableRows({ items: result.items, summary: {} }, node.fields);
+    }
     if (node.component === "DataTable")
       node.rows = tableRows(result, node.fields);
     if (node.measure) {
@@ -211,7 +251,12 @@ export function bindAnswer(raw, runIds, results) {
       b.card = {
         label: label + (people ? "人数" : "记录数"),
         value: matches[0][b.metric],
-        unit: people ? "人" : "条",
+        unit: people
+          ? "人"
+          : result.applied_query?.domain === "scholarship"
+            ? "份"
+            : "条",
+        action: groupAction(matches[0], b.metric),
       };
       continue;
     }
@@ -225,5 +270,5 @@ export function bindAnswer(raw, runIds, results) {
   for (const node of answer.surfaces)
     answer.blocks.push({ type: "UI", node: bindNode(node, 1) });
   check(characters >= 0);
-  return answer;
+  return { ...answer, evidenceRuns };
 }

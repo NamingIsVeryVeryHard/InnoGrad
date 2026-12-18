@@ -10,6 +10,7 @@
 - {id: terminal-pwsh, disabled: true}
 - {id: pty, disabled: true}
 - {id: tool-fs, disabled: true}
+- {id: tool-working-directory, disabled: true}
 - {id: working-directory-context, disabled: true}
 - {id: mcp-resources, disabled: true}
 - insert:

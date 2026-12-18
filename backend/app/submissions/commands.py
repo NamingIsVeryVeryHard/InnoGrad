@@ -3,12 +3,13 @@
 import hashlib
 import json
 import os
+from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..access import can_read, relation
-from ..model_client.requests import job_config
+from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
 from ..assessments.rules import ASSESSMENT_KINDS, final_result
 from ..db import (
     AIJob,
@@ -727,7 +728,7 @@ def decide(session, actor, submission_id, expected_lock, version_id, outcome, op
         latest = session.scalar(latest_review_job(sub.id, version_id))
         if not latest or assess(latest)[0] != "exception":
             raise CommandError(
-                409, "只有 Agent 发现异常、无法判断或执行失败的任务需要机构处理"
+                409, "只有 Agent 发现执行故障或需机构核验的异常任务需要机构处理"
             )
     decision = _record_decision(
         session,
@@ -808,21 +809,31 @@ def _record_decision(
         session.add(
             Outbox(kind="review.approved", aggregate_id=sub.id, payload=payload)
         )
-    action = "agent.review_approved" if job_id is not None else f"review.{outcome}"
+    action = f"agent.review_{outcome}" if job_id is not None else f"review.{outcome}"
     session.add(
         Audit(actor_id=actor_id, action=audit_action or action, object_id=version_id)
     )
     return decision
 
 
-def apply_auto_decision(session, job):
-    from .review import assess
+def _agent_authorization_valid(session: Any, sub: Submission) -> bool:
+    student = session.get(User, sub.student_id)
+    reviewer = session.get(User, sub.reviewer_id)
+    return bool(
+        student
+        and student.enabled
+        and reviewer
+        and reviewer.enabled
+        and relation(session, sub.reviewer_id, sub.student_id)
+    )
+
+
+def apply_auto_decision(session: Any, job: Any) -> None:
+    from .review import assess, student_return_opinion
 
     sub = session.get(Submission, job.submission_id)
     if sub and annual.enabled(sub, job.input_pack["snapshot"], job):
         apply_annual_result(session, sub, job)
-        return
-    if job.config.get("workflow") != "agent":
         return
     if (
         not sub
@@ -836,21 +847,42 @@ def apply_auto_decision(session, job):
     )
     if latest != job.id:
         return
+    if job.config.get("mode") not in SEMANTIC_REVIEW_MODES:
+        return
     outcome, reason = assess(job)
-    job.result = {**(job.result or {}), "routing": {"state": outcome, "reason": reason}}
+    base_result: dict[str, Any] = job.result or {}
+    if outcome == "student_action_required":
+        if not _agent_authorization_valid(session, sub):
+            job.result = {
+                **base_result,
+                "routing": {
+                    "state": "exception",
+                    "reason": "账号或指导授权已变化，需机构核验",
+                },
+            }
+            return
+        job.result = {
+            **base_result,
+            "routing": {"state": outcome, "reason": reason},
+        }
+        _record_decision(
+            session,
+            sub,
+            sub.lock_version,
+            job.version_id,
+            "returned",
+            student_return_opinion(job),
+            job_id=job.id,
+        )
+        return
+    if job.config.get("workflow") != "agent":
+        return
+    job.result = {**base_result, "routing": {"state": outcome, "reason": reason}}
     if outcome != "passed":
         return
-    student = session.get(User, sub.student_id)
-    reviewer = session.get(User, sub.reviewer_id)
-    if (
-        not student
-        or not student.enabled
-        or not reviewer
-        or not reviewer.enabled
-        or not relation(session, sub.reviewer_id, sub.student_id)
-    ):
+    if not _agent_authorization_valid(session, sub):
         job.result = {
-            **job.result,
+            **base_result,
             "routing": {
                 "state": "exception",
                 "reason": "账号或指导授权已变化，需机构核验",

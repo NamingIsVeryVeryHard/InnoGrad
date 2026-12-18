@@ -1,10 +1,15 @@
 import json
 import os
 import sys
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from time import monotonic, sleep
+from unittest.mock import Mock
 
 import pytest
+from fastapi import FastAPI
+from httpx import Client, Response
 
 import test_workflow
 from app.db import Supervision
@@ -14,10 +19,12 @@ from test_workflow import post
 
 env = test_workflow.env
 ROOT = "/api/v1/teacher-agent/conversations"
+WorkflowEnv = tuple[FastAPI, dict[str, Client], dict[str, str]]
+Rpc = tuple[dict[str, Client], Path]
 
 
 @pytest.fixture
-def rpc(env, tmp_path, monkeypatch):
+def rpc(env: WorkflowEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rpc]:
     app, clients, _ = env
     executable = tmp_path / "pi"
     log = tmp_path / "commands"
@@ -52,8 +59,7 @@ def save_session():
             print(json.dumps(dict(type='message', id=key, parentId=parent, timestamp=timestamp, message=message)), file=f)
             parent = key
 
-def answer():
-    text = json.dumps(dict(blocks=[dict(type='Text', text='已收到')]))
+def answer(text='已收到'):
     message = dict(role='assistant', model='model', provider='innograd', stopReason='stop',
                    api='openai-completions', timestamp=int(time.time()*1000),
                    content=[dict(type='text', text=text)])
@@ -90,16 +96,18 @@ for line in sys.stdin:
     elif cmd == 'prompt':
         reply(disposition='started')
         send(type='agent_start')
-        if json.loads(body['message'].splitlines()[-1])['user_message'] == '流式回答':
-            for kind, delta in [('thinking_delta', 'PRIVATE_TRACE'), ('text_delta', '{"blocks":[{"type":"Text","text":"已收到')]:
-                send(type='message_update', assistantMessageEvent={'type':kind,'delta':delta})
-                if kind == 'thinking_delta':
-                    time.sleep(0.4)
-            time.sleep(0.65)
-            send(type='message_update', assistantMessageEvent={'type':'text_delta','delta':'你的问题"}]}'})
+        question = json.loads(body['message'].splitlines()[-1])['user_message']
+        if question == '流式回答':
+            first = '已收到'
+            tail = '你的问题<a2ui>\nroot = Heading("回复确认")\n</a2ui>'
+            send(type='message_update', assistantMessageEvent=dict(type='thinking_delta', delta='PRIVATE_TRACE'))
             time.sleep(0.4)
-            answer()
-        elif json.loads(body['message'].splitlines()[-1])['user_message'] != '等待控制':
+            send(type='message_update', assistantMessageEvent=dict(type='text_delta', delta=first))
+            time.sleep(0.65)
+            send(type='message_update', assistantMessageEvent=dict(type='text_delta', delta=tail))
+            time.sleep(0.4)
+            answer(first + tail)
+        elif question != '等待控制':
             answer()
 ''')
     executable.chmod(0o700)
@@ -112,11 +120,11 @@ for line in sys.stdin:
     yield clients, log
 
 
-def ask(client, url, key, message):
+def ask(client: Client, url: str, key: str, message: str) -> Response:
     return post(client, url, {"input": {"mode": "natural_language", "message": message}}, key)
 
 
-def test_stream_shows_only_public_answer_before_commit_and_resumes_at_same_event(rpc):
+def test_stream_shows_only_public_answer_before_commit_and_resumes_at_same_event(rpc: Rpc) -> None:
     clients, log = rpc
     teacher = clients["teacher"]
     url = f"{ROOT}/{post(teacher, ROOT, {}).json()['id']}/turns"
@@ -132,24 +140,78 @@ def test_stream_shows_only_public_answer_before_commit_and_resumes_at_same_event
             state = teacher.get(endpoint).json()
         assert state["preview"] == {"phase": "reasoning", "text": ""}
         assert "PRIVATE_TRACE" not in str(state)
-        while not state.get("preview", {}).get("text") and not job.done() and monotonic() < deadline:
+        while not state.get("preview", {}).get("surface") and not job.done() and monotonic() < deadline:
             sleep(0.025)
             state = teacher.get(endpoint).json()
-        assert state["preview"] == {"phase": "writing", "text": "已收到"}
+        preview = state["preview"]
+        assert preview["phase"] == "writing" and preview["text"] == ""
+        draft, = preview["surface"]["messages"]
+        assert draft["createSurface"]["components"] == [{"id": "root", "component": "Text", "text": "已收到"}]
         assert not job.done()
         assert clients["manager"].get(endpoint + "/events").status_code == 404
         response = teacher.get(endpoint + "/events", headers={"Last-Event-ID": str(state["seq"])})
-        assert job.result(timeout=3).json()["turn"]["answer"]["blocks"][0]["text"] == "已收到"
+        submitted = job.result(timeout=3)
+        assert submitted.status_code == 200, submitted.text
+        prose, heading = submitted.json()["turn"]["messages"]
+        assert prose["createSurface"]["components"] == [{"id": "root", "component": "Text", "text": "已收到你的问题"}]
+        assert heading["createSurface"]["components"] == [{"id": "root", "component": "Heading", "text": "回复确认"}]
     frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-    texts = [f["preview"]["text"] for f in frames if f.get("preview")]
-    assert "已收到" in texts and "已收到你的问题" in texts
+    assert frames[0]["seq"] == state["seq"] and frames[0]["preview"] == preview
+    assert frames[1]["seq"] == state["seq"]
+    assert frames[1]["preview"]["delta"] == {"start": 1, "appendText": "你的问题", "messages": [heading]}
     assert frames[-1]["status"] == "finished" and "preview" not in frames[-1]
-    assert "PRIVATE_TRACE" not in response.text and "blocks" not in response.text
-    assert "已收到" not in teacher.get(endpoint + "/events").text
+    assert all(secret not in response.text for secret in ("PRIVATE_TRACE", "blocks", "<a2ui>"))
+    assert '"preview"' not in teacher.get(endpoint + "/events").text
+
+
+def test_native_sse_diffs_only_within_one_connection(
+    rpc: tuple[dict[str, Client], Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    teacher = rpc[0]["teacher"]
+    endpoint = f"{ROOT}/chat/turns/live/runtime/events"
+
+    def prose(text: str) -> dict[str, object]:
+        return {"version": "1.0", "createSurface": {
+            "surfaceId": "part-1", "components": [{"id": "root", "component": "Text", "text": text}],
+        }}
+
+    def snapshot(*messages: dict[str, object], item: str = "bound data") -> dict[str, object]:
+        return {"seq": 3, "status": "running", "preview": {
+            "phase": "writing", "text": "",
+            "surface": {"messages": list(messages), "bindings": [{"items": [item]}]},
+        }}
+
+    first = snapshot(prose("draft"))
+    extended = snapshot(prose("draft continued"))
+    chart: dict[str, object] = {"version": "1.0", "createSurface": {"surfaceId": "part-2"}}
+    complete = snapshot(prose("draft continued"), chart)
+    revision = snapshot(prose("replacement"))
+    rebound = snapshot(prose("replacement"), item="updated")
+    final = {"seq": 4, "status": "finished"}
+    events = Mock(side_effect=[
+        ([first], "running"),
+        ([first], "running"),
+        ([extended], "running"),
+        ([complete], "running"),
+        ([revision], "running"),
+        ([rebound], "running"),
+        ([final], "finished"),
+        ([complete, final], "finished"),
+    ])
+    monkeypatch.setattr("app.teacher_agent.api._events", events)
+    response = teacher.get(endpoint)
+    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert response.text.count("bound data") == response.text.count("draft") == 1
+    assert len(frames) == 6 and frames[0] == first and frames[-2:] == [rebound, final]
+    assert frames[1]["preview"]["delta"] == {"start": 1, "appendText": " continued", "messages": []}
+    assert frames[2]["preview"]["delta"] == {"start": 1, "messages": [chart]}
+    assert frames[3]["preview"]["delta"] == {"start": 0, "messages": [prose("replacement")]}
+    resumed = teacher.get(endpoint, headers={"Last-Event-ID": "3"})
+    assert [json.loads(line[6:]) for line in resumed.text.splitlines() if line.startswith("data: ")] == [complete, final]
 
 
 @pytest.mark.parametrize("action", ["steer", "stop"])
-def test_rpc_controls_are_bound_to_teacher_conversation_and_turn(rpc, action):
+def test_rpc_controls_are_bound_to_teacher_conversation_and_turn(rpc: Rpc, action: str) -> None:
     clients, log = rpc
     teacher = clients["teacher"]
     url = f"{ROOT}/{post(teacher, ROOT, {}).json()['id']}/turns"
@@ -177,7 +239,7 @@ def test_rpc_controls_are_bound_to_teacher_conversation_and_turn(rpc, action):
     frames = [json.loads(line[6:]) for line in events_response.text.splitlines() if line.startswith("data: ")]
     assert frames[-1]["status"] == expected
     assert [f["seq"] for f in frames] == list(range(3, frames[-1]["seq"] + 1))
-    assert "等待控制" not in events_response.text and "补充要求" not in events_response.text
+    assert all(message not in str(frames) for message in ("等待控制", "补充要求"))
     assert teacher.get(ROOT.removesuffix("/conversations") + "/harness").json()["runs"][0]["status"] == expected
     events = [json.loads(line) for line in log.read_text().splitlines()]
     if action == "stop":
@@ -187,9 +249,13 @@ def test_rpc_controls_are_bound_to_teacher_conversation_and_turn(rpc, action):
         assert not teacher.get(url.removesuffix("/turns")).json()["turns"]
     else:
         assert response.status_code == 200, response.text
-        assert "补充要求" in response.json()["turn"]["user_message"]
+        turn = response.json()["turn"]
+        assert "补充要求" in turn["user_message"]
+        prose, = turn["messages"]
+        assert prose["createSurface"]["components"] == [{"id": "root", "component": "Text", "text": "已收到"}]
         assert [e["command"] for e in events] == ["prompt", "steer"]
-        assert ask(teacher, url, "turn", "等待控制").json()["turn"]["id"] == response.json()["turn"]["id"]
+        replay = ask(teacher, url, "turn", "等待控制").json()["turn"]
+        assert replay["id"] == turn["id"] and replay["messages"] == turn["messages"]
         assert ask(teacher, url, "second", "继续").status_code == 200
         other = f"{ROOT}/{post(teacher, ROOT, {}).json()['id']}/turns"
         assert ask(teacher, other, "other", "你好").status_code == 200
@@ -199,7 +265,7 @@ def test_rpc_controls_are_bound_to_teacher_conversation_and_turn(rpc, action):
         assert len({event["grant"] for event in (first, second, third)}) == 3
 
 
-def test_control_after_scope_change_cannot_read_or_append(rpc, env):
+def test_control_after_scope_change_cannot_read_or_append(rpc: Rpc, env: WorkflowEnv) -> None:
     app, clients, _ = env
     teacher = clients["teacher"]
     conversation = post(teacher, ROOT, {}).json()["id"]
@@ -215,17 +281,18 @@ def test_control_after_scope_change_cannot_read_or_append(rpc, env):
         control.start()
         engine.active_turns.heartbeat()
         control.update("steer", "原追加内容")
-        control.stream_text('{"blocks":[{"type":"Text","text":"未提交的正文')
-        assert teacher.get(path).json()["preview"]["text"] == "未提交的正文"
+        control.stream_text("未提交的正文")
+        prose, = teacher.get(path).json()["preview"]["surface"]["messages"]
+        assert prose["createSurface"]["components"] == [{"id": "root", "component": "Text", "text": "未提交的正文"}]
         with app.state.sessions.begin() as session:
             for row in session.scalars(select(Supervision)):
                 session.delete(row)
         for url in (path, path + "/events?after=2"):
             response = teacher.get(url)
             assert response.status_code == 404
-            assert "未提交的正文" not in response.text
+            assert "未提交的正文" not in str(response.json())
         for body in ({"action": "stop"}, {"action": "steer", "message": "新指令"}):
             response = teacher.post(path, json=body)
             assert response.status_code == 404
-            assert "原追加内容" not in response.text
+            assert "原追加内容" not in str(response.json())
         assert control.steering == ["原追加内容"] and not control.cancelled.is_set()

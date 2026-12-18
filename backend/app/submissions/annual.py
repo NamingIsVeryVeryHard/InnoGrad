@@ -1,5 +1,7 @@
 """年度报告的版本内疑点、分流和权限投影。"""
 
+from typing import Any
+
 from sqlalchemy import and_, or_, select
 
 from ..db import AIJob, AnnualReview, Submission, Version
@@ -379,7 +381,7 @@ def projection(user, sub, version, review, job):
     }
 
 
-def queue_fields(review):
+def queue_fields(review: Any) -> dict[str, Any]:
     state = review["state"]
     labels = {
         "reviewing": "系统审核中",
@@ -393,6 +395,7 @@ def queue_fields(review):
     }
     return {
         "institution_required": state == "disputed" and review["can_decide"],
+        "student_action_required": state in ("needs_evidence", "returned"),
         "outcome": {
             "state": state,
             "label": labels.get(state, state),
