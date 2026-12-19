@@ -1,3 +1,4 @@
+from typing import Any
 import json
 import os
 import asyncio
@@ -104,7 +105,7 @@ def test_assessment_uses_single_semantic_pipeline(monkeypatch):
     from app.submissions import review
     monkeypatch.setattr(review, "invoke_model", lambda *a: pytest.fail("must not call generic model first"))
     monkeypatch.setattr(assessment_agent, "suggest", lambda *a: {"total": 70, "facts": []})
-    pack = {"files": [], "snapshot": {"form": {"title": "测试", "summary": "测试", "plan": "测试"}, "requirements": annual_requirements()}}
+    pack: dict[str, Any] = {"files": [], "snapshot": {"form": {"title": "测试", "summary": "测试", "plan": "测试"}, "requirements": annual_requirements()}}
     result = review.analyze(pack, config(), ".")
     assert result["assessment"]["model"] == "test-model"
     assert result["automatic_approval"] is False
@@ -165,7 +166,7 @@ def test_structure_repair_shares_deadline(monkeypatch):
     def request(config, *args):
         deadlines.append(config["_deadline"])
         return {} if len(deadlines) == 1 else {"ok": True}
-    def validate(value):
+    def validate(value: dict[str, bool]) -> dict[str, bool]:
         if "ok" not in value:
             raise ValueError("bad structure")
         return value

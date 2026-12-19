@@ -16,7 +16,9 @@ before(async () => {
       ".venv",
       process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
     );
-  server = spawn(python, ["tests/assessment_browser_server.py"], {
+  const fixture = path.join(__dirname, "task_references_server.py");
+  const build = path.resolve(__dirname, "../../dist");
+  server = spawn(python, [fixture, build], {
     cwd: backend,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -95,7 +97,12 @@ async function createTask(page, kind) {
     .fill(kind === "scholarship" ? "合成奖学金评审" : "合成中期考核");
   await form.locator("[name=deadline]").fill("2099-12-31");
   await form.locator("[name=rule_id]").selectOption(kind + "-1");
-  await form.locator("[name=student_ids]").first().check();
+  await form.getByLabel(/演示学生一/).check();
+  if (kind === "scholarship") {
+    await form.locator("[name=period]").fill("2026");
+    await form.locator("[name=reference_start]").fill("2026-01-01");
+    await form.locator("[name=reference_end]").fill("2026-12-31");
+  }
   const response = page.waitForResponse(
     (r) =>
       r.url().endsWith("/cultivation-tasks") && r.request().method() === "POST",
@@ -144,20 +151,20 @@ test(
           .locator("#assessment-base [name=plan]")
           .fill("完成对照实验与论文投稿");
       } else {
-        await student.locator("#add-assessment-paper").click();
-        await student
-          .locator("[data-paper] [name=title]")
-          .fill("Synthetic accepted paper");
-        await student
-          .locator("[data-paper] [name=grade]")
-          .selectOption("CCF-A");
-        await student
-          .locator("[data-paper] [name=status]")
-          .selectOption("accepted");
-        await student.locator("[data-paper] [name=role]").selectOption("first");
-        await student
-          .locator("[data-paper] [name=affiliation]")
-          .selectOption("ecnu");
+        const references = student.locator("#assessment-references");
+        await references.getByRole("checkbox", { name: /合成论文甲/ }).check();
+        await references
+          .getByRole("checkbox", { name: /合成论文乙/ })
+          .uncheck();
+        for (const title of ["合成论文甲", "合成论文乙", "往年论文"]) {
+          await student.locator("#add-assessment-paper").click();
+          const paper = student.locator("[data-paper]").last();
+          await paper.locator("[name=title]").fill(title);
+          await paper.locator("[name=grade]").selectOption("CCF-A");
+          await paper.locator("[name=status]").selectOption("published");
+          await paper.locator("[name=role]").selectOption("first");
+          await paper.locator("[name=affiliation]").selectOption("ecnu");
+        }
       }
       await student.locator("#assessment-upload").setInputFiles({
         name: "synthetic.pdf",
@@ -234,6 +241,15 @@ test(
             .locator("#assessment-confirm [name=papers]")
             .inputValue(),
           "12",
+        );
+        const details = teacher.locator("#dialog tr").filter({
+          hasText: /合成论文甲|合成论文乙|往年论文/,
+        });
+        assert.deepEqual(
+          await details
+            .locator("td:first-child, td:nth-child(2)")
+            .allTextContents(),
+          ["合成论文甲", "12"],
         );
       } else {
         assert.equal(

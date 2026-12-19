@@ -99,7 +99,9 @@ def _verified(evidence, blocks, *, exact=False):
     return False
 
 
-def validate_evidence(checks, blocks, *, exact=False):
+def validate_evidence(
+    checks: Sequence[Check], blocks: Sequence[Mapping[str, Any]], *, exact: bool = False
+) -> None:
     for check in checks:
         for evidence in check.evidence:
             if not _verified(evidence, blocks, exact=exact):
@@ -361,7 +363,7 @@ def invoke_model(config, payload, *, annual_files=None):
     elif config["mode"] in ("pi", "dsh"):
         instruction += "证据只填原文行的 source_id，由服务器回填原句和位置。输出单个 JSON 对象。解释直接说明差异，避免在字符串里使用引号。"
     result = request_submission_review(config, instruction, payload)
-    blocks = payload["blocks"]
+    blocks = cast(list[dict[str, Any]], payload["blocks"])
     block_file_ids = {block["file_id"] for block in blocks}
     sources = {block["source_id"]: block for block in blocks if "source_id" in block}
     parsed = (_SourceAgentResult if annual or sources else AgentResult).model_validate(
@@ -370,7 +372,7 @@ def invoke_model(config, payload, *, annual_files=None):
     clarifications = {
         item["rule_id"]: item for item in payload.get("clarifications", [])
     }
-    checks = []
+    checks: list[Check] = []
     for raw_check in parsed.checks:
         verified = []
         for evidence in raw_check.evidence:
@@ -773,7 +775,8 @@ def analyze(pack, config, root, progress=None):
     annual_files = (
         {meta["id"]: meta["sha256"] for meta in pack["files"]} if annual else None
     )
-    blocks, limitations = [], []
+    blocks: list[dict[str, Any]] = []
+    limitations = []
     ocr_deadline = time.monotonic() + OCR_BUDGET_SECONDS
     for meta in pack["files"]:
         try:
@@ -791,7 +794,7 @@ def analyze(pack, config, root, progress=None):
                     ocr_timeout=max(0, ocr_deadline - time.monotonic()),
                     progress=progress,
                 )
-            blocks.extend(extracted)
+            blocks.extend(cast(list[dict[str, Any]], extracted))
             limitations.extend(f"{meta['name']}: {p}" for p in problems)
         except Exception:
             limitations.append(f"{meta['name']}: 解析失败，需人工核对")
@@ -952,7 +955,7 @@ def analyze(pack, config, root, progress=None):
             else "冻结表单的配置必填项齐全，事实真实性仍需复核",
         ).model_dump()
     )
-    result = {
+    result: dict[str, Any] = {
         "schema_version": "1.0",
         "mode": config["mode"],
         "checks": checks,

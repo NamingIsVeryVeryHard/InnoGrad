@@ -1151,6 +1151,45 @@
         }
       }
     },
+    "/api/v1/submissions/{ident}/reference-options": {
+      "get": {
+        "summary": "Reference Options",
+        "operationId": "reference_options_api_v1_submissions__ident__reference_options_get",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferenceOptions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/submissions/{ident}/draft": {
       "patch": {
         "summary": "Draft",
@@ -2133,7 +2172,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Assessment Api V1 Submissions  Ident  Assessment Get"
+                }
               }
             }
           },
@@ -2178,7 +2221,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Api V1 Submissions  Ident  Assessment Post"
+                }
               }
             }
           },
@@ -2232,6 +2279,57 @@
         }
       }
     },
+    "/api/v1/assessment-tasks/{task_id}/confirm-batch": {
+      "post": {
+        "summary": "Confirm Task Batch",
+        "operationId": "confirm_task_batch_api_v1_assessment_tasks__task_id__confirm_batch_post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchConfirmInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Task Batch Api V1 Assessment Tasks  Task Id  Confirm Batch Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assessment-tasks/{task_id}/export": {
       "get": {
         "summary": "Export",
@@ -2253,6 +2351,145 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/submissions/{ident}/assessment/appeal": {
+      "get": {
+        "summary": "Get Appeals",
+        "operationId": "get_appeals_api_v1_submissions__ident__assessment_appeal_get",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppealView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Appeal",
+        "operationId": "create_appeal_api_v1_submissions__ident__assessment_appeal_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppealInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Appeal Api V1 Submissions  Ident  Assessment Appeal Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/submissions/{ident}/assessment/appeal/resolve": {
+      "post": {
+        "summary": "Resolve Appeal",
+        "operationId": "resolve_appeal_api_v1_submissions__ident__assessment_appeal_resolve_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveAppealInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Resolve Appeal Api V1 Submissions  Ident  Assessment Appeal Resolve Post"
+                }
               }
             }
           },
@@ -3788,6 +4025,147 @@
         ],
         "title": "Appeal"
       },
+      "AppealInput": {
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version_id",
+          "expected_lock_version",
+          "reason"
+        ],
+        "title": "AppealInput"
+      },
+      "AppealRecord": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "version_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Number"
+          },
+          "is_current_version": {
+            "type": "boolean",
+            "title": "Is Current Version"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "response": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response"
+          },
+          "original_result": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Original Result"
+          },
+          "updated_result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated Result"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version_id",
+          "version_number",
+          "is_current_version",
+          "reason",
+          "response",
+          "original_result",
+          "updated_result",
+          "created_at"
+        ],
+        "title": "AppealRecord"
+      },
+      "AppealView": {
+        "properties": {
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          },
+          "can_appeal": {
+            "type": "boolean",
+            "title": "Can Appeal"
+          },
+          "can_resolve": {
+            "type": "boolean",
+            "title": "Can Resolve"
+          },
+          "appeals": {
+            "items": {
+              "$ref": "#/components/schemas/AppealRecord"
+            },
+            "type": "array",
+            "title": "Appeals"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version_id",
+          "can_appeal",
+          "can_resolve",
+          "appeals"
+        ],
+        "title": "AppealView"
+      },
       "ApplicationStatusFilter": {
         "properties": {
           "field": {
@@ -3927,6 +4305,68 @@
           "value"
         ],
         "title": "AwardNameFilter"
+      },
+      "BatchConfirmInput": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchConfirmItem"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Items"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "note"
+        ],
+        "title": "BatchConfirmInput"
+      },
+      "BatchConfirmItem": {
+        "properties": {
+          "submission_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Submission Id"
+          },
+          "version_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version Id"
+          },
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          },
+          "suggestion_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Suggestion Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "submission_id",
+          "version_id",
+          "expected_lock_version",
+          "suggestion_id"
+        ],
+        "title": "BatchConfirmItem"
       },
       "Body_upload_api_v1_submissions__ident__files_post": {
         "properties": {
@@ -7318,6 +7758,115 @@
         ],
         "title": "Reassign"
       },
+      "ReferenceOptions": {
+        "properties": {
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kinds"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "eligible": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceRow"
+            },
+            "type": "array",
+            "title": "Eligible"
+          },
+          "corrections": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceRow"
+            },
+            "type": "array",
+            "title": "Corrections"
+          },
+          "selected_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kinds",
+          "start",
+          "end",
+          "eligible",
+          "corrections",
+          "selected_ids"
+        ],
+        "title": "ReferenceOptions"
+      },
+      "ReferenceRow": {
+        "properties": {
+          "submission_id": {
+            "type": "string",
+            "title": "Submission Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "submission_id",
+          "kind",
+          "title",
+          "version_id",
+          "version_number",
+          "date"
+        ],
+        "title": "ReferenceRow"
+      },
       "RegistrationNumberFilter": {
         "properties": {
           "field": {
@@ -7453,6 +8002,67 @@
           "title"
         ],
         "title": "RenameSession"
+      },
+      "ResolveAppealInput": {
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          },
+          "appeal_id": {
+            "type": "string",
+            "title": "Appeal Id"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Note"
+          },
+          "scores": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scores"
+          },
+          "dimensions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DimensionInput"
+                },
+                "type": "array",
+                "maxItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dimensions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version_id",
+          "expected_lock_version",
+          "appeal_id",
+          "note"
+        ],
+        "title": "ResolveAppealInput"
       },
       "ResultEnvelope": {
         "properties": {
@@ -9586,6 +10196,51 @@
               }
             ],
             "title": "Required Credits"
+          },
+          "reference_kinds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "paper",
+                    "software_copyright",
+                    "research_project",
+                    "competition",
+                    "exchange"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 5,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Kinds"
+          },
+          "reference_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Start"
+          },
+          "reference_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference End"
           }
         },
         "additionalProperties": false,

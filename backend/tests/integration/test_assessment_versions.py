@@ -4,11 +4,14 @@ import csv
 import io
 from concurrent.futures import ThreadPoolExecutor
 
-from app.db import AssessmentReview, Decision, Supervision, Task
-from app.worker import drain, process_exports, run_ai
 from sqlalchemy import select
 from test_assessments import confirm_body, make_task, paper, scholarship, submit
+from test_task_references import achievements, assessments, workflow
+from test_teacher_agent_conversations import AppEnv
 from test_workflow import post, submitted
+
+from app.db import AssessmentReview, Decision, Supervision, Task
+from app.worker import drain, process_exports, run_ai
 
 
 def test_effective_scholarship_score_during_correction_and_revocation(app_env):
@@ -198,3 +201,50 @@ def test_scholarship_submission_freezes_archived_achievement_reference(app_env):
     assert reference["version_id"] == achievement["version_id"]
     assert reference["recognition"] == "archived"
     assert reference["form"]["title"] == "测试论文"
+
+
+def test_project_only_batch_preserves_unscored_scholarship_claims(
+    app_env: AppEnv,
+) -> None:
+    teacher = app_env[1]["teacher"]
+    task = assessments.make_task(
+        app_env, "scholarship", reference_kinds=["research_project"]
+    )
+    form = assessments.scholarship(
+        papers=[assessments.paper()], patent_preliminary=2, patent_application_only=1
+    )
+    sid, _, _ = assessments.submit(app_env, task, "scholarship", form=form)
+    url = f"/api/v1/submissions/{sid}"
+    scores = teacher.get(url + "/assessment").json()["suggestion"]["scores"]
+    assert scores["papers"] == 0
+    assert scores["patents"] == 0
+    snapshot = teacher.get(url).json()["versions"][0]["snapshot"]
+    saved = snapshot["form"]
+    assert [item["title"] for item in saved["papers"]] == ["Synthetic Paper"]
+    assert saved["patent_preliminary"] == 2
+    assert saved["patent_application_only"] == 1
+    scoring = snapshot["scoring_form"]
+    assert scoring["papers"] == []
+    assert scoring["patent_preliminary"] == 0
+    assert scoring["patent_application_only"] == 0
+
+
+def test_date_only_batch_scores_duplicate_paper_reference_once(app_env: AppEnv) -> None:
+    sid, _, _, receipt = workflow.submitted(app_env)
+    achievements.archive(app_env, sid, receipt)
+    task = assessments.make_task(
+        app_env, "scholarship", reference_start="2026-10-01", reference_end="2026-10-31"
+    )
+    declared = {**assessments.paper(), "title": "测试论文", "status": "revision"}
+    application, _, _ = assessments.submit(
+        app_env,
+        task,
+        "scholarship",
+        form=assessments.scholarship(papers=[declared]),
+        reference_ids=[sid, sid],
+    )
+    url = f"/api/v1/submissions/{application}/assessment"
+    suggestion = app_env[1]["teacher"].get(url).json()["suggestion"]
+    assert suggestion["scores"]["papers"] == 12
+    (scored,) = suggestion["papers"]
+    assert scored["status"] == "accepted"

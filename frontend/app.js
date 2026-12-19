@@ -812,6 +812,45 @@ function render({ silent = false } = {}) {
     );
   }
 }
+function parseReferenceOptions(payload, fallbackIds) {
+  const rawEligible = Array.isArray(payload?.eligible) ? payload.eligible : [];
+  const eligible = [];
+  const seen = new Set();
+  for (const row of rawEligible) {
+    if (!row || typeof row.submission_id !== "string" || !row.submission_id)
+      continue;
+    if (seen.has(row.submission_id)) continue;
+    seen.add(row.submission_id);
+    eligible.push({
+      submission_id: row.submission_id,
+      kind: typeof row.kind === "string" ? row.kind : "",
+      title: typeof row.title === "string" ? row.title.trim() : "",
+      version_id: typeof row.version_id === "string" ? row.version_id : "",
+      version_number:
+        typeof row.version_number === "number" &&
+        Number.isFinite(row.version_number)
+          ? row.version_number
+          : null,
+      date: typeof row.date === "string" ? row.date : "",
+    });
+  }
+  const rawSelected = Array.isArray(payload?.selected_ids)
+    ? payload.selected_ids
+    : fallbackIds;
+  const selectedIds = new Set(
+    rawSelected.filter((sid) => typeof sid === "string" && sid.length > 0),
+  );
+  const correctionsCount = Array.isArray(payload?.corrections)
+    ? payload.corrections.length
+    : 0;
+  return {
+    start: typeof payload?.start === "string" ? payload.start : "",
+    end: typeof payload?.end === "string" ? payload.end : "",
+    eligible,
+    selectedIds,
+    correctionsCount,
+  };
+}
 async function openRecord(id, { silent = false, force = false } = {}) {
   if (silent && selected === id && isEditingDetail()) return;
   const seq = ++openSeq;
@@ -876,6 +915,7 @@ async function openRecord(id, { silent = false, force = false } = {}) {
 
   const fragment = document.createDocumentFragment();
   const reviewMount = ordinaryStudent ? el("div") : null;
+  let loadReferenceOptions = null;
   fragment.append(
     el("span", statusLabel, "pill"),
     el(
@@ -927,6 +967,15 @@ async function openRecord(id, { silent = false, force = false } = {}) {
     });
     const data = r.draft || {};
     let savedValues = data.form || {};
+    let savedReferenceIds = Array.isArray(data.reference_ids)
+      ? [...data.reference_ids]
+      : [];
+    const isAnnual = r.kind === "annual";
+    let referenceLoaded = false;
+    let referenceLoading = isAnnual;
+    let referenceLoadSeq = 0;
+    const referenceUncheckedIds = new Set();
+    let refList = null;
     const fields =
       r.kind === "paper"
         ? [
@@ -1026,10 +1075,154 @@ async function openRecord(id, { silent = false, force = false } = {}) {
       });
     l.append(upload);
     form.append(l);
+    if (isAnnual) {
+      const refSection = el("div", null, "version");
+      refSection.dataset.section = "annual-references";
+      const refHead = el("div", null, "actions");
+      refHead.append(el("h3", "自动引用的已归档成果（可取消勾选）"));
+      const refRefreshBtn = el("button", "正在加载…", "secondary");
+      refRefreshBtn.type = "button";
+      refRefreshBtn.disabled = true;
+      refRefreshBtn.dataset.refRefresh = "1";
+      refHead.append(refRefreshBtn);
+      const refHint = el("p", "正在加载可引用成果…", "muted");
+      refList = el("div");
+      refList.addEventListener("change", (event) => {
+        const input = event.target?.closest?.('input[name="reference_ids"]');
+        if (!input || !refList.contains(input)) return;
+        if (input.checked) referenceUncheckedIds.delete(input.value);
+        else referenceUncheckedIds.add(input.value);
+      });
+      refSection.append(refHead, refHint, refList);
+      form.append(refSection);
+      loadReferenceOptions = async ({ isRefresh = false } = {}) => {
+        const loadSeq = ++referenceLoadSeq;
+        referenceLoading = true;
+        refRefreshBtn.disabled = true;
+        refRefreshBtn.textContent = isRefresh ? "正在刷新…" : "正在加载…";
+        if (!referenceLoaded) {
+          refHint.textContent = "正在加载可引用成果…";
+        }
+        try {
+          const payload = await api(
+            "/submissions/" + encodeURIComponent(id) + "/reference-options",
+            { signal },
+          );
+          if (isStale() || loadSeq !== referenceLoadSeq) return;
+          const parsed = parseReferenceOptions(payload, savedReferenceIds);
+          let effectiveSelected;
+          if (!referenceLoaded) {
+            effectiveSelected = parsed.selectedIds;
+          } else {
+            const currentChecked = new Set(
+              Array.from(
+                refList.querySelectorAll('input[name="reference_ids"]:checked'),
+                (input) => input.value,
+              ),
+            );
+            effectiveSelected = new Set();
+            for (const item of parsed.eligible) {
+              if (referenceUncheckedIds.has(item.submission_id)) continue;
+              if (
+                currentChecked.has(item.submission_id) ||
+                parsed.selectedIds.has(item.submission_id)
+              ) {
+                effectiveSelected.add(item.submission_id);
+              }
+            }
+          }
+          const rangeText =
+            parsed.start && parsed.end
+              ? `统计范围：${parsed.start} 至 ${parsed.end}`
+              : parsed.start
+                ? `统计起始：${parsed.start}`
+                : parsed.end
+                  ? `统计截止：${parsed.end}`
+                  : "";
+          const hintParts = [];
+          if (rangeText) hintParts.push(rangeText);
+          if (parsed.correctionsCount > 0)
+            hintParts.push(
+              `另有 ${parsed.correctionsCount} 项待补正材料未纳入自动引用`,
+            );
+          if (!parsed.eligible.length) {
+            refHint.textContent = hintParts.length
+              ? `当前暂无可引用的已归档成果（${hintParts.join("；")}）`
+              : "当前暂无可引用的已归档成果";
+            refList.replaceChildren();
+          } else {
+            refHint.textContent =
+              hintParts.join(" · ") ||
+              "以下已归档成果已按周期自动匹配，可按需取消勾选";
+            refList.replaceChildren(
+              ...parsed.eligible.map((item) => {
+                const rowLabel = el("label");
+                const checkbox = el("input");
+                checkbox.type = "checkbox";
+                checkbox.name = "reference_ids";
+                checkbox.value = item.submission_id;
+                checkbox.checked = effectiveSelected.has(item.submission_id);
+                const kindLabel = KIND_SHORT_TITLES[item.kind] || "";
+                const title = item.title || kindLabel || "已归档成果";
+                const meta = [
+                  item.title ? kindLabel : "",
+                  item.version_number != null ? `V${item.version_number}` : "",
+                  item.date,
+                ].filter(Boolean);
+                rowLabel.append(
+                  checkbox,
+                  document.createTextNode(
+                    meta.length ? `${title}（${meta.join(" · ")}）` : title,
+                  ),
+                );
+                return rowLabel;
+              }),
+            );
+          }
+          referenceLoaded = true;
+        } catch (e) {
+          if (
+            e?.name === "AbortError" ||
+            isStale() ||
+            loadSeq !== referenceLoadSeq
+          )
+            return;
+          if (!referenceLoaded) {
+            refHint.textContent = savedReferenceIds.length
+              ? `自动引用列表加载失败：可先保存草稿（将保留原有 ${savedReferenceIds.length} 项引用选择），正式提交前请点击“刷新匹配”重试`
+              : "自动引用列表加载失败：可先保存草稿（保留原有引用选择），正式提交前请点击“刷新匹配”重试";
+            refList.replaceChildren();
+          } else {
+            refHint.textContent =
+              "刷新可引用成果失败，当前仍显示上次加载的结果，可点击“刷新匹配”重试";
+          }
+        } finally {
+          if (!isStale() && loadSeq === referenceLoadSeq) {
+            referenceLoading = false;
+            refRefreshBtn.disabled = false;
+            refRefreshBtn.textContent = "刷新匹配";
+          }
+        }
+      };
+      refRefreshBtn.onclick = () => {
+        void loadReferenceOptions({ isRefresh: true });
+      };
+    }
+    const resolveReferenceIds = () => {
+      if (!isAnnual) return [...savedReferenceIds];
+      if (!referenceLoaded || !refList) return undefined;
+      const checked = Array.from(
+        refList.querySelectorAll('input[name="reference_ids"]:checked'),
+        (input) => input.value,
+      );
+      return Array.from(new Set(checked));
+    };
     let lock = r.lock_version;
     const save = async () => {
       const edits = Object.fromEntries(new FormData(form));
+      delete edits.reference_ids;
       const values = { ...savedValues, ...edits };
+      delete values.reference_ids;
       if (r.kind === "paper") {
         delete values.external_article;
         delete values.external_article_key;
@@ -1048,18 +1241,25 @@ async function openRecord(id, { silent = false, force = false } = {}) {
         delete values.exchange_key;
         delete values.participation_mode_label;
       }
+      const nextReferenceIds = resolveReferenceIds();
+      const draftPayload = {
+        expected_lock_version: lock,
+        form: values,
+        file_ids: attached,
+        file_roles: data.file_roles || {},
+      };
+      if (nextReferenceIds !== undefined) {
+        draftPayload.reference_ids = nextReferenceIds;
+      }
       const x = await api("/submissions/" + id + "/draft", {
         method: "PATCH",
-        body: JSON.stringify({
-          expected_lock_version: lock,
-          form: values,
-          file_ids: attached,
-          file_roles: data.file_roles || {},
-          reference_ids: data.reference_ids || [],
-        }),
+        body: JSON.stringify(draftPayload),
       });
       lock = x.lock_version;
       savedValues = values;
+      if (nextReferenceIds !== undefined) {
+        savedReferenceIds = [...nextReferenceIds];
+      }
       draftDirty = false;
     };
     const actions = el("div", null, "actions");
@@ -1074,6 +1274,15 @@ async function openRecord(id, { silent = false, force = false } = {}) {
     submit.type = "button";
     submit.onclick = () =>
       guard(async () => {
+        if (isAnnual && (!referenceLoaded || referenceLoading)) {
+          message(
+            referenceLoading
+              ? "可引用成果正在加载，请等待加载完成后再正式提交（可先保存草稿）"
+              : "可引用成果加载失败，为避免漏计分请先点击“刷新匹配”重试后再正式提交（可先保存草稿）",
+            true,
+          );
+          return;
+        }
         submit.disabled = true;
         try {
           await save();
@@ -1180,20 +1389,23 @@ async function openRecord(id, { silent = false, force = false } = {}) {
   const box = $("detail");
   box.replaceChildren(fragment);
   draftDirty = false;
-  const enhanced = await enhanceRecord({
-    record: r,
-    box,
-    reviewMount,
-    me,
-    people,
-    api,
-    refresh,
-    message,
-    guard,
-    signal,
-    isStale,
-    ordinaryStudent,
-  });
+  const [enhanced] = await Promise.all([
+    enhanceRecord({
+      record: r,
+      box,
+      reviewMount,
+      me,
+      people,
+      api,
+      refresh,
+      message,
+      guard,
+      signal,
+      isStale,
+      ordinaryStudent,
+    }),
+    loadReferenceOptions ? loadReferenceOptions() : null,
+  ]);
   if (isStale() || !enhanced) return;
   lastPortraitPending = enhanced.portrait?.pending_snapshot_count || 0;
   renderedDetailKey = detailFingerprint(

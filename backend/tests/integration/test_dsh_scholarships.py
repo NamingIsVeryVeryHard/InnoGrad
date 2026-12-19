@@ -67,7 +67,7 @@ def test_scholarship_counts_groups_and_lists(app_env):
 
         for filters, matches in [
             ({"keyword": "卓越"}, {sid, masters}), ({"keyword": "评审任务"}, {sid, other, masters}),
-            ({"task_id": second, "degree": "硕士"}, set()), ({"period": "上个批次"}, set()),
+            ({"task_id": second, "degree": "硕士"}, set[str]()), ({"period": "上个批次"}, set[str]()),
             ({"grade": "2023", "major": "智能教育", "review_status": "pending_review"}, {other}),
         ]:
             items = call(teacher, LIST, filters)["items"]

@@ -1,6 +1,6 @@
 """Authenticated workspace features. No browser-owned business state."""
 
-from typing import Literal
+from typing import Literal, cast
 from datetime import datetime, timezone
 import secrets
 from fastapi import APIRouter, Depends, Request
@@ -19,6 +19,7 @@ from .db import (
 )
 from .assessments.annual import annual_requirements
 from .assessments.rules import BUILTIN_RULES
+from .submissions.references import AchievementKind, apply_reference_requirements
 from .access import (
     active_supervision,
     Input,
@@ -344,6 +345,11 @@ class TaskInput(Input):
     rule_id: str = "annual-1"
     assessment_profile: Literal["balanced", "evidence-strict", "early-stage", "graduation-stage"] = "balanced"
     required_credits: float | None = Field(default=None, ge=0, le=999, allow_inf_nan=False)
+    reference_kinds: list[AchievementKind] | None = Field(
+        default=None, min_length=1, max_length=5
+    )
+    reference_start: str | None = None
+    reference_end: str | None = None
 
 
 @router.get("/api/v1/people")
@@ -416,6 +422,17 @@ def create_task(
         if not rule or rule.created_by != user.id:
             error(404, "规则版本不存在或无权使用")
         requirements = rule.requirements
+    if not isinstance(requirements, dict):
+        error(500, "任务规则配置无效")
+    try:
+        requirements = apply_reference_requirements(
+            cast(dict[str, object], requirements),
+            body.reference_kinds,
+            body.reference_start,
+            body.reference_end,
+        )
+    except ValueError as exc:
+        error(422, str(exc))
     task = Task(
         id=uid(),
         title=body.title,

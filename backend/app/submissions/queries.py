@@ -1,9 +1,10 @@
 """Authorized submission queries and response projections."""
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session
 
 from ..access import supervised_students
 from ..assessments.rules import ASSESSMENT_KINDS, preview
@@ -33,16 +34,29 @@ def latest_review_job(submission_id: Any, version_id: Any):
     )
 
 
-def latest_suggestion(session, sub, version):
+def latest_suggestion(
+    session: Session, sub: Submission, version: Version
+) -> tuple[dict[str, Any], AIJob | None]:
     job = session.scalar(latest_review_job(sub.id, version.id))
+    result = cast(dict[str, Any] | None, job.result) if job else None
     if (
         job
         and assessment_job_status(job) == "succeeded"
-        and (job.result or {}).get("assessment")
+        and result
+        and result.get("assessment")
     ):
-        return job.result["assessment"], job
-    snapshot = version.snapshot
-    return preview(sub.kind, snapshot["form"], snapshot["requirements"]), job
+        return result["assessment"], job
+    snapshot = cast(dict[str, Any], version.snapshot)
+    return (
+        preview(
+            sub.kind,
+            snapshot["scoring_form"]
+            if "scoring_form" in snapshot and snapshot["scoring_form"] is not None
+            else snapshot["form"],
+            snapshot["requirements"],
+        ),
+        job,
+    )
 
 
 def assessment_job_status(job):

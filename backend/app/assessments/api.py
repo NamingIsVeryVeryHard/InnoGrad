@@ -2,15 +2,14 @@
 
 import csv
 import io
-from typing import Literal
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
-from pydantic import Field
 from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session
 
 from ..access import (
-    Input,
     audit,
     authenticated,
     error,
@@ -21,6 +20,15 @@ from ..access import (
     supervised_students,
 )
 from .annual import DIMENSIONS, PROFILE_NAMES, PROFILES
+from .batch import (
+    BatchConfirmInput,
+    ConfirmInput,
+    DimensionInput,
+    authorize_batch,
+    confirm_batch,
+    review_reasons_for,
+    row_triage_fields,
+)
 from .rules import ASSESSMENT_KINDS, SCORE_FIELDS
 from ..db import (
     Archive,
@@ -36,26 +44,7 @@ from ..submissions import commands
 from ..submissions.queries import assessment_job_status, latest_suggestion
 
 router = APIRouter()
-
-
-class DimensionInput(Input):
-    name: str
-    information: float = Field(ge=0, le=40, allow_inf_nan=False)
-    target: float = Field(ge=0, le=60, allow_inf_nan=False)
-    target_status: Literal[
-        "达标", "部分达标", "未达标", "待核验", "未体现", "信息不足"
-    ] = "待核验"
-    basis: str = Field(min_length=1, max_length=2000)
-    suggestion: str = Field(default="", max_length=2000)
-
-
-class ConfirmInput(Input):
-    version_id: str
-    expected_lock_version: int = Field(ge=0)
-    outcome: Literal["approved", "returned"]
-    scores: dict[str, float] = Field(default_factory=dict)
-    dimensions: list[DimensionInput] = Field(default_factory=list, max_length=8)
-    note: str = Field(min_length=1, max_length=5000)
+__all__ = ["BatchConfirmInput", "ConfirmInput", "DimensionInput", "router"]
 
 
 @router.get("/api/v1/assessments/schema")
@@ -73,7 +62,9 @@ def schema(user=Depends(authenticated)):
 
 
 @router.get("/api/v1/submissions/{ident}/assessment")
-def assessment(ident: str, user=Depends(authenticated), session=Depends(get_session)):
+def assessment(
+    ident: str, user=Depends(authenticated), session=Depends(get_session)
+) -> dict[str, Any]:
     sub = get_sub(session, user, ident)
     if sub.kind not in ASSESSMENT_KINDS:
         error(422, "此材料不属于奖学金或中期考核")
@@ -81,6 +72,8 @@ def assessment(ident: str, user=Depends(authenticated), session=Depends(get_sess
         session.get(Version, sub.current_version_id) if sub.current_version_id else None
     )
     result, job = latest_suggestion(session, sub, version) if version else (None, None)
+    job_config = cast(dict[str, Any], job.config) if job else {}
+    job_result = cast(dict[str, Any] | None, job.result) if job else None
     reviews = session.scalars(
         select(AssessmentReview)
         .join(Version)
@@ -94,6 +87,7 @@ def assessment(ident: str, user=Depends(authenticated), session=Depends(get_sess
         if version
         else session.get(Task, sub.task_id).requirements,
         "suggestion": result,
+        "review_reasons": review_reasons_for(version, result, job),
         "can_review": bool(
             sub.status == "pending_review"
             and user.role == "teacher"
@@ -102,14 +96,14 @@ def assessment(ident: str, user=Depends(authenticated), session=Depends(get_sess
         "agent": {
             "id": job.id,
             "status": assessment_job_status(job),
-            "mode": job.config.get("mode"),
-            "model": job.config.get("model"),
+            "mode": job_config.get("mode"),
+            "model": job_config.get("model"),
             "error": job.error,
-            "progress": (job.result or {}).get("progress"),
-            "checks": (job.result or {}).get("checks", []),
-            "parse_warnings": (job.result or {}).get("limitations", []),
-            "ocr_pages": (job.result or {}).get("ocr_pages", []),
-            "assessment_error": (job.result or {}).get("assessment_error"),
+            "progress": (job_result or {}).get("progress"),
+            "checks": (job_result or {}).get("checks", []),
+            "parse_warnings": (job_result or {}).get("limitations", []),
+            "ocr_pages": (job_result or {}).get("ocr_pages", []),
+            "assessment_error": (job_result or {}).get("assessment_error"),
         }
         if job
         else None,
@@ -133,9 +127,12 @@ def confirm(
     request: Request,
     user=Depends(authenticated),
     session=Depends(get_session),
-):
+) -> dict[str, Any]:
     commands.assessment_reviewer(session, user, ident)
-    old, idem = replay(session, request, user, body.model_dump())
+    old, idem = cast(
+        tuple[dict[str, Any] | None, Any],
+        replay(session, request, user, body.model_dump()),
+    )
     if old is not None:
         return old
     return finish(
@@ -143,9 +140,14 @@ def confirm(
     )
 
 
-def task_rows(task_id, user, session):
+def task_rows(
+    task_id: str, user: User, session: Session, *, include_triage: bool = True
+) -> dict[str, Any]:
     task = session.get(Task, task_id)
-    if not task or task.requirements.get("kind") not in ASSESSMENT_KINDS:
+    if not task:
+        error(404, "评审任务不存在")
+    task_requirements = cast(dict[str, Any], task.requirements)
+    if task_requirements.get("kind") not in ASSESSMENT_KINDS:
         error(404, "评审任务不存在")
     # Teachers can see assignments before submission, but only submitted materials.
     visible_submission = and_(
@@ -168,10 +170,8 @@ def task_rows(task_id, user, session):
             User.name,
             User.username,
             StudentProfile.number,
-            Submission.id,
-            Submission.status,
-            Version.id,
-            Version.snapshot["requirements"]["version"].as_string(),
+            Submission,
+            Version,
             AssessmentReview,
         )
         .select_from(Assignment)
@@ -186,38 +186,62 @@ def task_rows(task_id, user, session):
             visible_students,
         )
     )
-    rows = []
+    rows: list[dict[str, Any]] = []
     for (
         sid,
         name,
         username,
         number,
-        sub_id,
-        status,
-        vid,
-        rule_version,
+        sub,
+        effective_version,
         review,
     ) in session.execute(query):
-        result = review.result if review and review.conclusion != "returned" else None
-        rows.append(
-            {
-                "student_id": sid,
-                "name": name,
-                "number": number or username,
-                "submission_id": sub_id,
-                "version_id": vid,
-                "rule_version": rule_version or task.requirements["version"],
-                "status": status or "not_submitted",
-                "conclusion": review.conclusion if review else None,
-                "result": result,
-                "total": result.get("total") if result else None,
-                "rank": None,
-            }
+        result: dict[str, Any] | None = (
+            cast(dict[str, Any], review.result)
+            if review and review.conclusion != "returned"
+            else None
         )
+        effective_snapshot = (
+            cast(dict[str, Any], effective_version.snapshot)
+            if effective_version
+            else None
+        )
+        row: dict[str, Any] = {
+            "student_id": sid,
+            "name": name,
+            "number": number or username,
+            "submission_id": sub.id if sub else None,
+            "version_id": effective_version.id if effective_version else None,
+            "rule_version": (
+                effective_snapshot["requirements"]["version"]
+                if effective_snapshot
+                else task_requirements["version"]
+            ),
+            "status": sub.status if sub else "not_submitted",
+            "conclusion": review.conclusion if review else None,
+            "result": result,
+            "total": result.get("total") if result else None,
+            "rank": None,
+        }
+        if include_triage:
+            current_version = None
+            if sub and sub.current_version_id:
+                current_version = (
+                    effective_version
+                    if effective_version
+                    and effective_version.id == sub.current_version_id
+                    else session.get(Version, sub.current_version_id)
+                )
+            row.update(
+                row_triage_fields(
+                    session, user, sub, effective_version, current_version
+                )
+            )
+        rows.append(row)
     if not rows:
         error(404, "评审任务不在授权范围")
     rows.sort(key=lambda r: (r["total"] is None, -(r["total"] or 0), r["number"]))
-    if user.role != "student" and task.requirements["kind"] == "scholarship":
+    if user.role != "student" and task_requirements["kind"] == "scholarship":
         previous, rank = None, 0
         for index, row in enumerate(rows, 1):
             if row["total"] is None:
@@ -228,8 +252,8 @@ def task_rows(task_id, user, session):
     return {
         "task_id": task.id,
         "title": task.title,
-        "kind": task.requirements["kind"],
-        "rule_version": task.requirements["version"],
+        "kind": task_requirements["kind"],
+        "rule_version": task_requirements["version"],
         "rows": rows,
         "scope_note": "仅统计当前账号有权限且教师已核定的本任务结果；未评审不按0分；同分并列。",
     }
@@ -240,9 +264,27 @@ def results(task_id: str, user=Depends(authenticated), session=Depends(get_sessi
     return task_rows(task_id, user, session)
 
 
+@router.post("/api/v1/assessment-tasks/{task_id}/confirm-batch")
+def confirm_task_batch(
+    task_id: str,
+    body: BatchConfirmInput,
+    request: Request,
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, Any]:
+    authorize_batch(session, user, task_id, body)
+    old, idem = cast(
+        tuple[dict[str, Any] | None, Any],
+        replay(session, request, user, body.model_dump()),
+    )
+    if old is not None:
+        return old
+    return finish(session, idem, confirm_batch(session, user, task_id, body))
+
+
 @router.get("/api/v1/assessment-tasks/{task_id}/export")
 def export(task_id: str, user=Depends(authenticated), session=Depends(get_session)):
-    report = task_rows(task_id, user, session)
+    report = task_rows(task_id, user, session, include_triage=False)
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     scholarship = report["kind"] == "scholarship"
@@ -275,19 +317,17 @@ def export(task_id: str, user=Depends(authenticated), session=Depends(get_sessio
         return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
 
     for row in report["rows"]:
-        result = row["result"] or {}
-        details = (
-            [result.get("scores", {}).get(k) for k in SCORE_FIELDS]
+        result: dict[str, Any] = row["result"] or {}
+        scores: dict[str, Any] = result.get("scores") or {}
+        dimensions: list[dict[str, Any]] = result.get("dimensions") or []
+        empty_dim: dict[str, Any] = {}
+        details: list[Any] = (
+            [scores.get(k) for k in SCORE_FIELDS]
             if scholarship
             else [
                 d.get(k)
                 for name in DIMENSIONS
-                for d in [
-                    next(
-                        (x for x in result.get("dimensions", []) if x["name"] == name),
-                        {},
-                    )
-                ]
+                for d in [next((x for x in dimensions if x["name"] == name), empty_dim)]
                 for k in (
                     "information",
                     "target",
@@ -298,23 +338,19 @@ def export(task_id: str, user=Depends(authenticated), session=Depends(get_sessio
                 )
             ]
         )
-        writer.writerow(
-            [
-                safe(x)
-                for x in [
-                    report["title"],
-                    row["rule_version"],
-                    row["number"],
-                    row["name"],
-                    row["rank"],
-                    row["status"],
-                    row["conclusion"],
-                    *details,
-                    row["total"],
-                    row["version_id"],
-                ]
-            ]
-        )
+        row_values: list[Any] = [
+            report["title"],
+            row["rule_version"],
+            row["number"],
+            row["name"],
+            row["rank"],
+            row["status"],
+            row["conclusion"],
+            *details,
+            row["total"],
+            row["version_id"],
+        ]
+        writer.writerow([safe(x) for x in row_values])
     audit(session, user, "assessment.export", task_id)
     session.commit()
     return Response(

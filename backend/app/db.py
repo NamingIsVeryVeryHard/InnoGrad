@@ -178,6 +178,30 @@ class AssessmentReview(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
+class AssessmentAppeal(Base):
+    __tablename__ = "assessment_appeals"
+    __table_args__ = (
+        Index("ix_assessment_appeals_version_created", "version_id", "created_at"),
+        Index("ix_assessment_appeals_submission_created", "submission_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    submission_id: Mapped[str] = mapped_column(ForeignKey("submissions.id"))
+    version_id: Mapped[str] = mapped_column(ForeignKey("submission_versions.id"))
+    student_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(30), default="pending")
+    response: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    original_result: Mapped[dict[str, object]] = mapped_column(JSON)
+    updated_result: Mapped[dict[str, object] | None] = mapped_column(
+        JSON, nullable=True
+    )
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    resolved_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
 class Idempotency(Base):
     __tablename__ = "idempotency"
     __table_args__ = (UniqueConstraint("user_id", "operation", "key"),)

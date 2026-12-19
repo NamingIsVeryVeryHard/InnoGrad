@@ -69,6 +69,12 @@ from .queries import (
     serialize,
     submissions_page,
 )
+from .references import (
+    ReferenceOptions,
+    draft_reference_ids,
+    list_reference_options,
+    updated_excluded_reference_ids,
+)
 
 router = APIRouter()
 
@@ -117,6 +123,18 @@ def listing(
 @router.get("/api/v1/submissions/{ident}")
 def detail(ident: str, user=Depends(authenticated), session=Depends(get_session)):
     return serialize(session, user, get_sub(session, user, ident))
+
+
+@router.get("/api/v1/submissions/{ident}/reference-options")
+def reference_options(
+    ident: str,
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+) -> ReferenceOptions:
+    sub = get_sub(session, user, ident, owner=True)
+    if sub.kind in ACHIEVEMENT_KINDS:
+        error(422, "当前材料类型不支持引用成果")
+    return list_reference_options(session, sub)
 
 
 class CreateSubmission(Input):
@@ -237,6 +255,20 @@ def draft(
         error(422, str(exc))
     draft_payload = body.model_dump(exclude={"expected_lock_version"})
     draft_payload["file_roles"] = file_roles
+    explicit_reference_ids = "reference_ids" in body.model_fields_set
+    if explicit_reference_ids or sub.kind in ACHIEVEMENT_KINDS:
+        reference_ids = list(dict.fromkeys(body.reference_ids))
+    else:
+        reference_ids = draft_reference_ids(sub)
+    draft_payload["reference_ids"] = reference_ids
+    excluded = updated_excluded_reference_ids(
+        session,
+        sub,
+        reference_ids,
+        explicit_reference_ids=explicit_reference_ids,
+    )
+    if excluded:
+        draft_payload["excluded_reference_ids"] = excluded
     cas(
         session,
         sub,
