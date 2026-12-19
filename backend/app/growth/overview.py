@@ -197,16 +197,11 @@ def dashboard_data(
     )
     selected_entries = [e for e in entries if not period or e["period"] == period]
     sources: list[_ArchiveSource] = []
-    unassigned: list[tuple[str, str, dict[str, object], str]] = []
     for sub, archive, version in rows:
         snapshot = _snapshot(version)
         source_period = snapshot.get("period")
         if source_period:
             periods.add(source_period)
-        else:
-            unassigned.append((student_id, sub.kind, snapshot["form"], version.id))
-        if period and source_period != period:
-            continue
         sources.append(
             _ArchiveSource(
                 submission_id=sub.id,
@@ -225,7 +220,11 @@ def dashboard_data(
     groups = group_achievements(
         (student_id, source["kind"], source["form"], source) for source in sources
     )
-    achievements = [group[0] for group in groups]
+    latest = [group[0] for group in groups]
+    achievements = latest
+    if period:
+        sources = [source for source in sources if source["period"] == period]
+        achievements = [source for source in latest if source["period"] == period]
     counts = Counter(source["kind"] for source in achievements)
     representative = {
         source["version_id"]: group[0]["version_id"]
@@ -360,7 +359,7 @@ def dashboard_data(
             returned=sum(s.status == "returned" for s in visible_subs),
             tasks=len(assignments),
         ),
-        unassigned_period_count=len(group_achievements(unassigned)),
+        unassigned_period_count=sum(not source["period"] for source in latest),
         notice="有效归档按学生和成果标识去重，按最近一次归档月份统计。可见材料保留每份申报。",
         warnings=warnings
         if warnings is not None

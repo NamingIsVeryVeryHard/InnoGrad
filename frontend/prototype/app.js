@@ -843,6 +843,7 @@ function studentNavCounts() {
   counts.training += tasks().filter(
     (task) =>
       task.students.includes(me.id) &&
+      task.publication_status !== "published" &&
       !submitted.has(task.id) &&
       new Date(task.deadline) >= new Date(),
   ).length;
@@ -1396,7 +1397,7 @@ function taskView() {
     `<div class="task-grid">${tasks()
       .map((t) => {
         const p = progress(t);
-        return `<section class="card task-card"><div class="tagline"><span class="badge">${new Date(t.deadline) < new Date() ? "已截止" : "进行中"}</span><small>${esc(t.period)} 学年</small></div><h2>${esc(t.title)}</h2><p>${icon("calendar", 13)} &nbsp;截止日期 ${esc(date(t.deadline))}</p><p style="margin-top:7px">${icon("shield", 13)} &nbsp;${esc(t.template)}</p><div class="mini-progress"><div class="progress-top"><span>材料归档进度</span><span>${p.done} / ${p.total}</span></div><div class="progress-track"><i style="width:${p.percent}%"></i></div></div><div class="task-bottom"><small>复核教师 ${esc(t.reviewer)}</small><button class="linkbtn" data-action="task:${t.id}">${role === "student" ? "填写报告" : "查看任务"} →</button></div></section>`;
+        return `<section class="card task-card"><div class="tagline"><span class="badge">${new Date(t.deadline) < new Date() ? "已截止" : "进行中"}</span><small>${esc(t.period)} 学年</small></div><h2>${esc(t.title)}</h2><p>${icon("calendar", 13)} &nbsp;截止日期 ${esc(date(t.deadline))}</p><p style="margin-top:7px">${icon("shield", 13)} &nbsp;${esc(t.template)}</p><div class="mini-progress"><div class="progress-top"><span>材料归档进度</span><span>${p.done} / ${p.total}</span></div><div class="progress-track"><i style="width:${p.percent}%"></i></div></div><div class="task-bottom"><small>复核教师 ${esc(t.reviewer)}</small><button class="linkbtn" data-action="task:${t.id}">${role === "student" && t.publication_status !== "published" ? "填写报告" : "查看任务"} →</button></div></section>`;
       })
       .join("")}</div>` +
     (tasks().length ? "" : empty("暂无任务"))
@@ -1644,15 +1645,23 @@ function taskTemplate(requirements) {
   return ASSESSMENT_LABELS[requirements.kind] || "年度报告";
 }
 function taskDialog(t, students, materials) {
+  const published = t.publication_status === "published";
   const ids = (t.students || t.student_ids).filter((s) =>
     students.some((v) => v.id === s),
   );
   modal(
     t.title,
-    `<div class="callout">${esc(t.period)} 学年 · ${esc(date(t.deadline))} 截止 · ${esc(taskTemplate(t.requirements))}</div><p>复核教师：${esc(t.reviewer || personName(t.reviewer_id))}。请按任务要求填写并提交材料。</p>${renderTaskReferenceSummary(t.requirements, esc)}<h3 style="margin:20px 0">应交名单与当前进度</h3><div class="table-wrap"><table><thead><tr><th>学生</th><th>当前状态</th><th>操作</th></tr></thead><tbody>${ids
+    `<div class="callout">${esc(t.period)} 学年 · ${esc(date(t.deadline))} 截止 · ${esc(taskTemplate(t.requirements))}</div><p>复核教师：${esc(t.reviewer || personName(t.reviewer_id))}。${published ? "成绩已发布。" : "请按任务要求填写并提交材料。"}</p>${renderTaskReferenceSummary(t.requirements, esc)}<h3 style="margin:20px 0">应交名单与当前进度</h3><div class="table-wrap"><table><thead><tr><th>学生</th><th>当前状态</th><th>操作</th></tr></thead><tbody>${ids
       .map((sid) => {
         const r = materials.find((r) => r.task === t.id && r.student === sid);
-        return `<tr><td>${person(sid, students)}</td><td>${r ? badge(r.status, r.raw.annual_review, r.id) : '<span class="badge gray">未提交</span>'}</td><td>${r ? `<button class="linkbtn" data-action="record:${r.id}">查看材料</button>` : role === "student" ? btn("开始填写", "start-task:" + t.id, true) : btn("添加提醒", "remind:" + t.id + ":" + sid)}</td></tr>`;
+        let action;
+        if (r)
+          action = `<button class="linkbtn" data-action="record:${r.id}">查看材料</button>`;
+        else if (published) action = "已发布，未提交";
+        else if (role === "student")
+          action = btn("开始填写", "start-task:" + t.id, true);
+        else action = btn("添加提醒", "remind:" + t.id + ":" + sid);
+        return `<tr><td>${person(sid, students)}</td><td>${r ? badge(r.status, r.raw.annual_review, r.id) : '<span class="badge gray">未提交</span>'}</td><td>${action}</td></tr>`;
       })
       .join("")}</tbody></table></div>`,
   );

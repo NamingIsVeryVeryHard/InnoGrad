@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from typing import cast
@@ -5,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from httpx import Client
+from sqlalchemy.orm import Session, sessionmaker
 from test_attachment_analysis import ReviewWorker
 from test_dsh_achievement_queries import SubmissionReceipt
 from test_task_references import Form, assessments
@@ -12,6 +14,7 @@ from test_teacher_agent_conversations import AppEnv, post_json
 
 from app import worker
 from app.assessments import agent
+from app.db import Idempotency
 from app.seed_scenarios import docx_bytes
 
 
@@ -419,6 +422,77 @@ def test_publication_waits_for_missing_students_through_deadline(
     ready = teacher.get(base + "/results").json()
     assert ready["can_publish"] and ready["publication_block_reason"] is None
     assert post_json(teacher, base + "/publish", {}).status_code == 200
+    student = clients["student2"]
+    (listed,) = student.get("/api/v1/me/tasks").json()
+    assert listed["publication_status"] == "published"
+    assert listed["review_deadline"] is None
+    path = "/api/v1/submissions/" + draft.json()["id"]
+    assert (
+        student.patch(
+            path + "/draft", json={"form": {}, "expected_lock_version": 0}
+        ).status_code
+        == 409
+    )
+    upload = student.post(path + "/files", files={"file": ("proof.pdf", b"%PDF-1.7")})
+    assert upload.status_code == 409
+
+
+def test_published_task_rejects_first_draft_after_deadline(
+    app_env: AppEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients = app_env[1]
+    task = assessments.make_task(app_env, "scholarship")
+    submit(app_env, task, assessments.scholarship(papers=[assessments.paper()]))
+    monkeypatch.setattr("app.db.now", lambda: "2099-12-31T16:00:00+00:00")
+    publish = f"/api/v1/assessment-tasks/{task}/publish"
+    assert post_json(clients["teacher"], publish, {}).status_code == 200
+    response = post_json(
+        clients["student2"],
+        "/api/v1/submissions",
+        {"kind": "scholarship", "task_id": task},
+    )
+    assert response.status_code == 409
+    assert "成绩已发布" in response.text
+
+
+@pytest.mark.parametrize("with_reference_defaults", [False, True])
+def test_creation_replays_existing_task_receipts(
+    app_env: AppEnv, with_reference_defaults: bool
+) -> None:
+    app, clients, ids = app_env
+    url = "/api/v1/cultivation-tasks"
+    body = {
+        "title": "历史任务",
+        "deadline": "2099-01-01T00:00:00Z",
+        "period": "2099",
+        "reviewer_id": ids["teacher"],
+        "student_ids": [ids["student1"]],
+    }
+    previous: Form = {
+        **body,
+        "rule_id": "annual-1",
+        "assessment_profile": "balanced",
+        "required_credits": None,
+    }
+    if with_reference_defaults:
+        previous.update(reference_kinds=None, reference_start=None, reference_end=None)
+    encoded = json.dumps(previous, sort_keys=True, ensure_ascii=False).encode()
+    sessions: sessionmaker[Session] = app.state.sessions
+    with sessions.begin() as session:
+        session.add(
+            Idempotency(
+                user_id=ids["manager"],
+                operation=url,
+                key="legacy-task",
+                request_hash=hashlib.sha256(encoded).hexdigest(),
+                response={"id": "original"},
+            )
+        )
+    manager = clients["manager"]
+    replay = post_json(manager, url, body, "legacy-task")
+    assert replay.status_code == 201 and replay.json() == {"id": "original"}
+    changed = {**body, "reference_kinds": ["paper"]}
+    assert post_json(manager, url, changed, "legacy-task").status_code == 409
 
 
 def test_late_first_submission_before_review_closes(app_env: AppEnv) -> None:

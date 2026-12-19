@@ -3,7 +3,7 @@
 from typing import Literal, cast
 from datetime import UTC, datetime
 import secrets
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 from sqlalchemy import select, update
 from .db import (
@@ -394,11 +394,21 @@ def create_task(
 ):
     if user.role != "manager":
         error(403, "仅授权管理教师可发布任务")
-    # Preserve request hashes for retries of tasks created before review windows.
     payload = body.model_dump(mode="json")
     if body.review_deadline is None:
         payload.pop("review_deadline")
-    old, idem = replay(session, request, user, payload)
+    # Earlier tasks stored required_credits=null but had no reference fields.
+    normalized = payload.copy()
+    for field in ("reference_kinds", "reference_start", "reference_end"):
+        if normalized[field] is None:
+            del normalized[field]
+    try:
+        old, idem = replay(session, request, user, normalized)
+    except HTTPException as exc:
+        if exc.status_code != 409 or payload == normalized:
+            raise
+        # Also recognize receipts written with explicit null reference defaults.
+        old, idem = replay(session, request, user, payload)
     if old is not None:
         return old
     students = set(body.student_ids)
@@ -492,6 +502,7 @@ def tasks(user=Depends(authenticated), session=Depends(get_session)):
                     period=t.period,
                     deadline=t.deadline,
                     review_deadline=t.review_deadline,
+                    publication_status=t.assessment_status,
                     requirements=t.requirements,
                     reviewer_id=t.reviewer_id,
                     student_ids=visible,

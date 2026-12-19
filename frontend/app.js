@@ -774,11 +774,17 @@ function render({ silent = false } = {}) {
         el("p", t.period + " · " + new Date(t.deadline).toLocaleString()),
       );
       if (me.role === "student") {
-        const b = el("button", "填写报告", "secondary");
+        const published = t.publication_status === "published";
+        const b = el(
+          "button",
+          published ? "查看结果" : "填写报告",
+          "secondary",
+        );
         b.onclick = () =>
           guard(async () => {
             const existing = records.find((r) => r.task_id === t.id);
-            if (existing) return openRecord(existing.id, { force: true });
+            if (existing && !published)
+              return openRecord(existing.id, { force: true });
             if (isAssessment(t.requirements?.kind)) {
               location.assign("/prototype/#" + t.requirements.kind);
               return;

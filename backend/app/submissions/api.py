@@ -258,6 +258,8 @@ def create(
         reviewer_id=reviewer,
         draft={"form": {}, "file_ids": [], "file_roles": {}, "reference_ids": []},
     )
+    if body.kind in ASSESSMENT_KINDS:
+        commands.editable_assessment_task(session, sub)
     session.add(sub)
     session.flush()
     audit(session, user, "submission.created", sub.id)
@@ -271,6 +273,8 @@ def draft(
     sub = get_sub(session, user, ident, owner=True)
     if not annual.can_edit(session, sub):
         error(409, "当前状态不可修改工作稿")
+    if sub.kind in ASSESSMENT_KINDS:
+        commands.editable_assessment_task(session, sub)
     if len(json.dumps(body.form, ensure_ascii=False)) > 100000:
         error(422, "表单内容过大")
     try:
@@ -343,6 +347,8 @@ async def upload(
             pass
     if not media:
         error(422, "文件内容与允许格式不符")
+    if sub.kind in ASSESSMENT_KINDS:
+        commands.editable_assessment_task(session, sub)
     key = uid()
     path = request.app.state.file_root / key
     path.write_bytes(data)

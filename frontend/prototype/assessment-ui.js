@@ -300,15 +300,20 @@ const PAGE_META = {
 
 function assessmentTaskAction(c, task) {
   if (c.role !== "student") return "";
-  if (Date.parse(task.review_deadline) <= Date.now()) {
+  const published = task.publication_status === "published";
+  if (
+    published ||
+    task.publication_status === "ready_to_publish" ||
+    Date.parse(task.review_deadline) <= Date.now()
+  ) {
     const record = c.state.records.find(
       (r) => r.task === task.id && r.student === c.me.id,
     );
-    if (record?.raw.status === "returned")
+    if (!published && record?.raw.status === "returned")
       return button("修改申报", "edit:" + record.id);
     if (record?.raw.current_version_id)
       return button("查看材料", "record:" + record.id);
-    return "核对期已结束，未提交";
+    return published ? "已发布，未提交" : "核对期已结束，未提交";
   }
   return button("填写 / 查看材料", "start-task:" + task.id);
 }

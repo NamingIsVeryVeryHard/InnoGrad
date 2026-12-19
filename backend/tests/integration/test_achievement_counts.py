@@ -103,6 +103,30 @@ def test_paper_counts_use_one_status_per_student_and_retain_originals(
     assert {s.submission_id for s in raw.sources} == {original, current, other}
 
 
+def test_growth_counts_only_the_latest_archive_period(app_env: AppEnv) -> None:
+    _, clients, ids = app_env
+    fixture = FIXTURES / "software-project-submissions/valid-software-registered.json"
+    data = json.loads(fixture.read_text(encoding="utf-8"))
+    form: dict[str, object] = data.get("form", data)
+    url = f"/api/v1/students/{ids['student1']}/growth"
+    teacher = clients["teacher"]
+    for period in (None, "2025", "2026"):
+        form["period"] = period
+        ident, receipt = submit_record(
+            app_env, "software_copyright", form, "copyright_certificate"
+        )
+        achievements.archive(app_env, ident, receipt)
+    old = teacher.get(url, params={"period": "2025"}).raise_for_status().json()
+    assert old["counts"]["materials"] == len(old["sources"]) == 1
+    assert old["counts"]["archives"] == old["counts"]["software_copyrights"] == 0
+    assert old["trend"] == [] and old["coverage"] == 0
+    latest = teacher.get(url, params={"period": "2026"}).raise_for_status().json()
+    assert latest["counts"]["software_copyrights"] == 1
+    assert latest["unassigned_period_count"] == 0
+    overall = teacher.get(url).raise_for_status().json()
+    assert overall["counts"]["archives"] == 1 and len(overall["sources"]) == 3
+
+
 @pytest.mark.parametrize(
     ("kind", "path", "role"),
     [

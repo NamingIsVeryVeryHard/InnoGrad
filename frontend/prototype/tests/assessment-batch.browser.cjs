@@ -400,6 +400,14 @@ for (const width of [1440, 390])
       assert.match(await normalRow.innerText(), /评分已核定/);
       assert.match(await flaggedRow.innerText(), /评分已核定/);
       const detail = await openResults(student, task);
+      assert.equal(
+        await student.locator(`[data-action="start-task:${task}"]`).count(),
+        0,
+      );
+      await student
+        .locator(`main [data-action="record:${id}"]`)
+        .first()
+        .waitFor({ state: "attached" });
       await detail.locator(record(id)).click();
       const score = detail.getByRole("heading", {
         name: /教师核定分 · 15(\.0)? \/ 100$/,
