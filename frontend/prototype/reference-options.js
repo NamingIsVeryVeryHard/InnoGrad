@@ -233,6 +233,7 @@ export function mountReferencePanel(
   let statusMessage = "正在加载可引用成果…";
   let payload = null;
   let selectedIds = new Set(initialSelectedIds || []);
+  const legacySelectedIds = new Set(initialSelectedIds || []);
   const uncheckedIds = new Set();
   let sourcePreview = null;
   let sourceSeq = 0;
@@ -385,9 +386,7 @@ export function mountReferencePanel(
       );
 
       if (!loaded) {
-        selectedIds = new Set(
-          [...serverSelected].filter((id) => nextEligibleIds.has(id)),
-        );
+        selectedIds = new Set([...serverSelected, ...legacySelectedIds]);
       } else {
         const merged = new Set();
         for (const id of nextEligibleIds) {
@@ -551,7 +550,9 @@ export function mountReferencePanel(
       const eligibleIds = new Set(
         currentEligibleRows().map((r) => r.submission_id),
       );
-      return [...selectedIds].filter((id) => eligibleIds.has(id));
+      return [...selectedIds].filter(
+        (id) => eligibleIds.has(id) || legacySelectedIds.has(id),
+      );
     },
     refresh() {
       return loadOptions({ isRefresh: true });

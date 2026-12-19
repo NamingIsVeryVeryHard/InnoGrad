@@ -1645,19 +1645,25 @@ function taskTemplate(requirements) {
   return ASSESSMENT_LABELS[requirements.kind] || "年度报告";
 }
 function taskDialog(t, students, materials) {
-  const published = t.publication_status === "published";
+  const closed = ["published", "ready_to_publish"].includes(
+    t.publication_status,
+  );
   const ids = (t.students || t.student_ids).filter((s) =>
     students.some((v) => v.id === s),
   );
   modal(
     t.title,
-    `<div class="callout">${esc(t.period)} 学年 · ${esc(date(t.deadline))} 截止 · ${esc(taskTemplate(t.requirements))}</div><p>复核教师：${esc(t.reviewer || personName(t.reviewer_id))}。${published ? "成绩已发布。" : "请按任务要求填写并提交材料。"}</p>${renderTaskReferenceSummary(t.requirements, esc)}<h3 style="margin:20px 0">应交名单与当前进度</h3><div class="table-wrap"><table><thead><tr><th>学生</th><th>当前状态</th><th>操作</th></tr></thead><tbody>${ids
+    `<div class="callout">${esc(t.period)} 学年 · ${esc(date(t.deadline))} 截止 · ${esc(taskTemplate(t.requirements))}</div><p>复核教师：${esc(t.reviewer || personName(t.reviewer_id))}。${closed ? (t.publication_status === "published" ? "成绩已发布。" : "核对期已结束。") : "请按任务要求填写并提交材料。"}</p>${renderTaskReferenceSummary(t.requirements, esc)}<h3 style="margin:20px 0">应交名单与当前进度</h3><div class="table-wrap"><table><thead><tr><th>学生</th><th>当前状态</th><th>操作</th></tr></thead><tbody>${ids
       .map((sid) => {
         const r = materials.find((r) => r.task === t.id && r.student === sid);
         let action;
         if (r)
           action = `<button class="linkbtn" data-action="record:${r.id}">查看材料</button>`;
-        else if (published) action = "已发布，未提交";
+        else if (closed)
+          action =
+            t.publication_status === "published"
+              ? "已发布，未提交"
+              : "核对期已结束，未提交";
         else if (role === "student")
           action = btn("开始填写", "start-task:" + t.id, true);
         else action = btn("添加提醒", "remind:" + t.id + ":" + sid);

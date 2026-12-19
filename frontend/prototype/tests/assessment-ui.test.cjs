@@ -110,6 +110,9 @@ test("提交截止后仍可补交，核对结束后只保留已提交材料和�
   assert.doesNotMatch(page(), /start-task:task/);
   assert.match(page(), /已发布，未提交/);
   assert.match(page(), /assessment-results:task/);
+  task.publication_status = "ready_to_publish";
+  assert.doesNotMatch(page(), /start-task:task/);
+  assert.match(page(), /核对期已结束，未提交/);
 });
 
 test("assessment progress distinguishes processing, failure, cancellation and rules", async () => {

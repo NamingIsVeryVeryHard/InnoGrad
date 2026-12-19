@@ -263,6 +263,53 @@ test("首次匹配失败时保存草稿，重开自动勾选并保留主动取�
   assert.equal(await dialog.locator("[name=reference_ids]:checked").count(), 0);
 });
 
+test("旧年度报告引用不在当前匹配列表时保存仍会保留", async (t) => {
+  const { page, dialog, task, options, submission } = await start(t, "annual");
+  const legacyId = options.selected_ids[0];
+  assert.ok(legacyId);
+  for (const checkbox of await dialog
+    .locator("[name=reference_ids]:checked")
+    .all()) {
+    if ((await checkbox.inputValue()) !== legacyId) await checkbox.uncheck();
+  }
+  await dialog.locator("[name=summary]").fill("保留历史引用");
+  await expectResponse(
+    page,
+    "/draft",
+    "PATCH",
+    () => dialog.locator("[value=draft]").click(),
+    200,
+  );
+  await dialog.waitFor({ state: "hidden" });
+  await page.route("**/reference-options", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        kinds: ["paper"],
+        start: "2026-01-01",
+        end: "2026-12-31",
+        eligible: [],
+        corrections: [],
+        selected_ids: [],
+      },
+    }),
+  );
+  await page.reload();
+  await page.locator(`[data-action="task:${task.id}"]`).first().click();
+  await dialog.locator(`[data-action="record:${submission.id}"]`).click();
+  await dialog.locator(`[data-action="edit:${submission.id}"]`).click();
+  await dialog.getByText(/已匹配 0 项/).waitFor();
+  await expectResponse(
+    page,
+    "/draft",
+    "PATCH",
+    () => dialog.locator("[value=draft]").click(),
+    200,
+  );
+  const saved = await record(page, submission.id);
+  assert.deepEqual(saved.draft.reference_ids, [legacyId]);
+});
+
 test("年度按日期自动勾选，排除后重开并冻结归档版本", async (t) => {
   const { page, dialog, task, options, submission } = await start(t, "annual");
   assert.equal(
