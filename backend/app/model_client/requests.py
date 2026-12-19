@@ -2,30 +2,50 @@
 
 import json
 import os
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import BaseModel
 
-from .settings import RUNTIME_MODES, runtime_settings
+from ..review_trace import stage
+from .settings import RUNTIME_MODES, RuntimeSettings, runtime_settings
 
-PROMPT_VERSION = "review-assistant-2"
+PROMPT_VERSION = "review-assistant-3"
 PARSER_VERSION = "mineru-local-ocr-4"
-NATIVE_REVIEW_MODES = ("innoagent", *RUNTIME_MODES)
-SEMANTIC_REVIEW_MODES = ("agent", "chat", *NATIVE_REVIEW_MODES)
+NATIVE_REVIEW_MODES = RUNTIME_MODES
+_HTTP_REVIEW_MODES = ("agent", "chat")
+SEMANTIC_REVIEW_MODES = (*_HTTP_REVIEW_MODES, *NATIVE_REVIEW_MODES)
+REVIEW_MODES = ("rules", *SEMANTIC_REVIEW_MODES)
 
 
-def job_config(*, ordinary=True):
+def job_config(*, ordinary: bool = True) -> dict[str, Any]:
     mode = os.getenv("AI_MODE", "rules")
-    if mode not in ("rules", *SEMANTIC_REVIEW_MODES):
-        raise ValueError("AI_MODE 必须为 rules、chat、agent、innoagent、pi 或 dsh")
-    dedicated_assessment = mode in NATIVE_REVIEW_MODES and not ordinary
-    runtime = runtime_settings() if mode in RUNTIME_MODES and ordinary else None
+    if mode not in REVIEW_MODES:
+        raise ValueError("AI_MODE 必须为 rules、chat、agent、pi 或 dsh")
+    dedicated_assessment = (
+        not ordinary
+        and mode in RUNTIME_MODES
+        and (
+            mode == "dsh"
+            or any(
+                os.getenv(f"ASSESSMENT_MODEL_{field}", "").strip()
+                for field in ("BASE_URL", "NAME", "API_KEY")
+            )
+        )
+    )
+    runtime = (
+        runtime_settings()
+        if mode in RUNTIME_MODES and not dedicated_assessment
+        else None
+    )
     if runtime:
         base, model = runtime.base_url, runtime.model
     elif dedicated_assessment:
         mode = "chat"
-        base = os.getenv("ASSESSMENT_MODEL_BASE_URL", "").rstrip("/")
-        model = os.getenv("ASSESSMENT_MODEL_NAME", "")
+        base = os.getenv("ASSESSMENT_MODEL_BASE_URL", "").strip().rstrip("/")
+        model = os.getenv("ASSESSMENT_MODEL_NAME", "").strip()
         if not base or not model:
             raise ValueError(
                 "请配置 ASSESSMENT_MODEL_BASE_URL 和 ASSESSMENT_MODEL_NAME"
@@ -51,7 +71,6 @@ def job_config(*, ordinary=True):
         and os.getenv("AI_ALLOW_INTERNAL_HTTP") != "1"
     ):
         raise ValueError("Use HTTPS/local endpoint, or explicitly enable internal HTTP")
-    timeout_default, timeout_limit = (360, 450) if mode == "innoagent" else (180, 240)
     return {
         "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
         "mode": mode,
@@ -61,8 +80,7 @@ def job_config(*, ordinary=True):
         **({"model_profile": "assessment"} if dedicated_assessment else {}),
         "stream": os.getenv("AI_STREAM", "1") == "1",
         "timeout_seconds": min(
-            timeout_limit,
-            max(30, int(os.getenv("AI_TIMEOUT_SECONDS", str(timeout_default)))),
+            240, max(30, int(os.getenv("AI_TIMEOUT_SECONDS", "180")))
         ),
         "max_tokens": min(16384, max(1024, int(os.getenv("AI_MAX_TOKENS", "8192")))),
         "assessment_prompt_version": "annual-source-references-1",
@@ -72,40 +90,78 @@ def job_config(*, ordinary=True):
     }
 
 
-def assessment_headers(config):
-    dedicated = config.get("model_profile") == "assessment"
-    if dedicated or os.getenv("AI_MODE") in NATIVE_REVIEW_MODES:
-        base = os.getenv("ASSESSMENT_MODEL_BASE_URL", "").rstrip("/")
-        key = (
-            os.getenv("ASSESSMENT_MODEL_API_KEY")
-            if config["mode"] == "chat" and config["base_url"].rstrip("/") == base
-            else None
-        )
-    else:
-        key = os.getenv("AI_API_KEY")
+class ReviewConfigError(ValueError):
+    pass
+
+
+def _validate_http_job(config: Mapping[str, object], active_mode: str) -> None:
+    if config.get("mode") not in _HTTP_REVIEW_MODES or active_mode not in REVIEW_MODES:
+        raise ReviewConfigError("审核模式无效，请重新发起审核")
+
+
+def _http_headers(config: Mapping[str, Any], active_mode: str) -> dict[str, str]:
+    _validate_http_job(config, active_mode)
+    base = os.getenv("AI_BASE_URL", "").rstrip("/")
+    if (
+        config["mode"] != active_mode
+        or not base
+        or config["base_url"].rstrip("/") != base
+    ):
+        return {}
+    key = os.getenv("AI_API_KEY")
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
-def request_submission_review(config, instruction, payload):
-    if config["mode"] in RUNTIME_MODES or os.getenv("AI_MODE") in RUNTIME_MODES:
+def assessment_headers(config: Mapping[str, Any]) -> dict[str, str]:
+    active_mode = os.getenv("AI_MODE", "rules")
+    if config.get("model_profile") != "assessment":
+        return _http_headers(config, active_mode)
+    _validate_http_job(config, active_mode)
+    base = os.getenv("ASSESSMENT_MODEL_BASE_URL", "").strip().rstrip("/")
+    if (
+        config["mode"] != "chat"
+        or not base
+        or config["base_url"].rstrip("/") != base
+        or config["model"] != os.getenv("ASSESSMENT_MODEL_NAME", "").strip()
+    ):
+        return {}
+    key = os.getenv("ASSESSMENT_MODEL_API_KEY")
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def review_runtime(config: Mapping[str, object]) -> RuntimeSettings:
+    try:
+        runtime = runtime_settings()
+    except ValueError as exc:
+        raise ReviewConfigError("材料审核配置无效") from exc
+    if (
+        config.get("mode") != runtime.mode
+        or config.get("base_url") != runtime.base_url
+        or config.get("model") != runtime.model
+        or config.get("api", config.get("pi_api")) != runtime.api
+    ):
+        raise ReviewConfigError("材料审核配置已变更，请重新发起审核")
+    return runtime
+
+
+def request_submission_review(
+    config: Mapping[str, Any], instruction: str, payload: Mapping[str, Any],
+    *, schema: type[BaseModel] | None = None,
+) -> dict[str, Any]:
+    active_mode = os.getenv("AI_MODE", "rules")
+    if config.get("mode") in RUNTIME_MODES or active_mode in RUNTIME_MODES:
         from ..harness.runtime import review_json
 
-        runtime = runtime_settings()
-        if (config["mode"] != runtime.mode or config["base_url"] != runtime.base_url
-                or config["model"] != runtime.model or config.get("api", config.get("pi_api")) != runtime.api):
-            raise ValueError("材料审核配置已变更，请重新发起审核")
-        return review_json(runtime, instruction, json.dumps(payload, ensure_ascii=False), int(config["timeout_seconds"]))
-    key = os.getenv("AI_API_KEY", "")
-    if "innoagent" in (config["mode"], os.getenv("AI_MODE")) and (
-        config["mode"] != os.getenv("AI_MODE")
-        or config["base_url"].rstrip("/") != os.getenv("AI_BASE_URL", "").rstrip("/")
-    ):
-        key = ""
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    if config["mode"] == "innoagent":
-        from .innoagent import request_review
-
-        return request_review(config, instruction, payload, headers)
+        stage("configuration")
+        runtime = review_runtime(config)
+        prompt = json.dumps(payload, ensure_ascii=False)
+        if schema is not None:
+            prompt += (
+                "\n只返回一个合法 JSON 对象。请用中文短句，解释中不要引用原文、字段名、英文或任何引号，"
+                "所有原文证据只写进 evidence，格式为由 source_id 对象组成的数组。"
+            )
+        return review_json(runtime, instruction, prompt, config["timeout_seconds"], schema=schema)
+    headers = _http_headers(config, active_mode)
     if config["mode"] == "chat":
         url = config["base_url"] + "/chat/completions"
         body = {
@@ -143,15 +199,15 @@ def request_submission_review(config, instruction, payload):
 
 
 def material_model_config() -> tuple[str, str, str] | None:
-    native_review = os.getenv("AI_MODE") in NATIVE_REVIEW_MODES
-    shared_base = os.getenv("AI_BASE_URL") if not native_review else None
+    shared = os.getenv("AI_MODE", "rules") in ("rules", *_HTTP_REVIEW_MODES)
+    shared_base = os.getenv("AI_BASE_URL") if shared else None
     base = (
         os.getenv("MATERIAL_MODEL_BASE_URL")
         or os.getenv("MODEL_BASE_URL")
         or shared_base
     )
     model = os.getenv("MATERIAL_MODEL_NAME") or os.getenv("MODEL_NAME")
-    if not model and not native_review:
+    if not model and shared:
         model = os.getenv("AI_MODEL")
     if not base or not model:
         return None

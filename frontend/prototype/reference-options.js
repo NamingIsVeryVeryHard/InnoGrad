@@ -1,8 +1,9 @@
-import { KIND_LABELS } from "./achievements-labels.js";
+import { KIND_LABELS, submissionLabel } from "./achievements-labels.js";
 import { achievementTitle } from "./achievements-ui.js";
 
 export const REFERENCE_KINDS = [
   "paper",
+  "patent",
   "software_copyright",
   "research_project",
   "competition",
@@ -22,20 +23,20 @@ const defaultEsc = (v) =>
       })[c],
   );
 
-const kindLabel = (kind) => KIND_LABELS[kind] || kind || "成果";
+const kindLabel = (kind) => KIND_LABELS[kind] || "其他成果";
 
 const PANEL_COPY = {
   scholarship: {
     heading: "关联已认定成果",
-    hint: "已配置引用规则的批次：论文与竞赛需同名申报并勾选归档，软著按已登记归档计数，手填专利不纳入自动评分；旧批次沿用表单申报。待补正材料归档后点“刷新匹配”带入。",
+    hint: "如任务要求引用成果，请勾选与申报名称相同的论文和竞赛归档。软件著作权按已登记的归档计数，专利请关联相应的归档材料。其他任务按申报表计分。补正材料归档后，请点击“刷新匹配”。",
   },
   midterm: {
     heading: "关联已认定成果",
-    hint: "按任务规则匹配有效归档，提交后固定所选版本。待补正材料归档后点“刷新匹配”带入。",
+    hint: "按任务规则匹配有效归档，提交后引用内容将固定。补正材料归档后，请点击“刷新匹配”。",
   },
   annual: {
     heading: "关联已认定成果",
-    hint: "按任务周期匹配有效归档，提交后固定所选版本。",
+    hint: "按任务周期匹配有效归档，提交后引用内容将固定。",
   },
 };
 
@@ -91,7 +92,7 @@ export function renderTaskReferenceSummary(requirements, esc = defaultEsc) {
     ? kinds.length
       ? kinds.map((k) => kindLabel(k)).join("、")
       : "未启用成果引用"
-    : "全部五类成果";
+    : "全部成果类别";
   const rangeText = start && end ? `${start} 至 ${end}` : "按统计周期年份";
   return `<p class="muted">可引用成果范围：${esc(kindText)} · 时间范围：${esc(rangeText)}</p>`;
 }
@@ -103,12 +104,6 @@ function formatDateRange(start, end) {
   return "按任务周期匹配";
 }
 
-function formatVersion(versionNumber) {
-  return Number.isFinite(Number(versionNumber)) && Number(versionNumber) > 0
-    ? `V${Number(versionNumber)}`
-    : "已固定版本";
-}
-
 function resolveTargetVersion(raw, row) {
   const targetId = row?.version_id;
   if (!targetId || !Array.isArray(raw?.versions)) return null;
@@ -118,11 +113,7 @@ function resolveTargetVersion(raw, row) {
 }
 
 function sourceTitle(kind, form, fallbackTitle) {
-  return (
-    achievementTitle(kind || "paper", form || {}) ||
-    fallbackTitle ||
-    "未命名成果"
-  );
+  return achievementTitle(kind, form || {}) || fallbackTitle || "未命名成果";
 }
 
 function renderSourcePreview(preview, esc) {
@@ -147,16 +138,13 @@ function renderSourcePreview(preview, esc) {
   const { raw, row } = preview;
   const targetVersion = resolveTargetVersion(raw, row);
   if (!targetVersion) {
-    const expectedVer =
-      row?.version_number != null && Number(row.version_number) > 0
-        ? `V${Number(row.version_number)}`
-        : "";
+    const expectedVer = submissionLabel(row?.version_number, "");
     return `<section class="ref-source-preview is-error" role="region" aria-label="引用来源详情">
       <div class="ref-source-head">
-        <strong>未找到指定版本快照${expectedVer ? `（${esc(expectedVer)}）` : ""}</strong>
+        <strong>未找到所选归档材料${expectedVer ? `（${esc(expectedVer)}）` : ""}</strong>
         <button type="button" class="linkbtn" data-ref-close-source aria-label="关闭来源核对">关闭</button>
       </div>
-      <p class="muted">未能读取所选归档版本的快照，可能已发生版本变更。请点击“刷新匹配”后重新核对。</p>
+      <p class="muted">请点击“刷新匹配”，重新核对归档材料。</p>
     </section>`;
   }
   const snapshot = targetVersion.snapshot;
@@ -166,19 +154,18 @@ function renderSourcePreview(preview, esc) {
   const files = (Array.isArray(raw?.files) ? raw.files : []).filter((f) =>
     fileIds.includes(f.id),
   );
-  const versionText = formatVersion(
+  const versionText = submissionLabel(
     targetVersion.number ?? row?.version_number,
   );
   const title = sourceTitle(raw?.kind || row?.kind, form, row?.title);
   const metaPairs = [
     ["成果类别", kindLabel(raw?.kind || row?.kind)],
-    ["引用版本", versionText],
     [
       "成果日期",
       row?.date ||
-        form.publication_date ||
-        form.acceptance_date ||
-        form.submission_date ||
+        (form.publication_status === "published"
+          ? form.publication_date || "发表时间待核实"
+          : form.acceptance_date || form.submission_date) ||
         form.registration_date ||
         form.completion_date ||
         form.project_end_date ||
@@ -218,7 +205,7 @@ function renderSourcePreview(preview, esc) {
                 `<a href="/api/v1/files/${encodeURIComponent(f.id)}/download" target="_blank" rel="noopener">${esc(f.name)}</a>`,
             )
             .join("、")}</div>`
-        : `<p class="muted">该版本未附带文件附件。</p>`
+        : `<p class="muted">本次提交没有附件。</p>`
     }
   </section>`;
 }
@@ -231,6 +218,7 @@ export function mountReferencePanel(
     api,
     toast = () => {},
     initialSelectedIds = [],
+    onSelectionChange,
     saveDraft,
     openCorrection,
     esc = defaultEsc,
@@ -254,6 +242,10 @@ export function mountReferencePanel(
     Array.isArray(payload?.eligible) ? payload.eligible : [];
   const currentCorrectionRows = () =>
     Array.isArray(payload?.corrections) ? payload.corrections : [];
+  const notifySelection = () =>
+    onSelectionChange?.(
+      currentEligibleRows().filter((row) => selectedIds.has(row.submission_id)),
+    );
 
   const findRow = (id) =>
     currentEligibleRows().find((r) => r.submission_id === id) ||
@@ -294,14 +286,14 @@ export function mountReferencePanel(
           const badgeText = matched.length
             ? `已匹配 ${matched.length} 项`
             : pending.length
-              ? `缺有效归档 · ${pending.length} 项待补正`
+              ? `${pending.length} 项待处理`
               : "缺项";
 
           const matchedHtml = matched.length
             ? `<ul class="ref-list" aria-label="${esc(label)}已匹配成果">${matched
                 .map((row) => {
                   const checked = selectedIds.has(row.submission_id);
-                  const verText = formatVersion(row.version_number);
+                  const verText = submissionLabel(row.version_number);
                   const metaParts = [verText, "有效归档"];
                   if (row.date) metaParts.push(row.date);
                   return `<li class="ref-row">
@@ -322,22 +314,25 @@ export function mountReferencePanel(
 
           const pendingHtml = pending.length
             ? `<div class="ref-corrections">
-                <p class="ref-corrections-title">待补正材料（归档后点“刷新匹配”带入）</p>
-                <ul class="ref-list" aria-label="${esc(label)}待补正材料">${pending
+                <p class="ref-corrections-title">待处理材料（暂未计入）</p>
+                <ul class="ref-list" aria-label="${esc(label)}待处理材料">${pending
                   .map((row) => {
                     const metaParts = [
-                      row.version_number ? `V${row.version_number}` : "待补正",
-                      "缺少有效归档",
+                      row.version_number
+                        ? submissionLabel(row.version_number)
+                        : "待补正",
+                      row.pending_reason ? "有效归档" : "缺少有效归档",
                     ];
                     if (row.date) metaParts.push(row.date);
                     return `<li class="ref-row is-correction">
                       <div class="ref-row-main">
                         <span class="ref-row-title">${esc(row.title)}</span>
                         <small class="ref-row-meta">${esc(metaParts.join(" · "))}</small>
+                        ${row.pending_reason ? `<span>${esc(row.pending_reason)}</span>` : ""}
                       </div>
                       <div class="ref-row-actions">
                         <button type="button" class="linkbtn" data-ref-source="${esc(row.submission_id)}" aria-label="查看来源：${esc(row.title)}">查看来源</button>
-                        <button type="button" class="btn ref-correct-btn" data-ref-correct="${esc(row.submission_id)}" aria-label="去补正：${esc(row.title)}">去补正</button>
+                        ${row.pending_reason ? "" : `<button type="button" class="btn ref-correct-btn" data-ref-correct="${esc(row.submission_id)}" aria-label="去补正：${esc(row.title)}">去补正</button>`}
                       </div>
                     </li>`;
                   })
@@ -426,8 +421,8 @@ export function mountReferencePanel(
         ? data.corrections.length
         : 0;
       statusMessage = isRefresh
-        ? `已刷新匹配：${eligibleCount} 项有效归档${correctionCount ? `，${correctionCount} 项待补正` : ""}。`
-        : `已匹配 ${eligibleCount} 项有效归档${correctionCount ? `，${correctionCount} 项待补正` : ""}。`;
+        ? `已刷新匹配：${eligibleCount} 项有效归档${correctionCount ? `，${correctionCount} 项待处理` : ""}。`
+        : `已匹配 ${eligibleCount} 项有效归档${correctionCount ? `，${correctionCount} 项待处理` : ""}。`;
     } catch (err) {
       if (destroyed) return;
       loadError = err?.message || "加载可引用成果失败";
@@ -436,6 +431,7 @@ export function mountReferencePanel(
       loading = false;
       render();
     }
+    if (!destroyed && !loadError) notifySelection();
   }
 
   async function openSource(targetId) {
@@ -505,6 +501,7 @@ export function mountReferencePanel(
       selectedIds.delete(val);
       uncheckedIds.add(val);
     }
+    notifySelection();
   };
 
   const onClick = (event) => {
@@ -573,20 +570,19 @@ export function renderFrozenReferences(refs, { esc = defaultEsc } = {}) {
   if (!list.length) return "";
   return `<div class="ref-frozen-list">${list
     .map((ref) => {
-      const kind = ref?.kind || "paper";
+      const kind = ref?.kind;
       const title =
         (ref?.form && achievementTitle(kind, ref.form)) ||
         ref?.title ||
         "已引用成果";
-      const hasVersion =
-        ref?.version_number != null && Number(ref.version_number) > 0;
+      const version = submissionLabel(ref?.version_number, "");
       const recognitionText =
         ref?.recognition === "archived" || !ref?.recognition
           ? "已认定归档"
           : "待核验";
       const metaParts = [];
-      if (hasVersion) metaParts.push(`V${Number(ref.version_number)}`);
-      metaParts.push(recognitionText, "已固定引用版本");
+      if (version) metaParts.push(version);
+      metaParts.push(recognitionText, "引用内容已固定");
       const sourceAction = ref?.submission_id
         ? ref?.version_id
           ? `reference-source:${esc(ref.submission_id)}:${esc(ref.version_id)}`

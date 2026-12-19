@@ -6,6 +6,7 @@ const path = require("node:path");
 const { createInterface } = require("node:readline");
 const { before, after, test } = require("node:test");
 const { chromium } = require("playwright");
+const { expect } = require("playwright/test");
 
 const backend = path.resolve(__dirname, "../../../backend");
 const attachment = path.join(__dirname, "workflow-fixture.pdf");
@@ -132,6 +133,33 @@ async function seedDraftFields(page, record, fields) {
   assert.equal(response.status(), 200, await response.text());
 }
 
+async function archivePaper(t, student, id) {
+  const teacher = await login(t, "teacher", "/");
+  const { csrf_token } = await (
+    await teacher.request.get(origin + "/api/v1/me")
+  ).json();
+  const current = await record(student, id);
+  const decision = await teacher.request.post(
+    origin + "/api/v1/submissions/" + id + "/decision",
+    {
+      headers: {
+        "X-CSRF-Token": csrf_token,
+        "Idempotency-Key": "archive-paper-" + id,
+      },
+      data: {
+        expected_lock_version: current.lock_version,
+        version_id: current.versions[0].id,
+        outcome: "approved",
+        opinion: "合成论文核验通过",
+      },
+    },
+  );
+  assert.equal(decision.status(), 200, await decision.text());
+  await expect
+    .poll(async () => (await record(student, id)).status)
+    .toBe("archived");
+}
+
 async function fill(form, fields) {
   for (const [name, value] of Object.entries(fields)) {
     const input = form.locator(`[name=${name}]`);
@@ -186,6 +214,177 @@ async function openFromRoot(page, title) {
     .click({ timeout: 10_000 });
 }
 
+test("工作台可直接登记专利、移除误传附件并保存未完成的草稿", async (t) => {
+  const page = await login(t, "student1", "/");
+  const { id } = await write(
+    page,
+    "/submissions",
+    "POST",
+    () => page.locator("#createPatent").click(),
+    201,
+  );
+  const form = page.locator("#draftForm");
+  await fill(form, { title: "申请阶段草稿", patent_status: "applied" });
+  await write(
+    page,
+    `/${id}/files`,
+    "POST",
+    () => form.locator("input[type=file]").setInputFiles(attachment),
+    201,
+  );
+  await form.getByRole("button", { name: "移除关联" }).click();
+  await write(
+    page,
+    `/${id}/draft`,
+    "PATCH",
+    () => form.getByRole("button", { name: "保存草稿" }).click(),
+    200,
+  );
+  const { draft } = await record(page, id);
+  assert.deepEqual(draft.form, {
+    title: "申请阶段草稿",
+    patent_status: "applied",
+  });
+  assert.deepEqual(draft.file_ids, []);
+  assert.deepEqual(draft.file_roles, {});
+});
+
+test("校园端登记专利后从工作台续填，教师可核对公开信息和附件", async (t) => {
+  const page = await login(t, "student1");
+  const id = await createAchievement(page, "patents", "new-patent");
+  const form = page.locator("#edit-form");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const patent = {
+    title: "跨入口专利登记",
+    patent_type: "发明",
+    patent_status: "published",
+    application_number: "CN202610000002.0",
+    applicant: "合成大学",
+    inventors: "合成合作者、演示学生一",
+    application_date: "2026-01-02",
+  };
+  await fill(form, patent);
+  await expect(form.getByLabel("公开号（必填）")).toHaveJSProperty(
+    "required",
+    true,
+  );
+  await expect(form.getByLabel("公开日期（必填）")).toHaveAttribute(
+    "min",
+    "2026-01-02",
+  );
+  await fill(form, { patent_status: "granted" });
+  await expect(form.getByLabel("公开号（选填）")).toHaveJSProperty(
+    "required",
+    false,
+  );
+  await expect(form.getByLabel("授权公告号（必填）")).toHaveJSProperty(
+    "required",
+    true,
+  );
+  await expect(form.getByLabel("授权日期（必填）")).toHaveAttribute(
+    "min",
+    "2026-01-02",
+  );
+  await fill(form, { publication_date: "2026-04-06" });
+  await expect(form.getByLabel("公开号（必填）")).toHaveJSProperty(
+    "required",
+    true,
+  );
+  await expect(form.locator("[name=grant_date]")).toHaveAttribute(
+    "min",
+    "2026-04-06",
+  );
+  await fill(form, { patent_status: "preliminary" });
+  await expect(form.locator("[name=publication_date]")).toHaveValue(
+    "2026-04-06",
+  );
+  await expect(form.getByLabel("授权日期（选填）")).toHaveJSProperty(
+    "required",
+    false,
+  );
+  await fill(form, { publication_date: "", patent_status: "published" });
+  await expect(form.locator("[name=inventor_order]")).toHaveAttribute(
+    "max",
+    "2",
+  );
+  assert.ok(
+    await form.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+  );
+  const file = await upload(page, id, "patent_publication");
+  await saveCampus(page, id);
+  assert.deepEqual((await record(page, id)).draft.form, patent);
+  await openFromRoot(page, patent.title);
+  const root = page.locator("#draftForm");
+  await expect(root.locator("[name=patent_status]")).toHaveValue("published");
+  await expect(root.getByLabel("公开日期（必填）")).toHaveJSProperty(
+    "required",
+    true,
+  );
+  await expect(root.locator("select[aria-label]")).toHaveValue(
+    "patent_publication",
+  );
+  const publication = {
+    publication_number: "CN123456789A",
+    publication_date: "2026-04-06",
+  };
+  await fill(root, { inventor_order: "2", ...publication });
+  await write(
+    page,
+    `/${id}/submit`,
+    "POST",
+    () => root.getByRole("button", { name: "确认并正式提交" }).click(),
+    202,
+  );
+  const snapshot = (await record(page, id)).versions[0].snapshot;
+  assert.deepEqual(snapshot.form, {
+    ...patent,
+    ...publication,
+    inventor_order: 2,
+  });
+  assert.deepEqual(snapshot.file_roles, { [file]: "patent_publication" });
+  const teacher = await login(t, "teacher", "/");
+  await openFromRoot(teacher, patent.title);
+  const version = teacher
+    .locator("#detail .version")
+    .filter({ hasText: patent.application_number })
+    .first();
+  await expect(version).toContainText("公开日期");
+  await expect(version).toContainText("已公开");
+  await expect(version).toContainText("专利公开文件");
+  await expect(version).not.toContainText(/patent_status|已发表|论文标题/);
+  await teacher.getByRole("button", { name: "打开 Agent 助手" }).click();
+  const panel = teacher.getByRole("dialog", { name: "InnoGrad Agent 对话" });
+  await panel.getByLabel("你的问题").fill("查看待审核专利");
+  const { result } = await write(
+    teacher,
+    "/turns",
+    "POST",
+    () => panel.getByRole("button", { name: /发送问题|发送追问/ }).click(),
+    200,
+  );
+  assert.equal(result.applied_query.domain, "patent");
+  assert.equal(result.applied_query.time_range.field, "application_date");
+  for (const key of ["patent_record_count", "patent_student_count"])
+    assert.equal(
+      result.summary.metrics.find((metric) => metric.key === key)?.value,
+      1,
+    );
+  const table = panel.locator('[data-component="DataTable"]');
+  for (const label of [
+    "专利名称",
+    "申请号",
+    "申请日期",
+    "专利状态",
+    "公开日期",
+    "已公开",
+    patent.application_number,
+  ])
+    await expect(table).toContainText(label);
+  await expect(table).not.toContainText(
+    /patent_status|已发表|论文标题|list_patents/,
+  );
+});
+
 for (const spec of [
   {
     section: "software",
@@ -230,6 +429,24 @@ for (const spec of [
       const id = await createAchievement(page, spec.section, spec.action);
       const form = page.locator("#edit-form");
       await fill(form, spec.fields);
+      if (spec.kind === "software_copyright") {
+        const status = form.locator("#sw-reg-status");
+        await status.selectOption("applying");
+        await status.selectOption("registered");
+        for (const field of ["registration_number", "registration_date"])
+          await expect(form.locator(`[name=${field}]`)).toHaveValue(
+            spec.fields[field],
+          );
+        const writes = [];
+        page.on("request", (request) => {
+          if (request.method() === "PATCH") writes.push(request.url());
+        });
+        await form.locator("[value=submit]").click();
+        await expect(page.locator("#toast")).toContainText(
+          "登记证书或证明附件",
+        );
+        assert.deepEqual(writes, []);
+      }
       const fileId = await upload(page, id, spec.role);
       const linked = form.locator(".artifact-row [data-art=file_id]");
       if (spec.kind === "research_project") {
@@ -274,6 +491,7 @@ for (const spec of [
           () => root.getByRole("button", { name: "确认并正式提交" }).click(),
           202,
         );
+        await archivePaper(t, page, paper.id);
         referenced = submitted.version_id;
         await seedDraftFields(page, await record(page, id), {
           reference_ids: [paper.id],
@@ -324,7 +542,7 @@ for (const spec of [
       );
       const receipt = page.locator("#dialog");
       await form.waitFor({ state: "hidden" });
-      await receipt.getByText(/已正式提交 V1/).waitFor();
+      await receipt.getByText(/已正式提交（第 1 次提交）/).waitFor();
       await receipt.getByLabel("关闭", { exact: true }).click();
       await receipt.waitFor({ state: "hidden" });
       const submitted = await record(page, id);
@@ -376,6 +594,11 @@ for (const spec of [
           .getByText(spec.fields[spec.name], { exact: true })
           .waitFor({ timeout: 5000 });
         await source.click({ timeout: 5000 });
+        const drawer = panel.getByRole("dialog", { name: "原始材料" });
+        await drawer
+          .locator(`a[href="/api/v1/files/${fileId}/download"]`)
+          .waitFor({ timeout: 5000 });
+        await drawer.getByRole("button", { name: "打开材料页面" }).click();
         await teacher
           .locator(`#detail a[href="/api/v1/files/${fileId}/download"]`)
           .waitFor({ timeout: 5000 });
@@ -456,6 +679,7 @@ test(
       () => root.getByRole("button", { name: "确认并正式提交" }).click(),
       202,
     );
+    await archivePaper(t, page, id);
     const paperSnapshot = (await record(page, id)).versions[0].snapshot;
     assert.equal(paperSnapshot.form.authors[0].is_self, true);
     assert.equal(paperSnapshot.form.doi, paper.doi);
@@ -527,7 +751,8 @@ test(
     assert.equal(annualSnapshot.form.plan, annualDraft.form.plan);
     assert.deepEqual(annualSnapshot.file_ids, [annualFile]);
     assert.equal(
-      annualSnapshot.references[0].version_id,
+      annualSnapshot.references.find((ref) => ref.submission_id === id)
+        ?.version_id,
       (await record(page, id)).current_version_id,
     );
   },
@@ -643,3 +868,174 @@ test(
     assert.deepEqual(snapshot.file_roles, { [fileId]: "presentation_proof" });
   },
 );
+
+async function retryLostReply(page, endpoint) {
+  const submit = page.locator("#modal-form button.primary");
+  const requests = [];
+  await page.route("**/api/v1" + endpoint, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    requests.push({
+      key: await route.request().headerValue("idempotency-key"),
+      id: (await response.json()).id,
+    });
+    if (requests.length === 1) return route.abort("failed");
+    await route.fulfill({ response });
+  });
+  await submit.click();
+  await expect(page.locator("#toast")).toContainText("网络连接中断");
+  const result = await write(page, endpoint, "POST", () => submit.click(), 201);
+  assert.ok(requests[0].key);
+  assert.ok(result.id);
+  assert.deepEqual(requests, [requests[0], requests[0]]);
+  return result.id;
+}
+
+test("单一教师需确认创建，丢失响应后重试只创建一份成果", async (t) => {
+  const page = await login(t, "student2");
+  await openSidebarPage(page, "competitions");
+  await page.locator("[data-action=new-competition]").click();
+  await expect(page.locator("#modal-form")).toContainText("上海智能教育研究院");
+  await expect(page.locator("#modal-form select")).toHaveCount(0);
+  const first = await retryLostReply(page, "/submissions");
+  await page.locator("#edit-form").waitFor();
+  await page.locator(".dialog-head [data-close]").click();
+  const second = await createAchievement(
+    page,
+    "competitions",
+    "new-competition",
+  );
+  assert.notEqual(first, second);
+});
+
+test("发布任务丢失响应后重试，学生立即重开同一份工作稿", async (t) => {
+  const manager = await login(t, "manager");
+  await openSidebarPage(manager, "scholarship");
+  await manager.locator('[data-action="new-task:scholarship"]').click();
+  const form = manager.locator("#modal-form");
+  await fill(form, {
+    title: "重试与重开",
+    deadline: "2099-12-31",
+    rule_id: "scholarship-1",
+    period: "2026",
+    reference_start: "2026-01-01",
+    reference_end: "2026-12-31",
+  });
+  await form.getByLabel(/演示学生二/).check();
+  const endpoint = "**/api/v1/cultivation-tasks";
+  await manager.route(
+    endpoint,
+    (route) => route.fulfill({ status: 201, body: "{" }),
+    { times: 1 },
+  );
+  const [initial] = await Promise.all([
+    manager.waitForRequest(endpoint),
+    form.locator("button.primary").click(),
+  ]);
+  await expect(manager.locator("#toast")).toContainText("未收到完整的创建结果");
+  await form.locator("[name=title]").fill("修改名称后重试");
+  const next = manager.waitForRequest(endpoint);
+  const task = await retryLostReply(manager, "/cultivation-tasks");
+  assert.notEqual(
+    await initial.headerValue("idempotency-key"),
+    await (await next).headerValue("idempotency-key"),
+  );
+  const page = await login(t, "student2");
+  await openSidebarPage(page, "scholarship");
+  const start = page.locator(`[data-action="start-task:${task}"]`);
+  const posts = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/submissions") && r.method() === "POST")
+      posts.push(r.url());
+  });
+  await start.click();
+  await page.locator("#assessment-edit").waitFor();
+  await page.locator(".dialog-head [data-close]").click();
+  await start.click();
+  await expect(page.locator("#assessment-edit")).toBeVisible();
+  assert.equal(posts.length, 1);
+});
+
+test("项目附件替换后手填成果与提交版本关联新附件", async (t) => {
+  const page = await login(t, "student2");
+  const id = await createAchievement(page, "projects", "new-project");
+  const form = page.locator("#edit-form");
+  const first = await upload(page, id, "experiment_report");
+  await fill(form, {
+    project_name: "替换附件测试",
+    completion_date: "2026-03-02",
+    stage_deliverables: "完成实验",
+  });
+  await form.locator("#add-artifact-btn").click();
+  await form.locator("[data-art=name]").fill("手填实验报告");
+  const linked = form.locator("[data-art=file_id]");
+  await linked.selectOption(first);
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    form.locator("[data-replace-file]").click(),
+  ]);
+  const replacement = await write(
+    page,
+    `/${id}/files`,
+    "POST",
+    () => chooser.setFiles(attachment),
+    201,
+  );
+  assert.notEqual(replacement.id, first);
+  await expect(linked).toHaveValue(replacement.id);
+  await write(
+    page,
+    `/${id}/submit`,
+    "POST",
+    () => form.locator("[value=submit]").click(),
+    202,
+  );
+  const { snapshot } = (await record(page, id)).versions[0];
+  assert.deepEqual(snapshot.file_ids, [replacement.id]);
+  assert.equal(snapshot.form.linked_artifacts[0].file_id, replacement.id);
+  assert.equal(snapshot.form.linked_artifacts[0].name, "手填实验报告");
+});
+
+test("批量附件逐项报告无效文件并保存后续成功项", async (t) => {
+  const page = await login(t, "student2");
+  const id = await createAchievement(page, "exchanges", "new-exchange");
+  const pdf = await readFile(attachment);
+  const files = ["A", "B", "C", "D"].map((name) => ({
+    name: name + ".pdf",
+    mimeType: "application/pdf",
+    buffer: ["B", "D"].includes(name) ? Buffer.from("invalid") : pdf,
+  }));
+  await page.locator("#attachments").setInputFiles(files);
+  await expect(page.locator("#attached")).toContainText("C.pdf");
+  for (const name of ["B.pdf", "D.pdf"])
+    await expect(page.locator("#upload-dropzone [role=alert]")).toContainText(
+      name,
+    );
+  await saveCampus(page, id);
+  assert.equal((await record(page, id)).draft.file_ids.length, 2);
+});
+
+test("导入成功后名单刷新失败仍显示初始凭据", async (t) => {
+  const page = await login(t, "manager");
+  await openSidebarPage(page, "students");
+  await page.locator("[data-action=import]").click();
+  await page.locator("#csv-file").setInputFiles({
+    name: "students.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "姓名,学号,年级,专业,导师,研究方向\n导入测试,202609901,2026,教育学,上海智能教育研究院,智能教育",
+    ),
+  });
+  await page.route("**/api/v1/students", (route) => route.abort("failed"));
+  const result = await write(
+    page,
+    "/commit",
+    "POST",
+    () => page.locator("#confirm-import").click(),
+    200,
+  );
+  await expect(page.locator("#toast")).toContainText("网络连接中断");
+  await expect(page.locator("#dialog code")).toHaveText(
+    result.created[0].initial_password,
+  );
+});

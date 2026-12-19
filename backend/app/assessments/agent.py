@@ -11,17 +11,28 @@ from typing import Any, Literal, TypeVar, cast
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ..model_client.requests import assessment_headers
+from ..harness.contracts import (
+    PlannerConfigError,
+    PlannerInvalidOutputError,
+    PlannerUnavailableError,
+)
+from ..model_client.requests import (
+    ReviewConfigError,
+    assessment_headers,
+    review_runtime,
+)
+from ..submissions.annual_references import reference_context
 from ..submissions.review import Check, Evidence, validate_evidence
 from .annual import (
     DIMENSIONS,
     DOCTORAL_YEAR,
     audit_annual_evidence,
+    dimension_quotes_supported,
     evidence_statements,
     only_planned_work,
     score_annual,
 )
-from .rules import clean, rounded, score_scholarship, totals
+from .rules import clean, factual_clauses, rounded, score_scholarship, totals
 
 _T = TypeVar("_T")
 _RESEARCH_SCORE_KEYS = (
@@ -49,7 +60,7 @@ def research_quotes_supported(quotes: Sequence[str]) -> tuple[bool, bool]:
         return False, False
     if only_planned_work(nonempty):
         return False, True
-    joined = "\n".join(nonempty)
+    joined = "\n".join(factual_clauses("\n".join(nonempty)))
     return bool(_SCHOLARSHIP_RESEARCH_FACT.search(joined)), False
 
 
@@ -87,23 +98,50 @@ class AnnualFacts(Strict):
     ai_writing_note: str = Field(max_length=2000)
 
 
-class ScholarshipSuggestion(Strict):
+class ResearchSuggestion(Strict):
     strategy: float = Field(ge=0, le=12)
     contribution: float = Field(ge=0, le=12)
     importance: float = Field(ge=0, le=10)
     completion: float = Field(ge=0, le=6)
-    student_work: float = Field(default=0, ge=0, le=8)
-    social_service: float = Field(default=0, ge=0, le=4)
     application: float = Field(ge=0, le=8)
     research_reason: str = Field(min_length=1, max_length=3000)
-    service_reason: str = Field(default="", max_length=3000)
     research_source_ids: list[str] = Field(default_factory=list, max_length=10)
+
+
+class ScholarshipSuggestion(ResearchSuggestion):
+    student_work: float = Field(default=0, ge=0, le=8)
+    social_service: float = Field(default=0, ge=0, le=4)
+    service_reason: str = Field(default="", max_length=3000)
     service_source_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 def request_structured(
     config: Mapping[str, Any], payload: Mapping[str, Any], instruction: str
 ) -> Any:
+    if config.get("mode") == "pi":
+        from ..harness.runtime import parse_review, run_agent
+
+        runtime = review_runtime(config)
+        deadline = config.get("_deadline")
+        remaining = (
+            float(deadline) - time.monotonic()
+            if deadline is not None
+            else float(config["timeout_seconds"])
+        )
+        if remaining <= 0:
+            raise TimeoutError
+        try:
+            response = run_agent(
+                runtime,
+                system_prompt=instruction,
+                prompt=json.dumps(payload, ensure_ascii=False),
+                timeout_seconds=remaining,
+            )
+        except PlannerUnavailableError as exc:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError from exc
+            raise
+        return parse_review(response)
     headers = assessment_headers(config)
     if config["mode"] == "chat":
         from ..model_client.transport import chat_json
@@ -127,9 +165,15 @@ def safe_error(exc: BaseException) -> str:
 
     if isinstance(exc, DocumentTextError):
         return str(exc) + "；本次尚未进入模型评分，请查看材料解析提示。"
-    if isinstance(exc, httpx.HTTPStatusError):
+    if isinstance(exc, (ReviewConfigError, PlannerConfigError)):
+        reason = "模型评分服务配置无效或与提交时不一致"
+    elif isinstance(exc, PlannerUnavailableError):
+        reason = "模型评分服务暂时不可用"
+    elif isinstance(exc, PlannerInvalidOutputError):
+        reason = "模型评分服务返回了无效的执行结果"
+    elif isinstance(exc, httpx.HTTPStatusError):
         reason = f"模型接口返回HTTP {exc.response.status_code}"
-    elif isinstance(exc, httpx.TimeoutException):
+    elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         stages = {
             "connecting": "连接或等待响应头",
             "waiting_output": "等待首段评分文字",
@@ -176,6 +220,8 @@ def validated_request(
             candidate = request_structured(run_config, current_payload, instruction)
             report_progress(run_config, "validating")
             return validator(candidate), bool(attempt)
+        except ReviewConfigError:
+            raise
         except (ValueError, KeyError, TypeError) as exc:
             if attempt:
                 raise
@@ -368,12 +414,108 @@ def validate_scholarship(
 EDUCATION_DIRECTION = re.compile(
     r"智能教育|教育大模型|教育智能体|智能测评|智慧教育|教育数据|教育场景"
 )
-NEGATED_DIRECTION = re.compile(
-    r"无关|不(?:涉及|属于|面向|聚焦|适用)|未(?:涉及|用于|面向|对接)|并非|不是"
+STRATEGIC_ALIGNMENT = re.compile(r"国家战略|学校战略|国家智慧教育|研究院重点")
+
+
+def _research_bands(text: str, form_text: str) -> dict[str, tuple[int, int, str]]:
+    """Use explicit milestones in the cited text to bound, not replace, judgement."""
+    bands: dict[str, tuple[int, int, str]] = {}
+    if STRATEGIC_ALIGNMENT.search(form_text):
+        bands["strategy"] = (10, 12, "战略对接")
+    elif EDUCATION_DIRECTION.search(text):
+        bands["strategy"] = (8, 10, "智能教育相关")
+
+    if re.search(
+        r"(?:本人|我)(?:担任|作为|是)?(?:项目负责人|课题负责人|主持|牵头)", text
+    ):
+        bands["contribution"] = (10, 12, "本人主持或负责项目")
+    elif re.search(r"(?:本人|我)(?:担任|作为|是)?核心成员", text):
+        bands["contribution"] = (7, 9, "本人为核心成员")
+    elif re.search(r"(?:本人|我)(?:是|作为)?一般成员", text):
+        bands["contribution"] = (4, 6, "本人为一般成员")
+
+    if re.search(r"国家(?:级)?重大(?:项目|课题|专项)", text):
+        bands["importance"] = (9, 10, "国家重大项目")
+    elif re.search(r"省部级[^；]*(?:课题|项目)", text):
+        bands["importance"] = (7, 8, "省部级项目")
+    elif re.search(r"校级[^；]*(?:课题|项目)", text):
+        bands["importance"] = (5, 6, "校级项目")
+
+    online = re.search(r"已(?:经)?(?:正式)?上线|正式上线|上线运行", text)
+    if re.search(r"已(?:经)?(?:顺利|正式)?(?:结题|结项)|通过结题验收", text):
+        bands["completion"] = (5, 6, "已结题或结项")
+    elif online:
+        bands["completion"] = (5, 6, "已上线")
+    elif re.search(r"(?:完成|形成|开发出|实现|制成|做出)[^；]*原型|原型已完成", text):
+        bands["completion"] = (3, 4, "已完成原型")
+    elif "在研" in text:
+        bands["completion"] = (1, 2, "项目在研")
+
+    if re.search(r"(?:已接入|已在|上线于)国家(?:级|智慧教育)平台", text):
+        bands["application"] = (7, 8, "国家平台应用")
+    elif online:
+        bands["application"] = (5, 6, "已上线")
+    elif re.search(
+        r"(?:已|开展|完成|进行|投入|在[^；]*)(?:试用|试点)|(?:试用|试点)(?:中|了|成功)",
+        text,
+    ):
+        bands["application"] = (3, 4, "已试点或试用")
+    return bands
+
+
+_CREDITS = re.compile(
+    r"(?:^|；)(?:本学年|本年度|目前|本人|课程学习|累计|共计|共|已累计)*"
+    r"(?:已修满|已修得|已修完|已修|累计获得|累计修得)\s*(\d+(?:\.\d+)?)\s*学分"
 )
-STRATEGIC_ALIGNMENT = re.compile(
-    r"国家战略|学校战略|国家智慧教育|教育部|国家级教育|研究院重点"
-)
+_OBSERVATIONS = {
+    "文献阅读": re.compile(r"(?:已|累计)(?:阅读|精读|研读)(?:文献)?\s*\d+\s*篇"),
+    "科研训练": re.compile(
+        r"(?:已(?:完成)?|\d+月\d+日)(?:向[^；]*)?投稿|已完成[^；]*实验"
+    ),
+    "学术交流": re.compile(
+        r"(?:参加|出席)(?:了)?学术会议\s*[\d一二两三四五六七八九十]+\s*次"
+    ),
+}
+
+
+def _apply_observations(
+    data: dict[str, Any], quotes: list[str], targets: Mapping[str, Any]
+) -> None:
+    name = str(data["name"])
+    relevant = [
+        statement
+        for quote in quotes
+        for statement in evidence_statements(quote)
+        if dimension_quotes_supported(name, data, [statement])
+    ]
+    if only_planned_work(relevant):
+        data.update(
+            observed_present=False,
+            action_count=0,
+            target_status="待核验",
+            basis="引文列出计划目标，尚无实际完成记录。",
+        )
+        return
+    actual = "；".join(factual_clauses("\n".join(relevant)))
+    if name == "课程学习":
+        credits = {float(value) for value in _CREDITS.findall(actual)}
+        if len(credits) != 1:
+            return
+        earned = credits.pop()
+        data.update(claim_present=True, observed_present=True)
+        required = targets["required_credits"]
+        if required is not None:
+            data.update(
+                target_status="达标" if earned >= required else "未达标",
+                basis=f"引文记载已修{earned:g}学分，任务要求{required:g}学分。",
+            )
+        elif data["target_status"] == "未达标":
+            data.update(
+                target_status="待核验",
+                basis=f"已修{earned:g}学分，任务未配置学分要求。",
+            )
+    elif name in _OBSERVATIONS and _OBSERVATIONS[name].search(actual):
+        data.update(claim_present=True, observed_present=True)
 
 
 def validate_references(
@@ -421,14 +563,10 @@ def validate_references(
             data.update(grade_known=False, goal_count=0)
         if fact.name != DIMENSIONS[4]:
             data["action_count"] = 0
-        if fact.name in (DIMENSIONS[3], DIMENSIONS[4]) and only_planned_work(
-            [str(catalog[ident]["quote"]) for ident in ids]
-        ):
-            data.update(observed_present=False, action_count=0)
-            if fact.target_status in ("达标", "部分达标"):
-                data.update(
-                    target_status="待核验", basis="引文列出计划目标，尚无实际完成记录。"
-                )
+        if fact.name != DIMENSIONS[0]:
+            _apply_observations(
+                data, [str(catalog[ident]["quote"]) for ident in ids], rules["targets"]
+            )
         references[fact.name] = ids
         data["evidence"] = [
             {
@@ -460,21 +598,6 @@ def validate_references(
         if ident in used
     }
     result["citation_method"] = "source_ids_to_verbatim_spans"
-    audit = audit_annual_evidence(result_facts)
-    warnings_list: list[str] = list(result.get("warnings") or [])
-    if audit["overused_quotes"]:
-        warnings_list.append("部分分项重复引用同一原文片段，请教师对照原件单独复核。")
-    if audit["unsupported_dimensions"]:
-        dims_text = "、".join(audit["unsupported_dimensions"][:4])
-        warnings_list.append(
-            f"部分分项引用原文缺少对应可核对事实（{dims_text}），请教师单独复核。"
-        )
-    if audit["planned_only_dimensions"]:
-        dims_text = "、".join(audit["planned_only_dimensions"][:4])
-        warnings_list.append(
-            f"部分分项仅引用计划陈述而缺少已完成事实（{dims_text}），请教师单独复核。"
-        )
-    result["warnings"] = warnings_list
     return result
 
 
@@ -507,9 +630,39 @@ def validate_annual(
                 ],
                 blocks,
             )
-    result = score_annual([f.model_dump() for f in parsed.dimensions], rules)
-    result["facts"] = [f.model_dump() for f in parsed.dimensions]
+    facts = [f.model_dump() for f in parsed.dimensions]
+    audit = audit_annual_evidence(facts)
+    unverified = set(audit["unsupported_dimensions"])
+    scoring_facts = [fact.copy() for fact in facts]
+    for fact in scoring_facts:
+        if fact["name"] in unverified:
+            fact.update(
+                claim_present=False,
+                observed_present=False,
+                grade_known=False,
+                goal_count=0,
+                action_count=0,
+                target_status="待核验",
+                basis="引文缺少本分项对应事实，按待核验处理，请教师核对原件。",
+                suggestion="",
+            )
+    result = score_annual(scoring_facts, rules)
+    result["facts"] = facts
     result["ai_writing_note"] = parsed.ai_writing_note
+    warnings_list: list[str] = list(result.get("warnings") or [])
+    if audit["overused_quotes"]:
+        warnings_list.append("部分分项重复引用同一原文片段，请教师对照原件单独复核。")
+    if audit["unsupported_dimensions"]:
+        dims_text = "、".join(audit["unsupported_dimensions"][:4])
+        warnings_list.append(
+            f"部分分项引用原文缺少对应可核对事实（{dims_text}），请教师单独复核。"
+        )
+    if audit["planned_only_dimensions"]:
+        dims_text = "、".join(audit["planned_only_dimensions"][:4])
+        warnings_list.append(
+            f"部分分项仅引用计划陈述而缺少已完成事实（{dims_text}），请教师单独复核。"
+        )
+    result["warnings"] = warnings_list
     return result
 
 
@@ -546,7 +699,6 @@ def suggest(
         catalog = scholarship_catalog(form, blocks, file_names)
         data: dict[str, Any] = {
             "research_application": form["research_application"],
-            "student_service": form["student_service"],
             "sources": [
                 {
                     "source_id": ident,
@@ -558,8 +710,12 @@ def suggest(
                 if item["scope"] != "service"
             ],
             "rules": rules,
-            "output_schema": ScholarshipSuggestion.model_json_schema(),
         }
+        if config.get("mode") == "pi":
+            data["output_schema"] = ResearchSuggestion.model_json_schema()
+        else:
+            data["student_service"] = form["student_service"]
+            data["output_schema"] = ScholarshipSuggestion.model_json_schema()
         instruction = common + (
             "客观分论文28、专利6、竞赛6以及学生工作8、社会服务4已按申报规则锁定，不得修改或覆盖。只评科研应用5个主观小分："
             "方向strategy0-12，智能教育相关8-10，明确国家/学校战略10-12。"
@@ -576,6 +732,15 @@ def suggest(
             "凡科研应用5项任一给分大于0，必须在research_source_ids中选择1至3个直接包含对应科研实绩事实的sources编号（R或B开头，不得选S）；"
             "禁止引用封面、目录等无关片段，不得创造不存在的编号。"
         )
+        if config.get("mode") == "pi":
+            instruction += (
+                "逐项独立核对。个人完成的工作可以支持贡献，实际试用可以支持应用，"
+                "不能因为缺少项目级别、未上线或未结题将其他有原文依据的分项一并置零。"
+                "research_reason只用一句简短中文概括五项事实，分别写清项目状态与实际使用阶段。"
+                "原型试用属于试点，试用不等于上线。计划、否定陈述不能作为已完成依据。"
+                "research_source_ids 是字符串数组，每个元素仅填 sources 中的编号。"
+                "只输出一个合法JSON对象。说明中不使用任何引号、字段名、原文摘录或编号。"
+            )
         (value, research_ids), repaired = validated_request(
             run_config,
             data,
@@ -583,74 +748,52 @@ def suggest(
             lambda candidate: validate_scholarship(candidate, catalog, form, blocks),
         )
         parsed = value.model_dump()
-        research = str(form.get("research_application") or "")
-        affirmative = [
+        research = clean(form.get("research_application") or "")
+        quotes = [str(catalog[ident]["quote"]) for ident in research_ids]
+        supported, _ = research_quotes_supported(quotes)
+        research_unsupported = bool(research and research_ids and not supported)
+        clauses = factual_clauses("\n".join(quotes))
+        stated = "；".join(clauses)
+        cited_form = "；".join(
             clause
-            for clause in re.split(r"[，,。；;！？\n]", research)
-            if not NEGATED_DIRECTION.search(clause)
-        ]
-        direction = next(
+            for ident in research_ids
+            if catalog[ident]["scope"] == "research"
+            for clause in factual_clauses(str(catalog[ident]["quote"]))
+        )
+        bands = _research_bands(stated, cited_form)
+        work = next(
             (
-                match.group()
-                for clause in affirmative
-                if (match := EDUCATION_DIRECTION.search(clause))
+                clause
+                for clause in clauses
+                if re.search(r"负责[^；]*模块|承担[^；]*开发", clause)
             ),
             None,
         )
-        strategic = any(STRATEGIC_ALIGNMENT.search(clause) for clause in affirmative)
+        proposed = any(parsed[key] > 0 for key in _RESEARCH_SCORE_KEYS)
         for key in _RESEARCH_SCORE_KEYS:
-            scores_map[key] = rounded(parsed[key]) if clean(research) else 0.0
-            reasons_map[key] = str(parsed["research_reason"])
-        model_strategy = scores_map["strategy"]
-        strategy = max(8.0, model_strategy) if direction else model_strategy
-        if not strategic:
-            strategy = min(10.0, strategy)
-        if strategy != model_strategy:
-            scores_map["strategy"] = strategy
-            reason = (
-                f"科研应用栏明确写有「{direction}」，按智能教育相关档计{strategy:g}分。"
-                if direction
-                else "科研应用栏未明确写明战略对接证据，方向暂计10分。"
-            )
-            reasons_map["strategy"] = reason
-            parts = re.split(r"(?<=[。；;！？])", str(parsed["research_reason"]))
-            other_reason = "".join(
-                p
-                for p in parts
-                if not re.search(r"strategy|方向|战略", p, re.IGNORECASE)
-            ).strip()
-            for key in ("contribution", "importance", "completion", "application"):
+            if not research or not supported or not proposed:
+                scores_map[key] = 0.0
                 reasons_map[key] = (
-                    other_reason or "此项为模型建议分，需结合科研应用栏原文核定。"
+                    "科研应用栏或引文缺少可核对的实绩，暂不计分。"
+                    if not research or not supported
+                    else str(parsed["research_reason"])
                 )
-            if direction and not research_ids:
-                fallback_id = next(
-                    (
-                        ident
-                        for ident, item in catalog.items()
-                        if item["scope"] == "research"
-                        and direction in str(item["quote"])
-                    ),
-                    None,
+            elif key == "strategy" and key not in bands and parsed[key] > 10:
+                scores_map[key] = 10.0
+                reasons_map[key] = "科研应用栏未明确写明战略对接证据，方向暂计10分。"
+            elif key in bands:
+                low, high, basis = bands[key]
+                scores_map[key] = rounded(min(high, max(low, parsed[key])))
+                reasons_map[key] = (
+                    f"{basis}，按{low}至{high}分档建议{scores_map[key]:g}分。"
                 )
-                if fallback_id:
-                    research_ids = [fallback_id]
-        has_research_score = bool(clean(research)) and any(
-            scores_map[k] > 0 for k in _RESEARCH_SCORE_KEYS
-        )
-        research_unsupported = False
-        if has_research_score:
-            research_quotes = [str(catalog[ident]["quote"]) for ident in research_ids]
-            supported, _planned_only = research_quotes_supported(research_quotes)
-            if not supported:
-                research_unsupported = True
-                for key in _RESEARCH_SCORE_KEYS:
-                    scores_map[key] = 0.0
-                    reasons_map[key] = (
-                        "引用原文缺少可核对的科研应用事实，暂不计分，需教师对照原件单独复核。"
-                    )
-                has_research_score = False
-                research_ids = []
+            elif key == "contribution" and work:
+                scores_map[key] = rounded(parsed[key])
+                reasons_map[key] = f"引文记载「{work}」，个人贡献程度由教师核定。"
+            else:
+                scores_map[key] = rounded(parsed[key])
+                reasons_map[key] = str(parsed["research_reason"])
+        has_research_score = any(scores_map[key] > 0 for key in _RESEARCH_SCORE_KEYS)
         evidence: list[dict[str, str]] = []
         used_ids: list[str] = []
         if has_research_score:
@@ -704,6 +847,7 @@ def suggest(
     payload: dict[str, Any] = {
         "form": form,
         "rules": rules,
+        "references": reference_context(snapshot.get("references", [])),
         "blocks": [
             {
                 "source_id": ident,
@@ -717,8 +861,16 @@ def suggest(
         "output_schema": AnnualReferenceFacts.model_json_schema(),
     }
     instruction = common + (
+        "references 是本次引用的已归档成果，用来核对报告内的成果名称、状态和本人贡献，无需重复提供相同证明。"
+        "归档记录不能单独作为报告正文引文，不得用记录编号充当原文编号。"
+        "每个分项先从blocks找对应原句。仅见于form或references的事实不能算作附件已证实的事实。"
+        "找不到相关原句时，source_ids填空数组，布尔字段填false，计数字段填0，target_status填未体现。"
+        "例如原句只描述完成实验和分析，不能由此推断年级、目标数量或智能教育方向。"
         "沿用年度报告审核八项指标，每项提取事实而不是直接给分。claim_present指存在明确事实陈述，"
-        "observed_present指有可靠观察值；grade_known指明确博士培养阶段；goal_count为有效年度目标数量；"
+        "observed_present指正文有可定位的实际数值、事件或具体产出，如已修学分、已读篇数、实际投稿、"
+        "已完成的教学模型、已参加的会议。正文明确记载即可，不要求另有第三方证明。"
+        "仅有计划时observed_present为false，target_status填待核验。"
+        "grade_known指明确博士培养阶段；goal_count为有效年度目标数量；"
         "action_count为明确个人具体工作的数量。target_status按实际完成与任务targets判断；"
         "未给课程学分要求不得判不达标。文献阅读50篇和投稿1次是建议。"
         "每一项肯定事实必须在source_ids中选择直接支持该分项对应事实的原文片段编号（例如B0001），不得创造编号，"
@@ -731,6 +883,7 @@ def suggest(
         "goal_count只统计明确的本年度目标。action_count仅用于课题进展与个人贡献，统计引文中明确已完成的个人工作。"
         "计划、拟做工作和待完成目标不计入action_count，也不支持已完成的科研训练或个人贡献。"
         "无法提取应标记false并说明，不能假定完成。AI辅助写作仅输出风险提示，不作身份或作弊认定。"
+        "只输出一个合法JSON对象。依据和建议用简短中文，避免任何引号、字段名、原文摘录或编号。"
     )
     result, repaired = validated_request(
         run_config,

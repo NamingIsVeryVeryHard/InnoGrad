@@ -1,9 +1,11 @@
 /**
- * Modular UI renderers and form extractors for software copyright (Issue #25)
- * and research project stage achievement (Issue #26) submissions.
+ * Achievement submission forms and record details.
  */
 
 import {
+  achievementValue,
+  PATENT_FIELDS,
+  PATENT_STATUS_LABELS,
   ALL_FILE_ROLE_LABELS,
   ARTIFACT_TYPE_LABELS,
   KIND_LABELS,
@@ -36,10 +38,11 @@ export function achievementTitle(kind, form) {
     return form.competition_name || form.title || "未命名竞赛";
   if (kind === "exchange")
     return form.activity_name || form.title || "未命名学术交流";
+  if (kind === "patent") return form.title || "未命名专利";
   if (kind === "annual") return form.title || "年度培养报告";
   if (kind === "midterm") return form.title || "中期考核报告";
   if (kind === "scholarship") return form.title || "奖学金申报材料";
-  return form.title || "未命名论文";
+  return form.title || (kind === "paper" ? "未命名论文" : "未命名成果");
 }
 
 export function achievementPrimaryText(kind, form) {
@@ -52,23 +55,29 @@ export function achievementPrimaryText(kind, form) {
 export function achievementStatusSummary(kind, form, taskPeriod = "") {
   if (kind === "software_copyright") {
     const status =
-      REGISTRATION_STATUS_LABELS[form.registration_status] || "未登记";
+      REGISTRATION_STATUS_LABELS[form.registration_status] || "登记状态待确认";
     return form.registration_status === "registered" && form.registration_number
       ? `${status} · ${form.registration_number}`
       : status;
   }
   if (kind === "research_project") {
-    const roleLabel =
-      STUDENT_ROLE_LABELS[form.student_role] || form.student_role || "—";
+    const roleLabel = STUDENT_ROLE_LABELS[form.student_role] || "角色待确认";
     return form.completion_date
       ? `${roleLabel} · ${form.completion_date}`
       : roleLabel;
   }
+  if (kind === "patent") {
+    return achievementValue(
+      "patent_status",
+      form.patent_status,
+      () => "待确认",
+    );
+  }
   if (kind === "paper") {
     return (
       { submitted: "已投稿", accepted: "已录用", published: "已发表" }[
-        form.publication_status || "submitted"
-      ] || "已投稿"
+        form.publication_status
+      ] || "发表状态待确认"
     );
   }
   return taskPeriod || "—";
@@ -132,6 +141,80 @@ function buildOptions(entries, selected) {
     .join("");
 }
 
+export function renderPatentFields() {
+  return `<label class="full">专利名称<input name="title" maxlength="500" required></label>
+    <label>专利类型<input name="patent_type" maxlength="100" list="patent-types" required placeholder="可选择或直接填写"></label>
+    <datalist id="patent-types"><option value="发明专利"><option value="实用新型专利"><option value="外观设计专利"></datalist>
+    <label>专利状态<select name="patent_status" required><option value="">请选择</option>${buildOptions(Object.entries(PATENT_STATUS_LABELS))}</select></label>
+    <label>申请号<input name="application_number" maxlength="100" required></label>
+    <label>申请日期<input name="application_date" type="date" required></label>
+    <label class="full">申请人<input name="applicant" maxlength="500" required placeholder="按申请文件填写单位全称或姓名"></label>
+    <label class="full">发明人（按署名顺序填写）<textarea name="inventors" maxlength="4000" rows="2" required placeholder="每行一人，也可用逗号、顿号或分号分隔"></textarea></label>
+    <label class="full">本人发明人排序<input name="inventor_order" type="number" min="1" step="1" required placeholder="第一发明人填 1"></label>
+    <small class="full">有公开记录时，请同时填写公开号和公开日期。只有授权记录时，两项可留空。日期按申请、公开、授权的顺序填写，可为同一天。</small>
+    <label><span>公开号</span><input name="publication_number" maxlength="100"></label>
+    <label><span>公开日期</span><input name="publication_date" type="date"></label>
+    <label><span>授权公告号</span><input name="grant_number" maxlength="100"></label>
+    <label><span>授权日期</span><input name="grant_date" type="date"></label>`;
+}
+
+export function bindPatentForm(form, values) {
+  for (const name of Object.keys(PATENT_FIELDS))
+    form.elements.namedItem(name).value = values[name] ?? "";
+  const {
+    inventors,
+    inventor_order,
+    application_date,
+    patent_status,
+    publication_number,
+    publication_date,
+    grant_number,
+    grant_date,
+  } = form.elements;
+  const setRequired = (inputs, required) => {
+    for (const input of inputs) {
+      input.required = required;
+      input.previousElementSibling.textContent =
+        PATENT_FIELDS[input.name] + (required ? "（必填）" : "（选填）");
+    }
+  };
+  const syncRequirements = () => {
+    inventor_order.max =
+      inventors.value.split(/[\r\n,，、;；]+/).filter((name) => name.trim())
+        .length || "";
+    publication_date.min = application_date.value;
+    grant_date.min = publication_date.value || application_date.value;
+    const needsPublication =
+      patent_status.value === "published" ||
+      Boolean(publication_number.value.trim() || publication_date.value);
+    setRequired([publication_number, publication_date], needsPublication);
+    setRequired([grant_number, grant_date], patent_status.value === "granted");
+  };
+  form.addEventListener("input", syncRequirements);
+  syncRequirements();
+}
+
+export function extractPatentForm(data) {
+  const values = {};
+  for (const name of Object.keys(PATENT_FIELDS)) {
+    const value = String(data.get(name) ?? "").trim();
+    if (value) values[name] = name === "inventor_order" ? Number(value) : value;
+  }
+  return values;
+}
+
+function patentFacts(form, esc) {
+  return renderFactList(
+    Object.entries(PATENT_FIELDS).map(([name, label]) => [
+      label,
+      name === "patent_status"
+        ? achievementStatusSummary("patent", form)
+        : form[name],
+    ]),
+    esc,
+  );
+}
+
 export function renderSoftwareCopyrightFields(form, esc) {
   const status = form.registration_status || "unregistered";
   const isRegistered = status === "registered";
@@ -139,7 +222,7 @@ export function renderSoftwareCopyrightFields(form, esc) {
   const reqAttr = isRegistered ? "required" : "disabled";
   return [
     `<label class="full">软件全称<input name="software_name" value="${esc(form.software_name || form.title || "")}" required maxlength="200" placeholder="请输入软件全称"></label>`,
-    `<label>版本号<input name="version" value="${esc(form.version || "")}" required maxlength="50" placeholder="如 V1.0"></label>`,
+    `<label>软件版本号<input name="version" value="${esc(form.version || "")}" required maxlength="50" placeholder="如 1.0"></label>`,
     `<label>登记状态<select name="registration_status" id="sw-reg-status" required>${buildOptions(Object.entries(REGISTRATION_STATUS_LABELS), status)}</select></label>`,
     `<label class="full">著作权人（每行或以逗号、顿号分隔一名）<textarea name="copyright_holders" required rows="3" placeholder="华东师范大学\n张三">${esc(holdersToText(form.copyright_holders))}</textarea></label>`,
     `<label class="sw-reg-only"${hiddenStyle}>登记号（已登记必填）<input name="registration_number" value="${esc(form.registration_number || "")}" ${reqAttr} maxlength="64" placeholder="如 2026SR1234567"></label>`,
@@ -158,7 +241,7 @@ function renderArtifactRow(item, files, esc) {
         `<option value="${esc(f.id)}" ${item.file_id === f.id ? "selected" : ""}>${esc(f.name)}</option>`,
     ),
   ].join("");
-  return `<div class="evidence artifact-row" style="margin-top:10px;padding:12px"><div class="form-grid"><label>材料类别<select data-art="artifact_type">${buildOptions(Object.entries(ARTIFACT_TYPE_LABELS), selectedType)}</select></label><label>材料名称<input data-art="name" value="${esc(item.name || "")}" maxlength="200" required placeholder="如 消融实验报告 v1"></label><label class="full">访问链接（选填，仅支持 http/https）<input data-art="url" type="url" value="${esc(item.url || "")}" maxlength="2000" placeholder="https://..."></label><label class="full">关联本次上传附件（选填）<select data-art="file_id">${fileOptions}</select></label><label class="full">简要说明（选填）<input data-art="description" value="${esc(item.description || "")}" maxlength="500" placeholder="补充说明版本、范围或使用方式"></label></div><button type="button" class="linkbtn" data-remove-artifact style="margin-top:8px">移除此关联材料</button></div>`;
+  return `<div class="evidence artifact-row" style="margin-top:10px;padding:12px"><div class="form-grid"><label>材料类别<select data-art="artifact_type">${buildOptions(Object.entries(ARTIFACT_TYPE_LABELS), selectedType)}</select></label><label>材料名称<input data-art="name" value="${esc(item.name || "")}" maxlength="200" required placeholder="如 消融实验报告"></label><label class="full">访问链接（选填，仅支持 http/https）<input data-art="url" type="url" value="${esc(item.url || "")}" maxlength="2000" placeholder="https://..."></label><label class="full">关联本次上传附件（选填）<select data-art="file_id">${fileOptions}</select></label><label class="full">简要说明（选填）<input data-art="description" value="${esc(item.description || "")}" maxlength="500" placeholder="补充说明版本、范围或使用方式"></label></div><button type="button" class="linkbtn" data-remove-artifact style="margin-top:8px">移除此关联材料</button></div>`;
 }
 
 export function renderResearchProjectFields(form, files, esc) {
@@ -193,7 +276,6 @@ export function bindSoftwareCopyrightForm(formEl) {
       if (!input) return;
       input.disabled = !registered;
       input.required = registered;
-      if (!registered) input.value = "";
     });
   };
   statusEl.addEventListener("input", sync);
@@ -230,10 +312,16 @@ export function bindResearchProjectForm(formEl, getFiles, esc) {
   bindRowRemovers();
 }
 
-export function syncResearchProjectFileOptions(formEl, files, esc) {
+export function syncResearchProjectFileOptions(
+  formEl,
+  files,
+  esc,
+  replacement,
+) {
   const selects = formEl.querySelectorAll('.artifact-row [data-art="file_id"]');
   selects.forEach((select) => {
-    const prev = select.value;
+    const prev =
+      select.value === replacement?.fromId ? replacement.toId : select.value;
     select.innerHTML = [
       `<option value="">不关联已上传附件</option>`,
       ...files.map(
@@ -315,8 +403,7 @@ function renderArtifactDetailList(artifacts, files, esc) {
   }
   return artifacts
     .map((item) => {
-      const typeLabel =
-        ARTIFACT_TYPE_LABELS[item.artifact_type] || item.artifact_type;
+      const typeLabel = ARTIFACT_TYPE_LABELS[item.artifact_type] || "其他材料";
       const safeLink = safeHttpUrl(item.url);
       const linkedFile = item.file_id
         ? files.find((f) => f.id === item.file_id)
@@ -344,12 +431,10 @@ function softwareFactPairs(form, fallback = "") {
     ? form.copyright_holders.join("、")
     : String(form.copyright_holders || fallback);
   const status =
-    REGISTRATION_STATUS_LABELS[form.registration_status] ||
-    form.registration_status ||
-    fallback;
+    REGISTRATION_STATUS_LABELS[form.registration_status] || "登记状态待确认";
   const pairs = [
     ["软件全称", form.software_name || fallback],
-    ["版本号", form.version || fallback],
+    ["软件版本号", form.version || fallback],
     ["著作权人", holders],
     ["登记状态", status],
   ];
@@ -363,8 +448,7 @@ function softwareFactPairs(form, fallback = "") {
 }
 
 function projectFactPairs(form, fallback = "") {
-  const roleLabel =
-    STUDENT_ROLE_LABELS[form.student_role] || form.student_role || fallback;
+  const roleLabel = STUDENT_ROLE_LABELS[form.student_role] || "角色待确认";
   const roleText =
     roleLabel + (form.role_description ? `（${form.role_description}）` : "");
   const pairs = [["项目或课题名称", form.project_name || fallback]];
@@ -383,6 +467,7 @@ function projectFactPairs(form, fallback = "") {
 }
 
 export function renderAchievementDetail(kind, form, files, esc) {
+  if (kind === "patent") return patentFacts(form, esc);
   if (kind === "software_copyright") {
     return `${renderFactList(softwareFactPairs(form, "—"), esc)}<h3>学生承担的开发工作</h3><p style="white-space:pre-wrap;margin:12px 0;color:#70816c">${esc(form.development_work || "")}</p>`;
   }
@@ -393,6 +478,7 @@ export function renderAchievementDetail(kind, form, files, esc) {
 }
 
 export function renderVersionStructuredFields(kind, form, esc, paperFormat) {
+  if (kind === "patent") return patentFacts(form, esc);
   if (kind === "software_copyright") {
     return renderFactList(
       [
@@ -407,7 +493,7 @@ export function renderVersionStructuredFields(kind, form, esc, paperFormat) {
       ? form.linked_artifacts
           .map(
             (a) =>
-              `${ARTIFACT_TYPE_LABELS[a.artifact_type] || a.artifact_type}：${a.name}`,
+              `${ARTIFACT_TYPE_LABELS[a.artifact_type] || "其他材料"}：${a.name}`,
           )
           .join("；")
       : "";
@@ -424,6 +510,7 @@ export function renderVersionStructuredFields(kind, form, esc, paperFormat) {
   const pairs = Object.entries(form)
     .filter(
       ([key, value]) =>
+        !key.endsWith("_id") &&
         key !== "external_article_key" &&
         Object.hasOwn(fieldLabels, key) &&
         value != null &&
@@ -431,7 +518,7 @@ export function renderVersionStructuredFields(kind, form, esc, paperFormat) {
     )
     .map(([key, value]) => [
       kind === "annual" && key === "title" ? "报告标题" : fieldLabels[key],
-      formatValue(value),
+      achievementValue(key, value, formatValue),
     ]);
   return renderFactList(pairs, esc);
 }

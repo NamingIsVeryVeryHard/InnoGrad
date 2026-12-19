@@ -44,7 +44,7 @@ if scenario.get('teacher'):
     assert (agent / 'tools.json').exists()
 else:
     assert not any(k.startswith('TEACHER_') for k in os.environ)
-    assert not (agent / 'tools.json').exists() and command[-1].endswith('pi_no_tools.mjs')
+    assert not (agent / 'tools.json').exists() and command[command.index('-e') + 1].endswith('pi_no_tools.mjs')
 
 def send(**fields):
     print(json.dumps(fields), flush=True)
@@ -55,6 +55,15 @@ def reply(request, success=True, **data):
 state = json.loads(next(sys.stdin))
 assert state['type'] == 'get_state'
 reply(state, model={'provider':'innograd', 'id':scenario.get('model','test')})
+if scenario.get('review'):
+    assert command.count('--skill') == 1 and '--no-skills' in command
+    skill = Path(command[command.index('--skill') + 1])
+    assert 'name: submission-review' in skill.read_text()
+    lookup = json.loads(next(sys.stdin))
+    assert lookup['type'] == 'get_commands'
+    reply(lookup, commands=[] if scenario.get('missing_skill') else [dict(name='skill:submission-review',source='skill')])
+else:
+    assert '--skill' not in command
 request = json.loads(next(sys.stdin))
 assert request['type'] == 'prompt'
 log = root / 'requests'
@@ -138,7 +147,7 @@ def test_review_retries_format_in_fresh_isolated_session(runtime, tmp_path):
     assert runtime(review=True) == {'checks': []}
     first, retry = map(json.loads, (tmp_path / 'requests').read_text().splitlines())
     assert first[0] != retry[0] and not any(Path(record[0]).exists() for record in (first, retry))
-    assert first[1] == 'input' and 'input' in retry[1] and 'JSON' in retry[1]
+    assert first[1] == '/skill:submission-review input' and retry[1].startswith(first[1]) and 'JSON' in retry[1]
 
 
 @pytest.mark.parametrize('scenario', [{'id': 99}, {'updates': tool(details=RECEIPT)}])
@@ -212,3 +221,15 @@ def test_stop_terminates_blocked_agent_and_revokes_grant(runtime, tmp_path):
         timer.cancel()
     assert not list((tmp_path / 'grants').iterdir())
     assert not Path(json.loads((tmp_path / 'requests').read_text())[0]).exists()
+
+
+def test_review_rejects_auth_failure_without_retry(runtime: Callable[..., object], tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        runtime(review=True, assistant={"stopReason": "error", "errorMessage": "401 unauthorized"})
+    assert len((tmp_path / "requests").read_text().splitlines()) == 1
+
+
+def test_review_requires_registered_skill(runtime: Callable[..., object], tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        runtime(review=True, missing_skill=True)
+    assert not (tmp_path / "requests").exists()

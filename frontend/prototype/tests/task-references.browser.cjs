@@ -265,6 +265,14 @@ test("首次匹配失败时保存草稿，重开自动勾选并保留主动取�
 
 test("年度按日期自动勾选，排除后重开并冻结归档版本", async (t) => {
   const { page, dialog, task, options, submission } = await start(t, "annual");
+  assert.equal(
+    await dialog.locator("[name=title]").getAttribute("required"),
+    null,
+  );
+  assert.equal(
+    await dialog.locator("[name=summary]").getAttribute("required"),
+    "",
+  );
   const paper = (title) =>
     dialog
       .locator("label")
@@ -283,11 +291,21 @@ test("年度按日期自动勾选，排除后重开并冻结归档版本", async
   await dialog.getByRole("button", { name: "查看来源：合成论文甲" }).click();
   const preview = dialog.getByRole("region", { name: "引用来源详情" });
   await preview.getByText("合成期刊").waitFor();
+  assert.match(await preview.innerText(), /第 1 次提交/);
   await preview.scrollIntoViewIfNeeded();
   await capture(page, "annual-source");
   await preview.getByRole("button", { name: "关闭来源核对" }).click();
+  const pending = dialog
+    .locator(".ref-row")
+    .filter({ hasText: "发表时间待核论文" });
+  await pending.getByText(/申请更正.*刷新匹配/).waitFor();
+  assert.equal(await pending.locator("input, [data-ref-correct]").count(), 0);
+  await pending.getByRole("button", { name: /查看来源/ }).click();
+  await preview.getByText("发表时间待核实").waitFor();
+  assert.doesNotMatch(await preview.innerText(), /2026-05-10/);
+  await preview.getByRole("button", { name: "关闭来源核对" }).click();
   await exclude.uncheck();
-  await dialog.locator("[name=title]").fill("合成年度报告");
+  await dialog.locator("[name=title]").fill("");
   await dialog.locator("[name=summary]").fill("完成实验");
   await dialog.locator("[name=plan]").fill("继续验证");
   await expectResponse(
@@ -310,6 +328,7 @@ test("年度按日期自动勾选，排除后重开并冻结归档版本", async
   await page.locator(`[data-action="task:${task.id}"]`).first().click();
   await dialog.locator(`[data-action="record:${submission.id}"]`).click();
   await dialog.locator(`[data-action="edit:${submission.id}"]`).click();
+  assert.equal(await dialog.locator("[name=title]").inputValue(), "");
   assert.ok(await keep.isChecked());
   assert.equal(await exclude.isChecked(), false);
   await keep.scrollIntoViewIfNeeded();
@@ -375,14 +394,23 @@ test("年度按日期自动勾选，排除后重开并冻结归档版本", async
   }
   const details = await dialog.innerText();
   assert.match(details, /合成论文甲/);
-  assert.match(details, /V1\b/);
+  assert.match(details, /第 1 次提交/);
   assert.match(details, /合成期刊/);
   assert.doesNotMatch(details, /新版论文甲|新版期刊/);
 });
 
 test("奖学金可从待补正列表进入论文", async (t) => {
   const { page, dialog, options } = await start(t, "scholarship");
-  assert.equal(options.corrections.length, 1);
+  assert.deepEqual(options.corrections.map((row) => row.title).sort(), [
+    "发表时间待核论文",
+    "待补正论文",
+  ]);
+  assert.equal(
+    await dialog
+      .getByRole("button", { name: "去补正：发表时间待核论文" })
+      .count(),
+    0,
+  );
   await dialog
     .getByRole("button", { name: "去补正：待补正论文" })
     .scrollIntoViewIfNeeded();
@@ -391,10 +419,7 @@ test("奖学金可从待补正列表进入论文", async (t) => {
     .getByText(/待补正论文/)
     .first()
     .waitFor();
-  await dialog
-    .getByRole("button", { name: /去补正|前往补正|补正成果/ })
-    .first()
-    .click();
+  await dialog.getByRole("button", { name: "去补正：待补正论文" }).click();
   assert.equal(
     await page.locator("#edit-form [name=title]").inputValue(),
     "待补正论文",

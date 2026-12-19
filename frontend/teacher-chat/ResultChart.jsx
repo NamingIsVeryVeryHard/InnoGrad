@@ -1,7 +1,7 @@
 import React, { useEffect, useEffectEvent, useMemo, useRef } from "react";
 import Chart from "chart.js/auto";
 import BarComparison from "./BarComparison.jsx";
-import { formatValue, labelFor } from "./field-labels.js";
+import { groupValue, labelFor } from "./field-labels.js";
 import { chartTypes, groupAction } from "./answer.js";
 
 const colors = [
@@ -24,7 +24,7 @@ export default function ResultChart({ node, drill, detailFor }) {
         : "条";
   const title = [
     dimension && labelFor(dimension, result.applied_query?.domain),
-    labelFor(measure),
+    labelFor(measure, result.applied_query?.domain),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -35,7 +35,7 @@ export default function ResultChart({ node, drill, detailFor }) {
         action: groupAction(row, measure),
         label: Object.keys(row.group_key)
           .sort((a, b) => Number(b === dimension) - Number(a === dimension))
-          .map((key) => formatValue(row.group_key[key]))
+          .map((key) => groupValue(row, key))
           .join(" / "),
       })),
     [result, dimension, measure],

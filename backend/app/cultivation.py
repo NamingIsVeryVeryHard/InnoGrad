@@ -1,7 +1,7 @@
 """Authenticated workspace features. No browser-owned business state."""
 
 from typing import Literal, cast
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import secrets
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
@@ -18,8 +18,9 @@ from .db import (
     now,
 )
 from .assessments.annual import annual_requirements
-from .assessments.rules import BUILTIN_RULES
-from .submissions.references import AchievementKind, apply_reference_requirements
+from .assessments.batch import validated_review_deadline
+from .assessments.rules import ASSESSMENT_KINDS, BUILTIN_RULES
+from .submissions.references import ALL_ACHIEVEMENT_KINDS, AchievementKind, apply_reference_requirements
 from .access import (
     active_supervision,
     Input,
@@ -340,13 +341,16 @@ class TaskInput(Input):
     title: str = Field(min_length=1, max_length=200)
     period: str = Field(min_length=1, max_length=80)
     deadline: datetime
+    review_deadline: datetime | None = Field(
+        default=None, description="奖学金或中期考核的核对截止时间，须包含时区，晚于当前时间且不早于提交截止时间"
+    )
     reviewer_id: str
     student_ids: list[str] = Field(min_length=1, max_length=500)
     rule_id: str = "annual-1"
     assessment_profile: Literal["balanced", "evidence-strict", "early-stage", "graduation-stage"] = "balanced"
     required_credits: float | None = Field(default=None, ge=0, le=999, allow_inf_nan=False)
     reference_kinds: list[AchievementKind] | None = Field(
-        default=None, min_length=1, max_length=5
+        default=None, min_length=1, max_length=len(ALL_ACHIEVEMENT_KINDS)
     )
     reference_start: str | None = None
     reference_end: str | None = None
@@ -390,7 +394,11 @@ def create_task(
 ):
     if user.role != "manager":
         error(403, "仅授权管理教师可发布任务")
-    old, idem = replay(session, request, user, body.model_dump(mode="json"))
+    # Preserve request hashes for retries of tasks created before review windows.
+    payload = body.model_dump(mode="json")
+    if body.review_deadline is None:
+        payload.pop("review_deadline")
+    old, idem = replay(session, request, user, payload)
     if old is not None:
         return old
     students = set(body.student_ids)
@@ -433,11 +441,17 @@ def create_task(
         )
     except ValueError as exc:
         error(422, str(exc))
+    review_deadline = None
+    if body.review_deadline is not None:
+        if requirements.get("kind") not in ASSESSMENT_KINDS:
+            error(422, "仅奖学金或中期考核任务可设置核对截止时间")
+        review_deadline = validated_review_deadline(body.review_deadline, body.deadline)
     task = Task(
         id=uid(),
         title=body.title,
         period=body.period,
-        deadline=body.deadline.astimezone(timezone.utc).isoformat(),
+        deadline=body.deadline.astimezone(UTC).isoformat(),
+        review_deadline=review_deadline,
         reviewer_id=body.reviewer_id,
         requirements=requirements,
         created_by=user.id,
@@ -477,6 +491,7 @@ def tasks(user=Depends(authenticated), session=Depends(get_session)):
                     title=t.title,
                     period=t.period,
                     deadline=t.deadline,
+                    review_deadline=t.review_deadline,
                     requirements=t.requirements,
                     reviewer_id=t.reviewer_id,
                     student_ids=visible,

@@ -1,3 +1,4 @@
+import { drillResult } from "./query.ts";
 import React, {
   createContext,
   useContext,
@@ -13,7 +14,9 @@ import definition from "../../backend/app/teacher_agent/catalog.json";
 import { renderMarkdown } from "../chat-markdown.js";
 import { chartTypes, layouts, metricAction, tableRows } from "./answer.js";
 import { LinkedText } from "./TeacherAnswer.jsx";
+import { assistantText } from "./field-labels.js";
 import {
+  FilterChips,
   Pagination,
   PaperTable,
   Portrait,
@@ -30,6 +33,19 @@ const Answer = createContext(null);
 function InlineResult({ result, onOpen, drill }) {
   return (
     <div className="answer-detail" data-run-id={result.query_run_id}>
+      {result.items?.length > 0 && result.summary?.headline && (
+        <p>{result.summary.headline}</p>
+      )}
+      <FilterChips
+        query={result.applied_query}
+        items={result.items}
+        names={
+          new Map(
+            result.items.map((item) => [item.student_id, item.student_name]),
+          )
+        }
+        onDrilldown={(action) => drill(result.query_run_id, action)}
+      />
       {result.portrait ? (
         <Portrait
           portrait={result.portrait}
@@ -72,15 +88,12 @@ function InteractiveResult({ node, context }) {
     const origin = isRoot ? key : (detail?.key ?? key);
     setDetail({ key: origin, notice: "正在更新…" });
     try {
-      const { result } = await api(
-        "/teacher-agent/runs/" +
-          encodeURIComponent(runId) +
-          "/drilldown?region=inline",
-        {
-          method: "POST",
-          body: JSON.stringify(action),
-          signal: controller.signal,
-        },
+      const { result } = await drillResult(
+        api,
+        runId,
+        action,
+        "inline",
+        controller.signal,
       );
       if (!controller.signal.aborted) setDetail({ key: origin, result });
     } catch (error) {
@@ -101,6 +114,21 @@ function InteractiveResult({ node, context }) {
   ) : null;
   function detailFor(action, runId = node.result?.query_run_id) {
     return detail?.key === JSON.stringify([runId, action]) ? content : null;
+  }
+
+  if (node.component === "Filters" && detail?.result) {
+    return (
+      <div data-component="Filters" data-run={node.run}>
+        <button
+          type="button"
+          className="agent-link"
+          onClick={() => setDetail(null)}
+        >
+          恢复原筛选
+        </button>
+        {content}
+      </div>
+    );
   }
 
   return (
@@ -157,10 +185,12 @@ function Result({ component, props, context }) {
         (entry) => entry.key === props.metric && entry.group_key == null,
       );
       if (!card || card.value == null) continue;
+      const label = props.labels?.[index]?.trim();
       rows.push({
         key: `${run}-${index}`,
         runId: runResult.query_run_id,
-        label: props.labels?.[index]?.trim() || run,
+        label:
+          label && label !== run ? assistantText(label) : `第 ${index + 1} 组`,
         value: card.value,
         unit: card.unit,
         card,
@@ -209,7 +239,8 @@ function Result({ component, props, context }) {
 }
 
 function Layout({ component, props, buildChild, context }) {
-  const { text, children: ids } = props;
+  const { children: ids } = props;
+  const text = assistantText(props.text);
   const children = ids.map((id) => (
     <React.Fragment key={id}>{buildChild(id)}</React.Fragment>
   ));
@@ -290,6 +321,7 @@ function renderProseLeaf(text, { sources, onOpen, references }, keyPrefix) {
                 key={itemIndex}
                 type="submission"
                 expectedId={record.source.submission_id}
+                versionId={record.source.version_id}
                 url={record.source.submission_url}
                 onOpen={onOpen}
                 className="analysis-citation"
@@ -342,7 +374,7 @@ function fragmentToReact(
       const value = node.nodeValue ?? "";
       if (trimWhitespace && !value.trim()) return;
       if (inCode) {
-        output.push(value);
+        output.push(assistantText(value));
       } else {
         const rendered = renderProseLeaf(value, ctx, key);
         if (rendered) output.push(...rendered);
@@ -421,9 +453,10 @@ function Materials({ records }) {
     <div className="material-citations" aria-label="材料来源">
       {records.map(({ source, title, number }) => (
         <SafeLink
-          key={source.submission_id}
+          key={source.version_id ?? source.submission_id}
           type="submission"
           expectedId={source.submission_id}
+          versionId={source.version_id}
           url={source.submission_url}
           onOpen={onOpen}
           className="record-link"
@@ -469,12 +502,18 @@ function materialCitations(surfaces, sources) {
   for (const { run, result } of sources) {
     const target = targets.get(run);
     const items = new Map(
-      result.items?.map((item) => [item.submission_id, item]),
+      result.items?.flatMap((item) =>
+        (item.applications ?? [item]).map((record) => [
+          record.submission_id ?? record.application_id,
+          record,
+        ]),
+      ),
     );
     for (const [index, source] of (result.sources ?? []).entries()) {
       const id = source.submission_id;
       if (!id) continue;
-      if (!seen.has(id)) {
+      const key = JSON.stringify([id, source.version_id]);
+      if (!seen.has(key)) {
         const item = items.get(id);
         const title =
           source.field_pointers?.find((p) => materialNames.has(p.field))
@@ -485,20 +524,23 @@ function materialCitations(surfaces, sources) {
           ).find(Boolean) ||
           "材料详情";
         const record = { source, title, number: seen.size + 1 };
-        seen.set(id, record);
+        seen.set(key, record);
         if (!citations.has(target)) citations.set(target, []);
         citations.get(target).push(record);
       }
-      references.set(`[${run}:${index + 1}]`, seen.get(id));
+      references.set(`[${run}:${index + 1}]`, seen.get(key));
     }
   }
   const labels = submissionLabels(
-    Array.from(seen, ([submission_id, record]) => ({
-      submission_id,
-      title: record.title,
+    Array.from(seen.values(), ({ source, title }) => ({
+      submission_id: source.submission_id,
+      title,
     })),
   );
-  for (const [id, label] of labels) seen.get(id).title += " · " + label;
+  for (const record of seen.values()) {
+    const label = labels.get(record.source.submission_id);
+    if (label) record.title += " · " + label;
+  }
   return { citations, references };
 }
 
@@ -587,11 +629,23 @@ export default function NativeAnswer({
   });
   const sources = Array.from(runs, ([run, result]) => ({ run, result }));
   const { citations, references } = materialCitations(surfaces, sources);
+  const latest = sources.findLast(({ result }) => result.applied_query);
+  const hasFilters = surfaces.some((surface) =>
+    Array.from(surface.componentsModel.values).some(
+      (component) => component.type === "Filters",
+    ),
+  );
   return (
     <Answer.Provider
       value={{ ...actions, runs, sources, citations, references }}
     >
       <div className="teacher-answer">
+        {!actions.streaming && latest && !hasFilters && (
+          <InteractiveResult
+            key={latest.result.query_run_id}
+            node={{ ...latest, component: "Filters" }}
+          />
+        )}
         {surfaces.map((surface) => (
           <div
             className="teacher-view"

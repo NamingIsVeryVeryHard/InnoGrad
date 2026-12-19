@@ -47,7 +47,14 @@ CompetitionAward = Literal["first", "second", "third", "other", "unknown"]
 CompetitionRole = Literal["individual", "leader", "core", "member", "unknown"]
 
 ALL_ACHIEVEMENT_KINDS: frozenset[str] = frozenset(
-    {"paper", "software_copyright", "research_project", "competition", "exchange"}
+    {
+        "paper",
+        "software_copyright",
+        "research_project",
+        "competition",
+        "exchange",
+        "patent",
+    }
 )
 
 _PAPER_GRADES: dict[str, PaperGrade] = {
@@ -211,6 +218,7 @@ class ArchivedPaperFact:
     paper_type: PaperType | None
     affiliation: PaperAffiliation | None
     conflict: bool = False
+    dois: frozenset[str] = frozenset()
 
 
 def parse_competition_level(award_level: str) -> CompetitionLevel | None:
@@ -328,6 +336,8 @@ def _derive_paper_role(
 
 
 def extract_paper_fact(fields: Mapping[str, object]) -> ArchivedPaperFact | None:
+    from ..submissions.paper_identity import paper_doi
+
     key = normalized_key(_text(fields.get("title")))
     if not key:
         return None
@@ -352,8 +362,10 @@ def extract_paper_fact(fields: Mapping[str, object]) -> ArchivedPaperFact | None
     venue = _text(fields.get("journal")) or _text(fields.get("venue"))
     paper_type = _PAPER_TYPES.get(_text(fields.get("paper_type")))
     affiliation = _PAPER_AFFILIATIONS.get(_text(fields.get("affiliation")))
+    doi = paper_doi(dict(fields))
     return ArchivedPaperFact(
         key=key,
+        dois=frozenset([doi]) if doi else frozenset(),
         status=status,
         grade=grade,
         role=role,
@@ -420,6 +432,7 @@ def _merge_paper_facts(
         affiliation = None
     return ArchivedPaperFact(
         key=prev.key,
+        dois=prev.dois | curr.dois,
         status=status,
         grade=grade,
         role=role,
@@ -431,6 +444,7 @@ def _merge_paper_facts(
         conflict=(
             prev.conflict
             or curr.conflict
+            or len(prev.dois | curr.dois) > 1
             or grade_conflict
             or role_conflict
             or order_conflict
@@ -439,6 +453,66 @@ def _merge_paper_facts(
             or aff_conflict
         ),
     )
+
+
+def scholarship_prefill(kind: str, fields: Mapping[str, object]) -> dict[str, object]:
+    """Expose only assessment fields supported by the selected archived version."""
+    values: dict[str, object]
+    if kind == "paper" and (paper := extract_paper_fact(fields)):
+        doi = _text(fields.get("doi"))
+        values = {
+            "title": fields["title"],
+            "venue": paper.venue,
+            "role": paper.role,
+            "status": paper.status,
+            "affiliation": paper.affiliation,
+            "grade": paper.grade,
+            "paper_type": paper.paper_type,
+            "source_url": _text(fields.get("article_url"))
+            or (f"https://doi.org/{doi}" if doi else ""),
+        }
+    elif kind == "competition" and (comp := extract_competition_fact(fields)):
+        values = {
+            "name": fields.get("competition_name") or fields.get("title"),
+            "level": comp.level,
+            "award": comp.award,
+            "role": comp.role,
+            "team_size": comp.team_size,
+        }
+    elif kind == "software_copyright":
+        return {
+            "registered": fields.get("registration_status") == "registered"
+            and bool(normalized_key(_text(fields.get("registration_number"))))
+        }
+    elif kind == "patent":
+        return {"patent_status": fields.get("patent_status")}
+    else:
+        return {}
+    return {key: value for key, value in values.items() if value not in (None, "")}
+
+
+def archived_patent_counts(
+    refs: Sequence[Mapping[str, object]] | None,
+    allowed_kinds: frozenset[str],
+) -> tuple[int, int]:
+    """Count each application once at its highest archived stage."""
+    if "patent" not in allowed_kinds:
+        return 0, 0
+    preliminary: set[str] = set()
+    applied: set[str] = set()
+    for ref in refs or ():
+        if ref.get("kind") != "patent" or ref.get("recognition") != "archived":
+            continue
+        fields = _as_mapping(ref.get("form"))
+        number = _text(fields.get("application_number")).casefold()
+        if not number:
+            continue
+        status = fields.get("patent_status")
+        if status in ("preliminary", "published", "granted"):
+            preliminary.add(number)
+        elif status == "applied":
+            applied.add(number)
+    return len(preliminary), len(applied - preliminary)
 
 
 def collect_archived_facts(

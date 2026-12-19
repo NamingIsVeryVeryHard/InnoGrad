@@ -1,13 +1,17 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
+from typing import NotRequired, TypedDict, cast
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from ..access import authenticated, get_session, scope_ids
 from ..db import Archive, Assignment, GrowthEntry, Submission, Task, User, Version
+from ..submissions.achievement_identity import group_achievements
 from ..submissions.forms import submission_display_title
+from .portraits import effective_archives
 from .warnings import warnings_for
 
 router = APIRouter()
@@ -28,6 +32,7 @@ _ARCHIVE_DIM_FIELDS = {
     ("contribution", "competition"): "my_role",
     ("training", "paper"): "publication_status",
     ("contribution", "paper"): "contribution",
+    ("practice", "patent"): "title",
     ("contribution", "software_copyright"): "development_work",
     ("contribution", "research_project"): "stage_deliverables",
     ("practice", "software_copyright"): "software_name",
@@ -57,7 +62,25 @@ def _archive_dimension_field(key, source):
     return _ARCHIVE_DIM_FIELDS.get((key, kind))
 
 
-def serialize_entry(session, row):
+class _Entry(TypedDict):
+    id: str
+    student_id: str
+    created_by: str
+    author: str
+    kind: str
+    title: str
+    body: str
+    period: str
+    dimension: str | None
+    due_date: str | None
+    status: str
+    lock_version: int
+    created_at: str
+    updated_at: str
+    source: dict[str, object] | None
+
+
+def serialize_entry(session: Session, row: GrowthEntry) -> _Entry:
     version = (
         session.get(Version, row.source_version_id) if row.source_version_id else None
     )
@@ -67,11 +90,12 @@ def serialize_entry(session, row):
         if sub and sub.effective_archive_id
         else None
     )
-    return dict(
+    author = session.get_one(User, row.created_by)
+    return _Entry(
         id=row.id,
         student_id=row.student_id,
         created_by=row.created_by,
-        author=session.get(User, row.created_by).name,
+        author=author.name,
         kind=row.kind,
         title=row.title,
         body=row.body,
@@ -90,12 +114,70 @@ def serialize_entry(session, row):
             quote=row.source_quote,
             current=bool(archive and archive.version_id == version.id),
         )
-        if version
+        if version and sub
         else None,
     )
 
 
-def dashboard_data(session, user, student_id, period=None, *, warnings=None):
+class _Snapshot(TypedDict):
+    form: dict[str, object]
+    requirements: dict[str, str]
+    period: NotRequired[str | None]
+    file_ids: NotRequired[list[str]]
+
+
+def _snapshot(version: Version) -> _Snapshot:
+    return cast(_Snapshot, version.snapshot)
+
+
+class _ArchiveSource(TypedDict):
+    submission_id: str
+    archive_id: str
+    version_id: str
+    number: int
+    kind: str
+    title: str
+    form: dict[str, object]
+    period: str | None
+    archived_at: str
+    files: list[str]
+    rule_version: str | None
+
+
+class _Dimension(TypedDict):
+    key: str
+    label: str
+    description: str
+    count: int
+    score: None
+    evidence: list[dict[str, object]]
+    status: str
+
+
+class _Dashboard(TypedDict):
+    student_id: str
+    period: str | None
+    periods: list[str]
+    sources: list[_ArchiveSource]
+    entries: list[_Entry]
+    dimensions: list[_Dimension]
+    coverage: int
+    dimension_count: int
+    trend: list[dict[str, str | int]]
+    counts: dict[str, int]
+    unassigned_period_count: int
+    notice: str
+    warnings: list[dict[str, object]]
+
+
+def dashboard_data(
+    session: Session,
+    user: User,
+    student_id: str,
+    period: str | None = None,
+    *,
+    warnings: list[dict[str, object]] | None = None,
+) -> _Dashboard:
     entries = [
         serialize_entry(session, e)
         for e in session.scalars(
@@ -104,16 +186,8 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
             .order_by(GrowthEntry.created_at.desc(), GrowthEntry.id)
         )
     ]
-    rows = session.execute(
-        select(Submission, Archive, Version)
-        .join(Archive, Submission.effective_archive_id == Archive.id)
-        .join(Version, Archive.version_id == Version.id)
-        .where(Submission.student_id == student_id)
-    ).all()
+    rows = session.execute(effective_archives(student_id)).all()
     periods = {e["period"] for e in entries}
-    periods.update(
-        v.snapshot.get("period") for _, _, v in rows if v.snapshot.get("period")
-    )
     periods.update(
         session.scalars(
             select(Task.period)
@@ -122,39 +196,55 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
         )
     )
     selected_entries = [e for e in entries if not period or e["period"] == period]
-    selected_rows = [
-        r for r in rows if not period or r[2].snapshot.get("period") == period
-    ]
-    sources = []
-    for sub, archive, version in selected_rows:
+    sources: list[_ArchiveSource] = []
+    unassigned: list[tuple[str, str, dict[str, object], str]] = []
+    for sub, archive, version in rows:
+        snapshot = _snapshot(version)
+        source_period = snapshot.get("period")
+        if source_period:
+            periods.add(source_period)
+        else:
+            unassigned.append((student_id, sub.kind, snapshot["form"], version.id))
+        if period and source_period != period:
+            continue
         sources.append(
-            dict(
+            _ArchiveSource(
                 submission_id=sub.id,
                 archive_id=archive.id,
                 version_id=version.id,
                 number=version.number,
                 kind=sub.kind,
-                title=submission_display_title(sub.kind, version.snapshot["form"]),
-                form=version.snapshot["form"],
-                period=version.snapshot.get("period"),
+                title=submission_display_title(sub.kind, snapshot["form"]),
+                form=snapshot["form"],
+                period=source_period,
                 archived_at=archive.created_at,
-                files=version.snapshot.get("file_ids", []),
-                rule_version=version.snapshot["requirements"].get("version"),
+                files=snapshot.get("file_ids", []),
+                rule_version=snapshot["requirements"].get("version"),
             )
         )
-    dimensions = []
+    groups = group_achievements(
+        (student_id, source["kind"], source["form"], source) for source in sources
+    )
+    achievements = [group[0] for group in groups]
+    counts = Counter(source["kind"] for source in achievements)
+    representative = {
+        source["version_id"]: group[0]["version_id"]
+        for group in groups
+        for source in group
+    }
+    dimensions: list[_Dimension] = []
     for key, label, description in DIMENSIONS:
-        evidence = []
-        for source in sources:
+        evidence: list[dict[str, object]] = []
+        for source in achievements:
             form = source["form"]
             field = _archive_dimension_field(key, source)
-            if field and form.get(field):
+            if field and isinstance(quote := form.get(field), str) and quote:
                 evidence.append(
                     dict(
                         submission_id=source["submission_id"],
                         version_id=source["version_id"],
                         field=field,
-                        quote=form[field],
+                        quote=quote,
                         title=source["title"],
                         origin="archive",
                     )
@@ -176,9 +266,16 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
                         origin="observation",
                     )
                 )
-        unique = {(e["version_id"], e["field"], e["quote"]): e for e in evidence}
+        unique = {
+            (
+                representative.get(str(e["version_id"]), e["version_id"]),
+                e["field"],
+                e["quote"],
+            ): e
+            for e in evidence
+        }
         dimensions.append(
-            dict(
+            _Dimension(
                 key=key,
                 label=label,
                 description=description,
@@ -188,9 +285,8 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
                 status="有材料依据" if unique else "待关联材料",
             )
         )
-    # Counts describe effective records grouped by their real archive month, not inferred ability growth.
     months = {}
-    for source in sources:
+    for source in achievements:
         month = (
             datetime.fromisoformat(source["archived_at"])
             .astimezone(ZoneInfo("Asia/Shanghai"))
@@ -201,6 +297,7 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
             {
                 "month": month,
                 "paper": 0,
+                "patent": 0,
                 "annual": 0,
                 "software_copyright": 0,
                 "research_project": 0,
@@ -217,7 +314,7 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
     if period:
         task_ids = set(session.scalars(select(Task.id).where(Task.period == period)))
 
-        def in_period(sub):
+        def in_period(sub: Submission) -> bool:
             if sub.task_id in task_ids:
                 return True
             if sub.kind == "annual":
@@ -227,14 +324,9 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
                 if sub.effective_archive_id
                 else None
             )
-            version = (
-                session.get(
-                    Version, archive.version_id if archive else sub.current_version_id
-                )
-                if archive or sub.current_version_id
-                else None
-            )
-            return bool(version and version.snapshot.get("period") == period)
+            version_id = archive.version_id if archive else sub.current_version_id
+            version = session.get(Version, version_id) if version_id else None
+            return bool(version and _snapshot(version).get("period") == period)
 
         visible_subs = [s for s in visible_subs if in_period(s)]
     assignments = session.execute(
@@ -244,7 +336,7 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
     ).all()
     if period:
         assignments = [r for r in assignments if r[0].period == period]
-    return dict(
+    return _Dashboard(
         student_id=student_id,
         period=period,
         periods=sorted(periods, reverse=True),
@@ -256,19 +348,20 @@ def dashboard_data(session, user, student_id, period=None, *, warnings=None):
         trend=sorted(months.values(), key=lambda m: m["month"]),
         counts=dict(
             materials=len(visible_subs),
-            archives=len(sources),
-            papers=sum(s["kind"] == "paper" for s in sources),
-            annual=sum(s["kind"] == "annual" for s in sources),
-            software_copyrights=sum(s["kind"] == "software_copyright" for s in sources),
-            research_projects=sum(s["kind"] == "research_project" for s in sources),
-            competitions=sum(s["kind"] == "competition" for s in sources),
-            exchanges=sum(s["kind"] == "exchange" for s in sources),
+            archives=len(achievements),
+            papers=counts["paper"],
+            patents=counts["patent"],
+            annual=counts["annual"],
+            software_copyrights=counts["software_copyright"],
+            research_projects=counts["research_project"],
+            competitions=counts["competition"],
+            exchanges=counts["exchange"],
             pending=sum(s.status == "pending_review" for s in visible_subs),
             returned=sum(s.status == "returned" for s in visible_subs),
             tasks=len(assignments),
         ),
-        unassigned_period_count=sum(not v.snapshot.get("period") for _, _, v in rows),
-        notice="六类方向用于材料观察，与历史八维初评分及隐性能力量表分开。显示实际来源数量，不计算能力分或排名。",
+        unassigned_period_count=len(group_achievements(unassigned)),
+        notice="有效归档按学生和成果标识去重，按最近一次归档月份统计。可见材料保留每份申报。",
         warnings=warnings
         if warnings is not None
         else [w for w in warnings_for(session, user) if w["student"] == student_id],
@@ -280,14 +373,16 @@ def overview(
     period: str | None = None, user=Depends(authenticated), session=Depends(get_session)
 ):
     items = []
-    by_student = defaultdict(list)
+    by_student: defaultdict[str, list[dict[str, object]]] = defaultdict(list)
     for warning in warnings_for(session, user):
         by_student[warning["student"]].append(warning)
     for sid in scope_ids(session, user):
-        person = session.get(User, sid)
+        person: User | None = session.get(User, sid)
         if not person or person.role != "student":
             continue
-        data = dashboard_data(session, user, sid, period, warnings=by_student[sid])
+        data = dashboard_data(
+            session, user, person.id, period, warnings=by_student[sid]
+        )
         items.append(
             dict(
                 student_id=sid,

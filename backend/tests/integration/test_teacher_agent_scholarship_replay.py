@@ -2,12 +2,13 @@ import pytest
 
 from app.db import QueryRun, User, Version
 from app.teacher_agent.contract import (
-    QueryPatch, QuerySpecAdapter, ResultEnvelope, ScholarshipQuerySpec, StudentIdFilter, apply_patch,
+    MetricCard, QueryPatch, QuerySpecAdapter, ResultEnvelope, ScholarshipQuerySpec, StudentIdFilter, apply_patch,
 )
 from app.teacher_agent.queries import materialize
 from app.teacher_agent.query_runs import query_scope, record_run
 from app.teacher_agent.scholarships import ScholarshipListInput, ScholarshipSummaryInput, scholarship_spec
 from test_assessments import make_task, scholarship, submit
+from test_teacher_agent_conversations import AppEnv
 
 
 def test_scholarship_runs_replay_current_applications(app_env):
@@ -54,6 +55,28 @@ def test_scholarship_runs_replay_current_applications(app_env):
         assert run(title="卓越奖学金", task_id=task, degree="博士", review_status="pending_review").pagination.total == 1
         outside = replay.model_copy(update={"filters": [StudentIdFilter(operator="in", value=[ids["teacher"]])]})
         assert record_run(session, teacher, outside, scope).pagination.total == 0
+
+
+def test_remove_scholarship_filter_retains_other_filters_and_restarts_pagination(app_env: AppEnv) -> None:
+    _, clients, _ = app_env
+    teacher = clients["teacher"]
+    task = make_task(app_env, "scholarship")
+    for name in ("student1", "student2"):
+        submit(app_env, task, "scholarship", name=name)
+    root = "/api/v1/teacher-agent"
+    query = {
+        "domain": "scholarship", "source": "applications", "operation": "list",
+        "application_filters": {"task_id": task, "review_status": "pending_review"},
+        "page": 2, "page_size": 1,
+    }
+    run = teacher.post(root + "/query", json=query).raise_for_status().json()
+    path = f"{root}/runs/{run['query_run_id']}/drilldown?region=inline"
+    response = teacher.post(path, json={"remove_filter": "review_status"})
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["applied_query"]["application_filters"] == {"task_id": task}
+    assert result["pagination"]["page"] == 1
+    assert teacher.post(path, json={"remove_filter": "degree"}).is_client_error
 
 
 def test_scholarship_sort_and_include_apply_before_pagination(app_env):
@@ -118,7 +141,7 @@ def test_scholarship_drilldowns_preserve_group_details_and_selection(app_env):
                 expected.update(group.group_key)
             assert target.model_dump()["application_filters"] == expected
             page = record_run(session, teacher, target, scope)
-            if row is not group and row.key == "applicant_count":
+            if isinstance(row, MetricCard) and row.key == "applicant_count":
                 assert target.distinct_subject == "applicant"
                 student, = page.items
                 assert {record.application_id for record in student.applications} == {one, two}

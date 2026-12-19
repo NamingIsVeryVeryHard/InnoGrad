@@ -344,10 +344,14 @@ def test_unscored_midterm_requires_individual_review(app_env: AppEnv) -> None:
     assert row["batch_eligible"] is False and row["review_reasons"]
 
 
-def test_resubmission_invalidates_previously_selected_batch(app_env: AppEnv) -> None:
+def test_resubmission_invalidates_previously_selected_batch(
+    app_env: AppEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
     clients = app_env[1]
     teacher = clients["teacher"]
-    task = assessments.make_task(app_env, "scholarship")
+    task = assessments.make_task(
+        app_env, "scholarship", review_deadline="2100-01-01T00:00:00Z"
+    )
     url = f"/api/v1/assessment-tasks/{task}"
     form = assessments.scholarship(papers=[assessments.paper()])
     sid, receipt, draft = submit(app_env, task, form)
@@ -366,6 +370,10 @@ def test_resubmission_invalidates_previously_selected_batch(app_env: AppEnv) -> 
         },
     )
     assert returned.status_code == 200, returned.text
+    monkeypatch.setattr("app.db.now", lambda: "2100-01-01T00:00:00+00:00")
+    assert (
+        teacher.get(url + "/results").json()["publication_status"] == "ready_to_publish"
+    )
     draft["expected_lock_version"] = returned.json()["lock_version"]
     student = clients["student1"]
     saved = student.patch(f"{path}/draft", json=draft)
@@ -383,3 +391,193 @@ def test_resubmission_invalidates_previously_selected_batch(app_env: AppEnv) -> 
     rejected = post_json(teacher, f"{url}/confirm-batch", body)
     assert rejected.status_code == 409, rejected.text
     assert results(teacher, url) == current
+
+
+def test_publication_waits_for_missing_students_through_deadline(
+    app_env: AppEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients = app_env[1]
+    teacher = clients["teacher"]
+    task = assessments.make_task(app_env, "scholarship")
+    base = f"/api/v1/assessment-tasks/{task}"
+    submit(app_env, task, assessments.scholarship(papers=[assessments.paper()]))
+    draft = post_json(
+        clients["student2"],
+        "/api/v1/submissions",
+        {"kind": "scholarship", "task_id": task},
+    )
+    assert draft.status_code == 201
+    monkeypatch.setattr("app.db.now", lambda: "2099-12-31T15:59:59+00:00")
+    report = teacher.get(base + "/results").json()
+    assert report["unsubmitted_count"] == 1
+    assert not report["can_publish"] and report["publication_snapshot"] is None
+    assert "1 人未提交" in report["publication_block_reason"]
+    denied = post_json(teacher, base + "/publish", {})
+    assert denied.status_code == 409
+    assert report["publication_block_reason"] in denied.text
+    monkeypatch.setattr("app.db.now", lambda: "2099-12-31T16:00:00+00:00")
+    ready = teacher.get(base + "/results").json()
+    assert ready["can_publish"] and ready["publication_block_reason"] is None
+    assert post_json(teacher, base + "/publish", {}).status_code == 200
+
+
+def test_late_first_submission_before_review_closes(app_env: AppEnv) -> None:
+    task = assessments.make_task(
+        app_env,
+        "scholarship",
+        deadline="2000-01-01T00:00:00Z",
+        review_deadline="2099-01-01T00:00:00Z",
+    )
+    sid, _, _ = submit(
+        app_env, task, assessments.scholarship(papers=[assessments.paper()])
+    )
+    detail = app_env[1]["student1"].get(f"/api/v1/submissions/{sid}").json()
+    assert detail["versions"][0]["snapshot"]["late"] is True
+
+
+def test_direct_publish_first_submission(app_env: AppEnv) -> None:
+    teacher = app_env[1]["teacher"]
+    task = assessments.make_task(app_env, "scholarship", students=("student1",))
+    submit(app_env, task, assessments.scholarship(papers=[assessments.paper()]))
+    publish = f"/api/v1/assessment-tasks/{task}/publish"
+    assert post_json(teacher, publish, {}).status_code == 200
+
+
+def test_publish_requires_recheck_after_student_correction(app_env: AppEnv) -> None:
+    clients = app_env[1]
+    teacher, student = clients["teacher"], clients["student1"]
+    task = assessments.make_task(app_env, "scholarship", students=("student1",))
+    url = f"/api/v1/assessment-tasks/{task}"
+    paper = {**assessments.paper(), "grade": "其他SCI/EI/核心"}
+    sid, receipt, draft = submit(app_env, task, assessments.scholarship(papers=[paper]))
+    original = teacher.get(url + "/results").json()
+    assert original["can_publish"] and original["rows"][0]["suggested_total"] == 3
+
+    path = f"/api/v1/submissions/{sid}"
+    corrected = post_json(
+        student,
+        path + "/assessment/correct",
+        {
+            "version_id": receipt["version_id"],
+            "expected_lock_version": receipt["lock_version"],
+        },
+    )
+    assert corrected.status_code == 200, corrected.text
+    blocked = teacher.get(url + "/results").json()
+    assert blocked["unsubmitted_count"] == 0 and not blocked["can_publish"]
+    assert "更正" in blocked["publication_block_reason"]
+    form = assessments.scholarship(papers=[{**paper, "grade": "SCI/SSCI三区"}])
+    proof = docx_bytes("更正证明", form)
+    uploaded = student.post(path + "/files", files={"file": ("proof.docx", proof)})
+    assert uploaded.status_code == 201, uploaded.text
+    draft.update(
+        form=form,
+        file_ids=[uploaded.json()["id"]],
+        expected_lock_version=corrected.json()["lock_version"],
+    )
+    saved = student.patch(path + "/draft", json=draft)
+    assert saved.status_code == 200, saved.text
+    submitted = post_json(
+        student,
+        path + "/submit",
+        {"expected_lock_version": saved.json()["lock_version"]},
+    )
+    assert submitted.status_code == 202, submitted.text
+    finish_review(app_env, submitted.json()["ai_job_id"])
+
+    publish = url + "/publish"
+    assert post_json(teacher, publish, {"publish_note": "已核对"}).status_code == 409
+    del teacher.cookies["publication_snapshot"]
+    assert post_json(teacher, publish, {}).status_code == 409
+    current = teacher.get(url + "/results").json()
+    assert current["can_publish"] and current["rows"][0]["suggested_total"] == 4
+    assert current["rows"][0]["total"] is None
+    stale = {"publication_snapshot": original["publication_snapshot"]}
+    assert post_json(teacher, publish, stale).status_code == 409
+    fresh = {"publication_snapshot": current["publication_snapshot"]}
+    assert post_json(teacher, publish, fresh).status_code == 200
+    assert results(teacher, url)[sid]["total"] == 4
+
+
+def test_review_deadline_on_task_creation(
+    app_env: AppEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, clients, ids = app_env
+    url = "/api/v1/cultivation-tasks"
+    body = {
+        "title": "奖学金核对",
+        "period": "2099",
+        "deadline": "2099-01-01T12:00:00+08:00",
+        "review_deadline": "2099-01-02T12:00:00+08:00",
+        "reviewer_id": ids["teacher"],
+        "student_ids": [ids["student1"]],
+        "rule_id": "scholarship-1",
+    }
+    manager = clients["manager"]
+    teacher = clients["teacher"]
+    for role in ("teacher", "student1"):
+        assert post_json(clients[role], url, body).status_code == 403
+    for invalid in (
+        {"review_deadline": "2099-01-02T12:00:00"},
+        {"review_deadline": "2000-01-02T12:00:00Z", "deadline": "2000-01-01T12:00:00Z"},
+        {"review_deadline": "2099-01-01T03:00:00Z"},
+        {"rule_id": "annual-1"},
+    ):
+        assert post_json(manager, url, {**body, **invalid}).status_code == 422
+
+    created = post_json(manager, url, body, "review-window")
+    assert created.status_code == 201, created.text
+    task = created.json()["id"]
+    expected = "2099-01-02T04:00:00+00:00"
+    assert teacher.get("/api/v1/me/tasks").json()[0]["review_deadline"] == expected
+    sid, _, _ = submit(
+        app_env, task, assessments.scholarship(papers=[assessments.paper()])
+    )
+    detail = f"/api/v1/submissions/{sid}/assessment"
+    student = clients["student1"]
+    assert student.get(detail).json()["can_correct"]
+    base = f"/api/v1/assessment-tasks/{task}"
+    report = teacher.get(base + "/results").json()
+    assert report["review_deadline"] == expected and not report["can_publish"]
+    assert post_json(teacher, base + "/publish", {}).status_code == 409
+
+    monkeypatch.setattr("app.db.now", lambda: expected)
+    assert not student.get(detail).json()["can_correct"]
+    assert (
+        teacher.get(base + "/results").json()["publication_status"]
+        == "ready_to_publish"
+    )
+    assert post_json(teacher, base + "/publish", {}).status_code == 200
+    frozen = teacher.patch(
+        base,
+        headers={"Idempotency-Key": "after-publication"},
+        json={"review_deadline": "2100-01-01T00:00:00Z"},
+    )
+    assert frozen.status_code == 409
+
+
+def test_update_review_deadline_on_existing_batch(app_env: AppEnv) -> None:
+    clients = app_env[1]
+    task = assessments.make_task(app_env, "midterm")
+    url = f"/api/v1/assessment-tasks/{task}"
+    teacher = clients["teacher"]
+    assert teacher.get(url + "/results").json()["review_deadline"] is None
+    headers = {"Idempotency-Key": "set-deadline"}
+    body = {"review_deadline": "2100-01-01T12:00:00+08:00"}
+    denied = clients["student1"].patch(url, headers=headers, json=body)
+    assert denied.status_code == 403
+    for invalid in ("2100-01-01T12:00:00", "2000-01-01T00:00:00Z"):
+        rejected = teacher.patch(
+            url, headers=headers, json={"review_deadline": invalid}
+        )
+        assert rejected.status_code == 422
+    saved = teacher.patch(url, headers=headers, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["review_deadline"] == "2100-01-01T04:00:00+00:00"
+    later = {"review_deadline": "2100-01-02T04:00:00+00:00"}
+    assert teacher.patch(url, headers=headers, json=later).status_code == 409
+    updated = clients["manager"].patch(url, headers=headers, json=later)
+    assert updated.status_code == 200, updated.text
+    assert teacher.patch(url, headers=headers, json=body).json() == saved.json()
+    report = teacher.get(url + "/results").json()
+    assert report["review_deadline"] == later["review_deadline"]

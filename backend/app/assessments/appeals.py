@@ -22,6 +22,7 @@ from ..db import (
     AssessmentReview,
     Audit,
     Submission,
+    Task,
     User,
     Version,
     now,
@@ -242,6 +243,7 @@ def get_appeals(
         if version_ids
         else {}
     )
+    task = session.get(Task, sub.task_id) if sub.task_id else None
     has_any_pending = any(row.status == "pending" for row in rows)
     has_current_pending = any(
         row.version_id == version_id and row.status == "pending" for row in rows
@@ -250,12 +252,16 @@ def get_appeals(
         "version_id": version_id,
         "can_appeal": bool(
             review is not None
+            and task is not None
+            and not task.published_at
             and user.role == "student"
             and sub.student_id == user.id
             and not has_any_pending
         ),
         "can_resolve": bool(
             review is not None
+            and task is not None
+            and not task.published_at
             and user.role == "teacher"
             and sub.reviewer_id == user.id
             and has_current_pending
@@ -287,6 +293,7 @@ def create_appeal(
     old, idem = _replay(session, request, user, body.model_dump())
     if old is not None:
         return old
+    commands.editable_assessment_task(session, sub)
     version_id, review = _graded_review(session, sub)
     if review is None or version_id is None:
         error(409, "当前版本尚未核定成绩，不能发起申诉")
@@ -357,6 +364,7 @@ def resolve_appeal(
     old, idem = _replay(session, request, user, body.model_dump())
     if old is not None:
         return old
+    commands.editable_assessment_task(session, sub)
     version_id, review = _graded_review(session, sub)
     if review is None or version_id is None:
         error(409, "当前版本尚未核定成绩或状态已变化")

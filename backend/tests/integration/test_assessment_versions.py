@@ -10,11 +10,14 @@ from test_task_references import achievements, assessments, workflow
 from test_teacher_agent_conversations import AppEnv
 from test_workflow import post, submitted
 
+from app.assessments.rules import eligible_scholarship_form, score_scholarship
 from app.db import AssessmentReview, Decision, Supervision, Task
 from app.worker import drain, process_exports, run_ai
 
 
-def test_effective_scholarship_score_during_correction_and_revocation(app_env):
+def test_effective_scholarship_score_during_correction_and_revocation(
+    app_env: AppEnv,
+) -> None:
     app, clients, ids = app_env
     student, teacher, manager = (clients[r] for r in ("student1", "teacher", "manager"))
     task_id = make_task(app_env, "scholarship", students=("student1",))
@@ -59,6 +62,12 @@ def test_effective_scholarship_score_during_correction_and_revocation(app_env):
         url + "/submit",
         {"expected_lock_version": saved.json()["lock_version"]},
     ).json()
+    stale = student.post(
+        url + "/ai-jobs",
+        json={"version_id": v1["version_id"]},
+        headers={"Idempotency-Key": "retry-replaced-version"},
+    )
+    assert stale.status_code == 409
     queue = teacher.get("/api/v1/review-queue").json()
     assert [(row["version_id"], row["business_status"]) for row in queue] == [
         (v2["version_id"], "pending_review")
@@ -248,3 +257,21 @@ def test_date_only_batch_scores_duplicate_paper_reference_once(app_env: AppEnv) 
     assert suggestion["scores"]["papers"] == 12
     (scored,) = suggestion["papers"]
     assert scored["status"] == "accepted"
+
+
+def test_revised_title_of_same_doi_cannot_earn_points_twice() -> None:
+    works = [
+        {"title": "原题名", "doi": "10.1234/AbC", "publication_status": "accepted"},
+        {
+            "title": "正式题名",
+            "article_url": "https://doi.org/10.1234/abc",
+            "publication_status": "published",
+        },
+        {"title": "另一篇", "doi": "10.1234/abcd", "publication_status": "published"},
+    ]
+    refs = [
+        {"kind": "paper", "recognition": "archived", "form": work} for work in works
+    ]
+    form = scholarship(papers=[paper(title=work["title"]) for work in works])
+    scoring = eligible_scholarship_form(form, refs, {"reference_kinds": ["paper"]})
+    assert score_scholarship(scoring)["scores"]["papers"] == 24

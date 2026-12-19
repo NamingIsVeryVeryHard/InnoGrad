@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -11,6 +12,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import cast
 from uuid import uuid4
 
+from ..review_trace import stage
 from .contracts import (
     PlannerConfigError,
     PlannerInvalidOutputError,
@@ -21,8 +23,17 @@ from .contracts import (
     TurnControl,
     VerifyReceipts,
 )
-from .transport import Turn, _object, _require, _text, open_process, validate_config
+from .transport import (
+    ProcessIO,
+    Turn,
+    _object,
+    _require,
+    _text,
+    open_process,
+    validate_config,
+)
 
+_REVIEW_SKILL = Path(__file__).resolve().parents[2] / "skills/submission-review/SKILL.md"
 _EXTENSION = Path(__file__).resolve().parents[2] / "skills/teacher-query-planner/extensions/teacher-query-planner.ts"
 
 
@@ -32,6 +43,14 @@ def _response(event, command):
         raise PlannerUnavailableError("Pi 请求失败，请检查模型服务和连接配置")
     _require(event.get("success") is True and "error" not in event)
     return _object(event.get("data"))
+
+
+def _is_review_skill(command: object) -> bool:
+    match command:
+        case {"source": "skill", "name": "skill:submission-review"}:
+            return True
+        case _:
+            return False
 
 
 def _is_native_unknown_tool_result(name: str, result: object) -> bool:
@@ -130,6 +149,11 @@ class _PiTurn(Turn):
         _require(final.get("role") == "assistant")
         reason = final.get("stopReason")
         if reason in ("error", "aborted"):
+            message = cast(dict[str, object], final).get("errorMessage")
+            if self.registry is None and isinstance(message, str) and re.match(
+                r"^(?:HTTP )?(?:400|401|403|404|422)\b", message
+            ):
+                raise PlannerConfigError("Pi 模型服务拒绝审核配置")
             raise PlannerUnavailableError("Pi 模型请求失败或已取消")
         if reason == "length":
             raise PlannerInvalidOutputError("模型回答达到长度上限，未能完成")
@@ -148,13 +172,25 @@ class _PiTurn(Turn):
         _require(answer and len(answer.encode()) <= 1024 * 1024)
         return answer
 
-    def run(self, io, model, prompt):
+    def run(self, io: ProcessIO, model: str, prompt: str, *, review_skill: bool = False) -> str:
+        stage("pi_handshake")
         io.send({"id": "get_state", "type": "get_state"})
         target = _object(_response(io.read(), "get_state").get("model"))
         _require(target.get("provider") == "innograd" and target.get("id") == model)
+        if review_skill:
+            stage("pi_skill")
+            io.send({"id": "get_commands", "type": "get_commands"})
+            response = cast(dict[str, object], _response(io.read(), "get_commands"))
+            commands = response.get("commands")
+            if not isinstance(commands, list) or not any(
+                _is_review_skill(item) for item in cast(list[object], commands)
+            ):
+                raise PlannerConfigError("Pi 未加载材料审核技能")
+            prompt = "/skill:submission-review " + prompt
         io.send({"id": "prompt", "type": "prompt", "message": prompt})
         _require(_response(io.read(), "prompt").get("disposition") == "started")
         _require(io.read().get("type") == "agent_start")
+        stage("pi_response")
         steering = set()
 
         def steer() -> None:
@@ -193,7 +229,7 @@ class _PiTurn(Turn):
                     self.control.begin_message()
             elif kind == "agent_end":
                 answer = self.answer(event.get("messages"), model, steering)
-                settled = io.read()
+                settled = cast(dict[str, object], io.read())
                 _require(settled.get("type") == "agent_settled" and not io.buffer)
                 if settled.get("aborted") is True:
                     raise PlannerUnavailableError("Pi 模型请求已取消")
@@ -233,7 +269,7 @@ def run_pi(
     pi_bin: str, api: str, mcp_url: str | None = None, token: str | Callable[[], str] | None = None,
     control: TurnControl | None = None, budget: ToolBudget | None = None,
     verify_receipts: VerifyReceipts | None = None, registry: ToolRegistry | None = None,
-    grants: str | None = None, session_dir: Path | None = None,
+    grants: str | None = None, session_dir: Path | None = None, review_skill: bool = False,
 ) -> str:
     validate_config(api, base_url, model, api_key, system_prompt, timeout_seconds,
                     mcp_url, token, budget, verify_receipts, registry)
@@ -244,6 +280,8 @@ def run_pi(
         root = Path(directory)
         agent = root / "agent"
         agent.mkdir()
+        if registry is None:
+            (agent / "settings.json").write_text(json.dumps({"retry": {"enabled": False}}))
         if session_dir is None:
             work = root / "work"
             work.mkdir()
@@ -269,14 +307,23 @@ def run_pi(
         provider = {"baseUrl": base_url, "api": api, "apiKey": "$AI_API_KEY", "models": [{"id": model}]}
         (agent / "models.json").write_text(json.dumps({"providers": {"innograd": provider}}))
         command = [
-            str(Path(executable).absolute()), "--mode", "rpc", *session, "--provider", "innograd",
+            str(Path(executable).resolve()), "--mode", "rpc", *session, "--provider", "innograd",
             "--model", model, "--system-prompt", system_prompt, "--thinking", "off", "--no-extensions",
             "--no-builtin-tools", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-themes",
             "--no-skills", "-e", str(extension),
         ]
+        if review_skill:
+            # Disable ambient discovery and expose only the bundled review skill.
+            skill = root / "submission-review" / "SKILL.md"
+            try:
+                skill.parent.mkdir()
+                skill.write_bytes(_REVIEW_SKILL.read_bytes())
+            except OSError as exc:
+                raise PlannerConfigError("无法读取材料审核技能") from exc
+            command.extend(["--skill", str(skill)])
         turn = _PiTurn(budget, control, registry)
         with grant, open_process(command, env, work, timeout_seconds, control) as io:
-            answer = turn.run(io, model, prompt)
+            answer = turn.run(io, model, prompt, review_skill=review_skill)
         if verify_receipts is not None:
             verify_receipts(turn.receipts)
         return answer

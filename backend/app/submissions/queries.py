@@ -399,7 +399,15 @@ def serialize_page(session, user, rows):
                 archive,
                 by_version[archive.version_id] if archive else None,
             )
-            | {"annual_review": annual.projection(user, sub, current, review, job)}
+            | {
+                "annual_review": annual.projection(
+                    user,
+                    sub,
+                    cast(Version | None, current),
+                    cast(AnnualReview | None, review),
+                    cast(AIJob | None, job),
+                )
+            }
         )
     return result
 

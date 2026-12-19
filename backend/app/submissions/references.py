@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal, cast
+from typing import Literal, NotRequired, TypeVar, cast
 
-from sqlalchemy import or_, select
+from sqlalchemy import case, or_, select, tuple_
 from sqlalchemy.orm import Session
 from typing_extensions import TypedDict
 
-from ..db import Archive, Submission, Task, Version
+from ..assessments.archive_verify import scholarship_prefill
+from ..db import Archive, AttachmentAnalysis, File, Submission, Task, Version
+from .achievement_identity import achievement_key
 from .forms import ACHIEVEMENT_KINDS, submission_display_title, validate_iso_date
 
 AchievementKind = Literal[
     "paper",
+    "patent",
     "software_copyright",
     "research_project",
     "competition",
@@ -25,6 +29,7 @@ AchievementKind = Literal[
 
 ALL_ACHIEVEMENT_KINDS: tuple[AchievementKind, ...] = (
     "paper",
+    "patent",
     "software_copyright",
     "research_project",
     "competition",
@@ -37,7 +42,6 @@ _YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
 _PAPER_STATUS_DATE_KEY: dict[str, str] = {
     "submitted": "submission_date",
     "accepted": "acceptance_date",
-    "published": "publication_date",
 }
 
 
@@ -48,6 +52,8 @@ class ReferenceRow(TypedDict):
     version_id: str
     version_number: int
     date: str | None
+    pending_reason: NotRequired[str]
+    prefill: NotRequired[dict[str, object]]
 
 
 class ReferenceOptions(TypedDict):
@@ -226,6 +232,8 @@ def achievement_business_date(kind: str, form: Mapping[str, object]) -> str | No
     """Extract the canonical YYYY-MM-DD business date from an achievement form snapshot."""
     if kind == "paper":
         status = form.get("publication_status")
+        if status == "published":
+            return _parse_iso_date(form.get("publication_date"))
         if isinstance(status, str):
             primary_key = _PAPER_STATUS_DATE_KEY.get(status)
             if primary_key:
@@ -237,6 +245,8 @@ def achievement_business_date(kind: str, form: Mapping[str, object]) -> str | No
             if parsed is not None:
                 return parsed
         return None
+    if kind == "patent":
+        return _parse_iso_date(form.get("application_date"))
     if kind == "software_copyright":
         return _parse_iso_date(form.get("registration_date"))
     if kind == "research_project":
@@ -252,6 +262,189 @@ def achievement_business_date(kind: str, form: Mapping[str, object]) -> str | No
     return None
 
 
+_PUBLICATION_LINE = re.compile(
+    r"(?:论文)?(?:发表|出版|刊发)(?:日期|时间|年份|年月)|publication date",
+    re.IGNORECASE,
+)
+_PENDING_PUBLICATION = "发表时间待核实。请查看来源，在论文详情中申请更正，补充能确定发表时间是否在任务期内的证明。重新归档后点击“刷新匹配”。"
+
+
+@dataclass(frozen=True)
+class _PublicationPeriod:
+    year: int
+    first_month: int = 1
+    last_month: int = 12
+    day: int | None = None
+
+    def label(self) -> str:
+        if self.day:
+            return date(self.year, self.first_month, self.day).isoformat()
+        if self.first_month == 1 and self.last_month == 12:
+            return str(self.year)
+        start = f"{self.year}-{self.first_month:02d}"
+        if self.first_month == self.last_month:
+            return start
+        return f"{start} 至 {self.year}-{self.last_month:02d}"
+
+    def match(self, rule: ReferenceRule) -> Literal["eligible", "pending", "outside"]:
+        if not rule.start or not rule.end:
+            return "pending"
+        days = monthrange(self.year, self.last_month)[1]
+        first = date(self.year, self.first_month, self.day or 1).isoformat()
+        last = date(self.year, self.last_month, self.day or days).isoformat()
+        if last < rule.start or first > rule.end:
+            return "outside"
+        if rule.start <= first and last <= rule.end:
+            return "eligible"
+        return "pending"
+
+
+_MONTHS: tuple[str, ...] = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+_JOURNAL_HEADER = re.compile(
+    r"[a-z][a-z .&'-]{1,100}\s+([a-z]+)\s*[-–—]\s*([a-z]+)\s+([0-9]{4})"
+    r"\s+Vol\.?\s*[1-9][0-9]*\s+No\.?\s*[1-9][0-9]*(?:\s+www\.[a-z0-9.-]+)?(?:\s+[0-9]+)?",
+    re.IGNORECASE,
+)
+
+
+def _journal_period(header: str) -> _PublicationPeriod | None:
+    match = _JOURNAL_HEADER.fullmatch(header.strip())
+    if not match or (year := _valid_year(match[3])) is None:
+        return None
+    try:
+        first = _MONTHS.index(match[1].lower()) + 1
+        last = _MONTHS.index(match[2].lower()) + 1
+    except ValueError:
+        return None
+    return _PublicationPeriod(year, first, last) if first < last else None
+
+
+def _publication_period(raw: str) -> _PublicationPeriod | None:
+    text = raw.strip()
+    if iso := _parse_iso_date(text):
+        exact = date.fromisoformat(iso)
+        return _PublicationPeriod(exact.year, exact.month, exact.month, exact.day)
+    match = re.fullmatch(r"([0-9]{4})(?:年|年([0-9]{1,2})月|[-./]([0-9]{1,2}))?", text)
+    if not match or (year := _valid_year(match[1])) is None:
+        return None
+    month = match[2] or match[3]
+    if month is None:
+        return _PublicationPeriod(year)
+    if 1 <= int(month) <= 12:
+        return _PublicationPeriod(year, int(month), int(month))
+    return None
+
+
+def _archived_publications(
+    session: Session, student_id: str, versions: Sequence[Version]
+) -> dict[str, _PublicationPeriod | None]:
+    owners = {version.submission_id: student_id for version in versions}
+    return archived_publications(session, owners, versions)
+
+
+def archived_publications(
+    session: Session, owners: Mapping[str, str], versions: Sequence[Version]
+) -> dict[str, _PublicationPeriod | None]:
+    fulltexts: set[tuple[str, str]] = set()
+    files: set[tuple[str, str, str]] = set()
+    proofs: dict[str, list[str]] = {}
+    periods: dict[str, _PublicationPeriod | None] = {}
+    for version in versions:
+        snapshot = _json_attr(version, "snapshot")
+        form = _as_dict(snapshot.get("form"))
+        if form.get("publication_status") != "published":
+            continue
+        raw = form.get("publication_date")
+        if _parse_iso_date(raw):
+            continue
+        periods[version.id] = None
+        if isinstance(raw, str) and raw.strip():
+            periods[version.id] = _publication_period(raw)
+            continue
+        roles = _as_dict(snapshot.get("file_roles"))
+        proofs[version.id] = [
+            fid
+            for fid in _as_list(snapshot.get("file_ids"))
+            if isinstance(fid, str)
+            and roles.get(fid)
+            in (
+                None,
+                "publication_proof",
+                "article_page",
+                "other_proof",
+                "paper_fulltext",
+            )
+        ]
+
+        owner = owners[version.submission_id]
+        for fid in proofs[version.id]:
+            files.add((version.submission_id, owner, fid))
+            if roles.get(fid) == "paper_fulltext":
+                fulltexts.add((version.submission_id, fid))
+
+    if not files:
+        return periods
+    evidence: dict[tuple[str, str], set[_PublicationPeriod | None]] = {}
+    blocks = AttachmentAnalysis.blocks
+    content = case(
+        (tuple_(File.submission_id, File.id).in_(fulltexts), blocks[0]),
+        else_=blocks,
+    )
+    for submission_id, fid, digest, payload in session.execute(
+        select(File.submission_id, File.id, File.sha256, content)
+        .join(AttachmentAnalysis, AttachmentAnalysis.file_id == File.id)
+        .where(
+            tuple_(File.submission_id, File.owner_id, File.id).in_(files),
+            File.status == "ready",
+            AttachmentAnalysis.status == "ready",
+        )
+    ):
+        fulltext = (submission_id, fid) in fulltexts
+        values: set[_PublicationPeriod | None] = set()
+        for raw_block in [payload] if fulltext else _as_list(payload):
+            block = _as_dict(raw_block)
+            if (
+                block.get("file_id", fid) != fid
+                or block.get("sha256", digest) != digest
+            ):
+                values.add(None)
+                break
+            text = block.get("text")
+            if not isinstance(text, str):
+                continue
+            if fulltext:
+                if block.get("page_number") == 1:
+                    issue = _journal_period(text.lstrip().partition("\n")[0])
+                    if issue:
+                        values.add(issue)
+                break
+            for line in text.splitlines():
+                label, _, value = line.replace("：", ":").partition(":")
+                if _PUBLICATION_LINE.fullmatch(label.strip()):
+                    values.add(_publication_period(value))
+        evidence[submission_id, fid] = values
+    for version in versions:
+        dates: set[_PublicationPeriod | None] = set()
+        for fid in proofs.get(version.id, []):
+            dates.update(evidence.get((version.submission_id, fid), {None}))
+        if len(dates) == 1 and (period := dates.pop()) is not None:
+            periods[version.id] = period
+    return periods
+
+
 def _date_in_range(value: str | None, start: str | None, end: str | None) -> bool:
     if start is None or end is None:
         return True
@@ -260,7 +453,7 @@ def _date_in_range(value: str | None, start: str | None, end: str | None) -> boo
 
 def _row_sort_key(row: ReferenceRow) -> tuple[int, str]:
     raw_date = row["date"]
-    order = -date.fromisoformat(raw_date).toordinal() if raw_date is not None else 0
+    order = -int(raw_date.split()[0].replace("-", "").ljust(8, "0")) if raw_date else 0
     return order, row["submission_id"]
 
 
@@ -289,11 +482,43 @@ def _task_and_rule(
     return task, rule
 
 
+_Reference = TypeVar("_Reference", ReferenceRow, FrozenReference)
+_Priority = tuple[bool, int]
+_PAPER_STAGE = {"submitted": 1, "accepted": 2, "published": 3}
+_PATENT_STAGE = {"applied": 1, "preliminary": 2, "published": 3, "granted": 4}
+
+
+def _select_reference(
+    selected: dict[str, tuple[_Priority, _Reference]],
+    row: _Reference,
+    form: Mapping[str, object],
+    preferred: set[str] | None = None,
+) -> str:
+    kind = row["kind"]
+    key = achievement_key(kind, form)
+    stage = 0
+    chosen = False
+    if not key or row.get("recognition") == "unverified":
+        key = row["submission_id"]
+    elif kind == "paper":
+        key = f"{key}:{form.get('author_order')}:{form.get('author_identity')}"
+        stage = _PAPER_STAGE.get(str(form.get("publication_status")), 0)
+        chosen = preferred is not None and row["submission_id"] in preferred
+    elif kind == "patent":
+        stage = _PATENT_STAGE.get(str(form.get("patent_status")), 0)
+    priority = chosen, stage
+    if key not in selected or priority > selected[key][0]:
+        selected[key] = priority, row
+    return key
+
+
 def _collect_option_rows(
     session: Session,
     student_id: str,
     rule: ReferenceRule,
-) -> tuple[list[ReferenceRow], list[ReferenceRow]]:
+    task_kind: str,
+    preferred_ids: Sequence[str],
+) -> tuple[list[ReferenceRow], list[ReferenceRow], dict[str, set[str]]]:
     candidates = list(
         session.scalars(
             select(Submission).where(
@@ -307,7 +532,7 @@ def _collect_option_rows(
         )
     )
     if not candidates:
-        return [], []
+        return [], [], {}
 
     archive_ids = [
         item.effective_archive_id
@@ -341,19 +566,33 @@ def _collect_option_rows(
         else {}
     )
 
-    eligible: list[ReferenceRow] = []
+    publications = (
+        _archived_publications(
+            session,
+            student_id,
+            [
+                versions[a.version_id]
+                for a in archives.values()
+                if a.version_id in versions
+            ],
+        )
+        if "paper" in rule.kinds and rule.start and rule.end
+        else {}
+    )
+    selected: dict[str, tuple[_Priority, ReferenceRow]] = {}
     corrections: list[ReferenceRow] = []
+    members: dict[str, set[str]] = {}
 
+    preferred = set(preferred_ids)
+    candidates.sort(key=lambda row: (row.id not in preferred, row.created_at, row.id))
     for item in candidates:
         if item.effective_archive_id is not None:
             archive = archives.get(item.effective_archive_id)
             version = versions.get(archive.version_id) if archive else None
-            target = eligible
-            require_date = True
+            archived = True
         elif item.status == "returned" and item.current_version_id is not None:
             version = versions.get(item.current_version_id)
-            target = corrections
-            require_date = False
+            archived = False
         else:
             continue
 
@@ -361,35 +600,64 @@ def _collect_option_rows(
             continue
         form = _as_dict(_json_attr(version, "snapshot").get("form"))
         business_date = achievement_business_date(item.kind, form)
-        if (require_date or business_date is not None) and not _date_in_range(
+        pending_reason = None
+        if item.kind == "paper" and version.id in publications:
+            period = publications[version.id]
+            business_date = period.label() if period else None
+            match = period.match(rule) if period else "pending"
+            if match == "outside":
+                continue
+            if match == "pending":
+                pending_reason = _PENDING_PUBLICATION
+        elif (archived or business_date is not None) and not _date_in_range(
             business_date, rule.start, rule.end
         ):
             continue
-        target.append(
-            ReferenceRow(
-                submission_id=item.id,
-                kind=item.kind,
-                title=submission_display_title(item.kind, form),
-                version_id=version.id,
-                version_number=version.number,
-                date=business_date,
-            )
+        row = ReferenceRow(
+            submission_id=item.id,
+            kind=item.kind,
+            title=submission_display_title(item.kind, form),
+            version_id=version.id,
+            version_number=version.number,
+            date=business_date,
         )
+        if pending_reason:
+            row["pending_reason"] = pending_reason
+        if not archived or pending_reason:
+            corrections.append(row)
+            continue
+        if task_kind == "scholarship" and (
+            prefill := scholarship_prefill(item.kind, form)
+        ):
+            row["prefill"] = prefill
+        key = _select_reference(selected, row, form, preferred)
+        if item.kind == "paper":
+            members.setdefault(key, set()).add(item.id)
 
-    eligible.sort(key=_row_sort_key)
+    eligible = sorted((row for _, row in selected.values()), key=_row_sort_key)
     corrections.sort(key=_row_sort_key)
-    return eligible, corrections
+    groups = {
+        row["submission_id"]: members.get(key, {row["submission_id"]})
+        for key, (_, row) in selected.items()
+    }
+    return eligible, corrections, groups
 
 
 def list_reference_options(session: Session, sub: Submission) -> ReferenceOptions:
     """List eligible archived achievements, pending corrections, and effective selected_ids."""
     _, rule = _task_and_rule(session, sub)
-    eligible, corrections = _collect_option_rows(session, sub.student_id, rule)
+    chosen = draft_reference_ids(sub)
+    eligible, corrections, groups = _collect_option_rows(
+        session, sub.student_id, rule, sub.kind, chosen
+    )
     excluded = set(
         _draft_string_list(_json_attr(sub, "draft"), "excluded_reference_ids")
     )
     selected_ids = [
-        row["submission_id"] for row in eligible if row["submission_id"] not in excluded
+        row["submission_id"]
+        for row in eligible
+        if row["submission_id"] in chosen
+        or groups[row["submission_id"]].isdisjoint(excluded)
     ]
     return ReferenceOptions(
         kinds=list(rule.kinds),
@@ -415,10 +683,16 @@ def updated_excluded_reference_ids(
     if not explicit_reference_ids or sub.kind in ACHIEVEMENT_KINDS:
         return prev_excluded
     _, rule = _task_and_rule(session, sub)
-    eligible, _ = _collect_option_rows(session, sub.student_id, rule)
-    eligible_ids = {row["submission_id"] for row in eligible}
+    _, _, groups = _collect_option_rows(
+        session, sub.student_id, rule, sub.kind, draft_reference_ids(sub)
+    )
     kept = set(reference_ids)
-    excluded = (set(prev_excluded) | (eligible_ids - kept)) - kept
+    excluded = set(prev_excluded) - kept
+    for members in groups.values():
+        if members.isdisjoint(kept):
+            excluded.update(members)
+        else:
+            excluded.difference_update(members)
     return sorted(excluded)
 
 
@@ -437,7 +711,7 @@ def resolve_submission_references(
     rule = resolve_reference_rule(task_reqs, period)
     allow_unverified_legacy = sub.kind == "annual" and not rule.explicit
 
-    refs: list[FrozenReference] = []
+    selected: dict[str, tuple[_Priority, FrozenReference]] = {}
     for ref_id in dict.fromkeys(reference_ids):
         ref = session.get(Submission, ref_id)
         if not ref or ref.student_id != actor_id:
@@ -467,10 +741,27 @@ def resolve_submission_references(
         ref_form = _as_dict(_json_attr(version, "snapshot").get("form"))
         if recognition == "archived" or rule.explicit:
             ref_date = achievement_business_date(ref.kind, ref_form)
-            if not _date_in_range(ref_date, rule.start, rule.end):
+            if (
+                rule.start
+                and rule.end
+                and ref.kind == "paper"
+                and ref_form.get("publication_status") == "published"
+                and ref_date is None
+            ):
+                period_value = _archived_publications(session, actor_id, [version]).get(
+                    version.id
+                )
+                match = period_value.match(rule) if period_value else "pending"
+                if match == "pending":
+                    raise ReferenceValidationError(422, _PENDING_PUBLICATION)
+                in_range = match == "eligible"
+            else:
+                in_range = _date_in_range(ref_date, rule.start, rule.end)
+            if not in_range:
                 raise ReferenceValidationError(422, "引用的成果日期不在任务时间范围内")
 
-        refs.append(
+        _select_reference(
+            selected,
             FrozenReference(
                 submission_id=ref.id,
                 kind=ref.kind,
@@ -478,10 +769,11 @@ def resolve_submission_references(
                 version_number=version.number,
                 recognition=recognition,
                 form=ref_form,
-            )
+            ),
+            ref_form,
         )
 
-    return refs, rule
+    return [row for _, row in selected.values()], rule
 
 
 def task_requirements_dict(

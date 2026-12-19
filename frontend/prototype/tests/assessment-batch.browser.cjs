@@ -106,10 +106,11 @@ after(async () => {
 });
 
 async function login(t, username, section, width = 1440) {
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width, height: 1000 },
   });
-  t.after(() => page.close());
+  t.after(() => context.close());
+  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -175,20 +176,20 @@ async function submit(student, task, title, paperKind) {
       );
   }
   if (paperKind === "normal") {
-    await form.getByRole("checkbox", { name: /合成论文甲/ }).check();
+    await form.getByRole("checkbox", { name: /合成论文乙/ }).uncheck();
+    assert.equal(
+      await form.locator("[data-paper] [name=title]").inputValue(),
+      "合成论文甲",
+    );
   }
-  if (paperKind !== "service-only") {
+  if (paperKind === "flagged") {
     await form.locator("#add-assessment-paper").click();
     const paper = form.locator("[data-paper]").last();
-    await paper
-      .locator("[name=title]")
-      .fill(paperKind === "flagged" ? "合成论文丙" : "合成论文甲");
+    await paper.locator("[name=title]").fill("合成论文丙");
     await paper.locator("[name=grade]").selectOption("CCF-A");
     await paper.locator("[name=status]").selectOption("published");
     await paper.locator("[name=role]").selectOption("first");
-    await paper
-      .locator("[name=affiliation]")
-      .selectOption(paperKind === "flagged" ? "unknown" : "ecnu");
+    await paper.locator("[name=affiliation]").selectOption("unknown");
   }
   await form.locator("#assessment-upload").setInputFiles(attachment);
   await form
@@ -204,6 +205,19 @@ async function submit(student, task, title, paperKind) {
   assert.equal(response.status(), 202, await response.text());
   await student.locator("#dialog").waitFor({ state: "hidden" });
   const id = response.url().split("/").at(-2);
+  const suggestion = await waitForSuggestion(student, id);
+  if (paperKind !== "flagged") {
+    assert.equal(suggestion.scores.student_work, 3);
+    assert.equal(
+      suggestion.scores.social_service,
+      paperKind === "normal" ? 0 : 1,
+    );
+    assert.equal(suggestion.total, paperKind === "normal" ? 15 : 4);
+  }
+  return id;
+}
+
+async function waitForSuggestion(student, id) {
   const endpoint = origin + `/api/v1/submissions/${id}/assessment`;
   for (let attempt = 0; attempt < 100; attempt++) {
     const assessment = await student.request.get(endpoint);
@@ -217,15 +231,7 @@ async function submit(student, task, title, paperKind) {
     assert.equal(agent.mode, "rules");
     assert.deepEqual(agent.parse_warnings, []);
     assert.ok(suggestion);
-    if (paperKind !== "flagged") {
-      assert.equal(suggestion.scores.student_work, 3);
-      assert.equal(
-        suggestion.scores.social_service,
-        paperKind === "normal" ? 0 : 1,
-      );
-      assert.equal(suggestion.total, paperKind === "normal" ? 15 : 4);
-    }
-    return id;
+    return suggestion;
   }
   assert.fail(`规则评审未完成 ${id}`);
 }
@@ -255,7 +261,7 @@ async function openResults(page, task) {
 
 for (const width of [1440, 390])
   test(
-    `奖学金批量核定跳过异常，学生申诉后重开查看处理结果 (${width}px)`,
+    `奖学金异常与历史申诉处理后按名单快照发布并冻结 (${width}px)`,
     { timeout: 120000 },
     async (t) => {
       const task = await publish(await login(t, "manager", "scholarship"));
@@ -290,62 +296,55 @@ for (const width of [1440, 390])
         await flaggedRow.getByRole("checkbox", { disabled: false }).count(),
         0,
       );
-      assert.match(await normalRow.innerText(), /可批量确认/);
-      if (width === 390) {
-        await results.getByRole("button", { name: /全选可批量项/ }).click();
-      } else {
-        await results.getByLabel("全选可批量确认项").check();
-      }
-      assert.ok(await normalRow.getByRole("checkbox").isChecked());
-      await results.locator("[name=note]").fill("按申报内容核定分数");
-      await capture(teacher, `${width}-03-selection`);
-      const batch = await expectResponse(
-        teacher,
-        `/assessment-tasks/${task}/confirm-batch`,
-        "POST",
-        () =>
-          results
-            .getByRole("button", { name: /批量确认已选\s*（\s*1\s*项\s*）/ })
-            .click(),
-        200,
-      );
-      assert.deepEqual(
-        batch.items.map((item) => item.submission_id),
-        [id],
-      );
-      assert.equal(batch.items[0].total, 15);
-      await openResults(teacher, task);
-      assert.match(await normalRow.innerText(), /评分已核定/);
-      assert.match(await flaggedRow.innerText(), /未核定/);
-      const detail = await openResults(student, task);
-      await detail.locator(record(id)).click();
-      const score = detail.getByRole("heading", {
-        name: /教师核定分 · 15(\.0)? \/ 100$/,
-      });
-      await score.waitFor();
-      const serviceScore = detail
-        .locator(".assessment-score-table tr")
-        .filter({ has: student.getByText("学生工作", { exact: true }) });
-      assert.equal(
-        await serviceScore.first().locator("td").nth(1).innerText(),
-        "3",
-      );
-      assert.match(await serviceScore.first().innerText(), /按学生自报计分/);
-      await serviceScore.first().scrollIntoViewIfNeeded();
-      await capture(student, `${width}-04-confirmed`);
-      const appeal = "请核实班长任职期间的服务加分。";
-      const reply = "按学生自报的班长任职计3分，维持核定分数。";
-      const endpoint = `/submissions/${id}/assessment/appeal`;
-      await detail.locator("[name=reason]").fill(appeal);
+      assert.match(await normalRow.innerText(), /待批次发布/);
+      const selectAll = async () => {
+        if (width === 390) {
+          await results.getByRole("button", { name: /全选正常项/ }).click();
+        } else {
+          await results.getByLabel("全选待发布正常项").check();
+        }
+      };
+      await selectAll();
+      const publishButton = results.locator("[data-batch-submit]");
+      assert.ok(await publishButton.isDisabled());
+      await flaggedRow.locator(record(flaggedId)).click();
+      const confirm = results.locator("#assessment-confirm");
+      await confirm.locator("[name=note]").fill("已核对申报与归档记录");
+      await confirm.locator("[name=confirmed]").check();
       await expectResponse(
-        student,
-        endpoint,
+        teacher,
+        `/submissions/${flaggedId}/assessment`,
         "POST",
-        () => detail.getByRole("button", { name: /提交申诉/ }).click(),
+        () => confirm.locator("[value=approved]").click(),
         200,
       );
+      await confirm.waitFor({ state: "hidden" });
+
+      // Seed an unresolved record from the previous workflow before publication.
+      const appeal = "请核实论文归档记录。";
+      const reply = "已核对归档记录，维持核定分数。";
+      const endpoint = `/submissions/${flaggedId}/assessment/appeal`;
+      const { csrf_token } = await (
+        await flagged.request.get(origin + "/api/v1/me")
+      ).json();
+      const { version_id, expected_lock_version } = await (
+        await flagged.request.get(
+          origin + `/api/v1/submissions/${flaggedId}/assessment`,
+        )
+      ).json();
+      const pending = await flagged.request.post(
+        origin + "/api/v1" + endpoint,
+        {
+          headers: {
+            "X-CSRF-Token": csrf_token,
+            "Idempotency-Key": `legacy-${flaggedId}`,
+          },
+          data: { reason: appeal, version_id, expected_lock_version },
+        },
+      );
+      assert.equal(pending.status(), 200, await pending.text());
       await openResults(teacher, task);
-      await normalRow.locator(record(id)).click();
+      await flaggedRow.locator(record(flaggedId)).click();
       await results.getByText(appeal, { exact: false }).first().waitFor();
       await results
         .locator("#assessment-appeal-resolve")
@@ -359,7 +358,7 @@ for (const width of [1440, 390])
       assert.ok(await fields.isVisible());
       assert.equal(
         await fields.locator("[name=student_work]").inputValue(),
-        "3",
+        "0",
       );
       await resolveForm.locator("[value=uphold]").check();
       assert.equal(await fields.isVisible(), false);
@@ -380,15 +379,51 @@ for (const width of [1440, 390])
         () => resolveForm.getByRole("button", { name: "确认维持原判" }).click(),
         200,
       );
-      const reopened = await login(t, "student1", "scholarship");
-      await reopened
-        .locator(`[data-action="assessment-results:${task}"]`)
-        .click();
-      const reviewed = reopened.locator("#dialog");
-      await reviewed.locator(record(id)).click();
-      await reviewed
-        .getByRole("heading", { name: /教师核定分 · 15(\.0)? \/ 100$/ })
+      await resolveForm.waitFor({ state: "hidden" });
+      await openResults(teacher, task);
+      await selectAll();
+      assert.ok(await normalRow.getByRole("checkbox").isChecked());
+      await results.locator("[name=note]").fill("已核对全批申报");
+      await capture(teacher, `${width}-03-selection`);
+      const batch = await expectResponse(
+        teacher,
+        `/assessment-tasks/${task}/publish`,
+        "POST",
+        () => publishButton.click(),
+        200,
+      );
+      assert.equal(batch.publication_status, "published");
+      await results
+        .locator(".assessment-batch-status")
+        .getByText(/不可修改/)
         .waitFor();
+      assert.match(await normalRow.innerText(), /评分已核定/);
+      assert.match(await flaggedRow.innerText(), /评分已核定/);
+      const detail = await openResults(student, task);
+      await detail.locator(record(id)).click();
+      const score = detail.getByRole("heading", {
+        name: /教师核定分 · 15(\.0)? \/ 100$/,
+      });
+      await score.waitFor();
+      const serviceScore = detail
+        .locator(".assessment-score-table tr")
+        .filter({ has: student.getByText("学生工作", { exact: true }) });
+      assert.equal(
+        await serviceScore.first().locator("td").nth(1).innerText(),
+        "3",
+      );
+      assert.match(await serviceScore.first().innerText(), /按学生自报计分/);
+      await serviceScore.first().scrollIntoViewIfNeeded();
+      await capture(student, `${width}-04-confirmed`);
+      assert.equal(
+        await detail
+          .locator("#assessment-appeal-form, [data-assessment-correct]")
+          .count(),
+        0,
+      );
+      const reopened = await login(t, "student2", "scholarship");
+      const reviewed = await openResults(reopened, task);
+      await reviewed.locator(record(flaggedId)).click();
       await reviewed
         .getByText(reply, { exact: false })
         .first()
@@ -399,13 +434,19 @@ for (const width of [1440, 390])
 
 for (const width of [1440, 390])
   test(
-    `批量核定发生真实版本冲突时保留有效选择、意见和焦点 (${width}px)`,
+    `同一浏览器多标签页发布时旧快照返回 409，刷新并重新核对后发布 (${width}px)`,
     { timeout: 120000 },
     async (t) => {
       const task = await publish(await login(t, "manager", "scholarship"));
       const first = await login(t, "student1", "scholarship");
       const second = await login(t, "student2", "scholarship");
       const firstId = await submit(first, task, "班长自报甲", "normal");
+      const early = await login(t, "teacher", "scholarship", width);
+      await early.locator(`[data-action="assessment-results:${task}"]`).click();
+      await early.getByText(/还有 1 人未提交/).waitFor();
+      await early.locator("[data-batch-item]").check();
+      assert.ok(await early.locator("[data-batch-submit]").isDisabled());
+      await early.close();
       const secondId = await submit(second, task, "班长自报乙", "service-only");
       const teacher = await openFromMainSite(t, width, firstId);
       const results = teacher.locator("#dialog");
@@ -416,77 +457,135 @@ for (const width of [1440, 390])
       );
       const note = results.locator("#assessment-batch-confirm [name=note]");
       const batchButton = results.locator("[data-batch-submit]");
-      const endpoint = `/assessment-tasks/${task}/confirm-batch`;
-      await results.getByRole("button", { name: /全选可批量项/ }).click();
-      assert.ok(await firstBox.isChecked());
-      assert.ok(await secondBox.isChecked());
-      await note.fill("按自报项目核定分数，保留本次意见");
-      const refresh = results.locator("[data-refresh-results]");
-      await refresh.click();
-      await teacher.waitForFunction(() =>
-        document.activeElement?.matches("[data-refresh-results]"),
-      );
-      await assertFocused(refresh);
-      assert.ok(await firstBox.isChecked());
-      assert.ok(await secondBox.isChecked());
-      assert.equal(await note.inputValue(), "按自报项目核定分数，保留本次意见");
-
-      const concurrent = await login(t, "teacher", "scholarship");
-      const concurrentResults = await openResults(concurrent, task);
-      await concurrentResults
-        .locator(`[data-batch-item][value="${secondId}"]`)
-        .check();
-      await concurrentResults
-        .locator("#assessment-batch-confirm [name=note]")
-        .fill("按自报项目核定分数");
-      const otherBatch = await expectResponse(
-        concurrent,
-        endpoint,
-        "POST",
-        () => concurrentResults.locator("[data-batch-submit]").click(),
+      const base = `/assessment-tasks/${task}`;
+      await results.getByRole("button", { name: /全选正常项/ }).click();
+      await note.fill("核对更正后的申报");
+      const original = await expectResponse(
+        teacher,
+        base + "/results",
+        "GET",
+        () => results.locator("[data-refresh-results]").click(),
         200,
       );
-      assert.deepEqual(
-        otherBatch.items.map((item) => item.submission_id),
-        [secondId],
+      await results.locator("[data-refresh-results]:focus").waitFor();
+      assert.ok(original.publication_snapshot);
+      assert.ok(await firstBox.isChecked());
+      assert.ok(await secondBox.isChecked());
+
+      await second.locator(`[data-action="start-task:${task}"]`).click();
+      const correct = second.locator("[data-assessment-correct]");
+      const correctionPath = `/submissions/${secondId}/assessment/correct`;
+      let corrections = 0;
+      second.on("request", (request) => {
+        if (request.url().endsWith(correctionPath)) corrections++;
+      });
+      const cancel = second.waitForEvent("dialog").then(async (dialog) => {
+        const message = dialog.message();
+        await dialog.dismiss();
+        assert.match(message, /本批次成绩.*暂停发布/);
+        assert.match(message, /重新提交/);
+      });
+      await Promise.all([cancel, correct.click()]);
+      assert.equal(corrections, 0);
+      assert.ok(await correct.isEnabled());
+      const unchanged = await teacher.request.get(
+        origin + "/api/v1" + base + "/results",
       );
-      assert.equal(otherBatch.items[0].total, 4);
+      assert.equal(
+        (await unchanged.json()).publication_snapshot,
+        original.publication_snapshot,
+      );
+      second.once("dialog", (dialog) => dialog.accept());
       await expectResponse(
-        teacher,
-        endpoint,
+        second,
+        correctionPath,
         "POST",
-        () => batchButton.click(),
-        409,
+        () => correct.click(),
+        200,
       );
+      assert.equal(corrections, 1);
+      const edit = second.locator("#assessment-edit");
+      await edit
+        .locator("[name=student_service]")
+        .fill("2026年度担任班长，组织班会。");
+      await edit.locator("[data-ref-refresh]:enabled").waitFor();
+      await expectResponse(
+        second,
+        `/submissions/${secondId}/submit`,
+        "POST",
+        () => edit.locator("[value=submit]").click(),
+        202,
+      );
+      assert.equal((await waitForSuggestion(second, secondId)).total, 3);
+
+      // A second tab shares the teacher’s cookies but has reviewed a newer list.
+      const concurrent = await teacher.context().newPage();
+      await concurrent.goto(origin + "/prototype/#scholarship");
+      const latest = await expectResponse(
+        concurrent,
+        base + "/results",
+        "GET",
+        () =>
+          concurrent
+            .locator(`[data-action="assessment-results:${task}"]`)
+            .click(),
+        200,
+      );
+      assert.ok(latest.publication_snapshot);
+      assert.notEqual(
+        latest.publication_snapshot,
+        original.publication_snapshot,
+      );
+      await concurrent.close();
+
+      const publishSnapshot = async (snapshot, status) => {
+        const [response] = await Promise.all([
+          teacher.waitForResponse(
+            (r) =>
+              r.url().endsWith(base + "/publish") &&
+              r.request().method() === "POST",
+          ),
+          batchButton.click(),
+        ]);
+        assert.deepEqual(response.request().postDataJSON(), {
+          publication_snapshot: snapshot,
+          publish_note: "核对更正后的申报",
+        });
+        assert.equal(response.status(), status, await response.text());
+      };
+      const refreshed = await expectResponse(
+        teacher,
+        base + "/results",
+        "GET",
+        () => publishSnapshot(original.publication_snapshot, 409),
+        200,
+      );
+      assert.equal(refreshed.publication_snapshot, latest.publication_snapshot);
       await results.getByText(/已自动刷新名单并重新校验已选项/).waitFor();
       assert.ok(await firstBox.isChecked());
-      assert.equal(await secondBox.count(), 0);
-      assert.equal(await note.inputValue(), "按自报项目核定分数，保留本次意见");
-      assert.equal(
-        await results.locator("[data-batch-count]").innerText(),
-        "1",
-      );
+      assert.equal(await secondBox.isChecked(), false);
+      assert.ok(await batchButton.isDisabled());
+      assert.equal(await note.inputValue(), "核对更正后的申报");
       await assertFocused(note);
       await capture(teacher, `${width}-07-conflict`);
-      const retried = await expectResponse(
-        teacher,
-        endpoint,
-        "POST",
-        () => batchButton.click(),
-        200,
+      await secondBox.check();
+      await publishSnapshot(refreshed.publication_snapshot, 200);
+      await results
+        .locator(".assessment-batch-status")
+        .getByText(/不可修改/)
+        .waitFor();
+      const final = await (
+        await teacher.request.get(origin + "/api/v1" + base + "/results")
+      ).json();
+      assert.equal(final.publication_status, "published");
+      assert.equal(
+        final.rows.find((row) => row.submission_id === firstId).total,
+        15,
       );
-      assert.deepEqual(
-        retried.items.map((item) => item.submission_id),
-        [firstId],
+      assert.equal(
+        final.rows.find((row) => row.submission_id === secondId).total,
+        3,
       );
-      assert.equal(retried.items[0].total, 15);
-      await openResults(teacher, task);
-      for (const name of ["演示学生一", "演示学生二"]) {
-        assert.match(
-          await results.locator("tr").filter({ hasText: name }).innerText(),
-          /评分已核定/,
-        );
-      }
       await capture(teacher, `${width}-08-retried`);
     },
   );

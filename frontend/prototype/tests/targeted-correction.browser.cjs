@@ -249,12 +249,12 @@ test("已归档论文通过更新成果进展补交证明，工作稿保留原�
   await dialog.waitFor({ state: "hidden" });
   await openSidebarPage(page, "papers");
   await page.locator(`main [data-action="record:${id}"]`).first().click();
-  await dialog.getByText(/有效认定 V1/).waitFor();
+  await dialog.getByText(/有效认定 · 第 1 次提交/).waitFor();
   await capture(page, "archived");
   await dialog.getByRole("button", { name: "编辑材料" }).click();
   await form.locator("[value=submit]").click();
   const panel = dialog.getByRole("region", { name: "提交前核对" });
-  await panel.getByText(/原有效归档 V1/).waitFor();
+  await panel.getByText(/原有效归档（第 1 次提交）/).waitFor();
   await write(
     page,
     `/${id}/submit`,
@@ -353,7 +353,7 @@ test("论文退回后从审核意见替换本人贡献证明，保存重开并�
     () => panel.getByRole("button", { name: "确认无误并提交新版本" }).click(),
     202,
   );
-  await dialog.getByText(/已正式提交 V2/).scrollIntoViewIfNeeded();
+  await dialog.getByText(/已正式提交（第 2 次提交）/).scrollIntoViewIfNeeded();
   const final = await record(page, id);
   assert.equal(final.versions.length, 2);
   assert.deepEqual(final.versions[0], v1);
@@ -361,7 +361,7 @@ test("论文退回后从审核意见替换本人贡献证明，保存重开并�
   assert.deepEqual(final.versions[1].snapshot.file_roles, roles);
   assert.deepEqual(final.versions[1].snapshot.form, v1.snapshot.form);
   await capture(page, "04-resubmitted");
-  await dialog.getByText(/冻结版本 V1/).click();
+  await dialog.getByText(/第 1 次提交的材料/).click();
   await dialog
     .getByRole("button", { name: /未签字证明.pdf/ })
     .scrollIntoViewIfNeeded();

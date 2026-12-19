@@ -1,17 +1,22 @@
-"""对本机原生 InnoAgent 执行年度报告补证正反对照。
+"""对本机原生 Pi 执行年度报告补证正反对照。
 
-从 backend 运行 python -m benchmarks.annual_innoagent_acceptance <记录.json>。
+从 backend 运行 python -m benchmarks.annual_pi_acceptance <记录.json>。
 """
 
 import argparse
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any, cast
 from uuid import uuid4
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx import Client, Response
 from pypdf import PdfReader
 
 RULE = "submission_date_recorded"
@@ -28,7 +33,7 @@ FORM = {
 }
 
 
-def notice_pdf(second_page):
+def notice_pdf(second_page: str) -> bytes:
     """用 PDF 内置 Helvetica 字体生成两个有独立正文流的页面。"""
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -70,7 +75,7 @@ def notice_pdf(second_page):
             ]
         )
     pdf = bytearray(b"%PDF-1.4\n")
-    offsets = []
+    offsets: list[int] = []
     for number, value in enumerate(objects, 1):
         offsets.append(len(pdf))
         pdf.extend(f"{number} 0 obj\n".encode() + value + b"\nendobj\n")
@@ -84,7 +89,7 @@ def notice_pdf(second_page):
     return bytes(pdf)
 
 
-def _body(response, status):
+def _body(response: Response, status: int) -> Any:
     assert response.status_code == status, (
         response.request.url.path,
         response.status_code,
@@ -93,39 +98,60 @@ def _body(response, status):
     return response.json()
 
 
-def _post(client, path, body, status):
+def _post(
+    client: Client, path: str, body: dict[str, Any], status: int
+) -> dict[str, Any]:
     return _body(
         client.post(path, json=body, headers={"Idempotency-Key": str(uuid4())}), status
     )
 
 
-def _record_job(app, job_id, version_id, file_id, source_pages):
+def _record_job(
+    app: FastAPI, job_id: str, version_id: str, file_id: str, source_pages: list[str]
+) -> dict[str, Any]:
     from app.db import AIJob
 
     with app.state.sessions() as session:
-        job = session.get(AIJob, job_id)
+        job: Any = session.get(AIJob, job_id)
         assert job.version_id == job.input_pack["version_id"] == version_id
         assert job.input_pack["snapshot"]["file_ids"] == [file_id]
-        record = {
+        result: dict[str, Any] = job.result or {}
+        record: dict[str, Any] = {
             "job_id": job.id,
             "version_id": version_id,
             "mode": job.config["mode"],
             "worker_status": job.status,
             "worker_error": job.error,
-            "clarifications": job.input_pack.get("clarifications", []),
-            "checks": (job.result or {}).get("checks", []),
+            "clarifications": cast(dict[str, Any], job.input_pack).get(
+                "clarifications", []
+            ),
+            "checks": result.get("checks", []),
         }
-        for check in record["checks"]:
+        checks: list[dict[str, Any]] = record["checks"]
+        for check in checks:
             for evidence in check["evidence"]:
                 assert evidence["file_id"] == file_id
-                quote = "".join(evidence["quote"].split())
-                page = "".join(source_pages[evidence["page_number"] - 1].split())
+                text: str = evidence["quote"]
+                quote = "".join(text.split())
+                number = evidence["page_number"]
+                assert isinstance(number, int) and 1 <= number <= len(source_pages)
+                page = "".join(source_pages[number - 1].split())
                 assert quote and quote in page, evidence
         return record
 
 
-def _run_case(app, clients, user_ids, name, second_page, record):
-    from app.worker import drain, run_ai
+def _run_case(
+    app: FastAPI,
+    clients: dict[str, Client],
+    user_ids: dict[str, str],
+    name: str,
+    second_page: str,
+    record: dict[str, Any],
+) -> None:
+    from app import worker
+
+    run_ai = cast(Callable[[object, Path], bool], worker.run_ai)
+    drain = cast(Callable[[object], object], worker.drain)
 
     student, teacher, manager = (
         clients[role] for role in ("student1", "teacher", "manager")
@@ -145,7 +171,7 @@ def _run_case(app, clients, user_ids, name, second_page, record):
         {
             "title": f"合成投稿凭证核验（{name}）",
             "period": "2026 年度",
-            "deadline": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
+            "deadline": (datetime.now(UTC) + timedelta(days=7)).isoformat(),
             "reviewer_id": user_ids["teacher"],
             "student_ids": [user_ids["student1"]],
         },
@@ -184,9 +210,7 @@ def _run_case(app, clients, user_ids, name, second_page, record):
         app, submitted["ai_job_id"], version_id, file_id, source_pages
     )
     initial["review"] = detail["annual_review"]
-    assert initial["mode"] == "innoagent" and initial["worker_status"] == "succeeded", (
-        initial
-    )
+    assert initial["mode"] == "pi" and initial["worker_status"] == "succeeded", initial
     assert initial["review"]["state"] == "needs_evidence", initial
     assert RULE in {issue["rule_id"] for issue in initial["review"]["issues"]}, initial
     assert _body(teacher.get("/api/v1/review-queue"), 200) == teacher_queue
@@ -257,34 +281,34 @@ def _run_case(app, clients, user_ids, name, second_page, record):
     final["teacher_and_manager_queues_unchanged"] = True
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--agent-url", default="http://127.0.0.1:3107")
     args = parser.parse_args()
     if args.report.exists():
         parser.error("请指定一个新的验收记录路径")
-    with TemporaryDirectory(prefix="annual-innoagent-") as directory:
+    with TemporaryDirectory(prefix="annual-pi-") as directory:
         root = Path(directory)
         os.environ.update(
             {
                 "DATABASE_URL": f"sqlite:///{root / 'acceptance.db'}",
                 "FILE_ROOT": str(root / "files"),
-                "AI_MODE": "innoagent",
-                "AI_BASE_URL": args.agent_url,
+                "AI_MODE": "pi",
                 "REVIEW_WORKFLOW": "agent",
             }
         )
-        from fastapi.testclient import TestClient
 
+        from app import seed
         from app.db import Base
         from app.main import app
-        from app.seed import seed
+
+        seed_users = cast(Callable[[object], dict[str, str]], seed.seed)
 
         Base.metadata.create_all(app.state.engine)
-        clients, user_ids = {}, {}
-        for username, password in seed(app.state.sessions).items():
-            client = TestClient(app)
+        clients: dict[str, Client] = {}
+        user_ids: dict[str, str] = {}
+        for username, password in seed_users(app.state.sessions).items():
+            client = cast(Client, TestClient(app))
             login = _body(
                 client.post(
                     "/api/v1/auth/login",
@@ -294,8 +318,8 @@ def main():
             )
             client.headers["X-CSRF-Token"] = login["csrf_token"]
             clients[username], user_ids[username] = client, login["user"]["id"]
-        report = {
-            "utc": datetime.now(timezone.utc).isoformat(),
+        report: dict[str, Any] = {
+            "utc": datetime.now(UTC).isoformat(),
             "student_note": STUDENT_NOTE,
             "cases": {},
         }
@@ -303,7 +327,8 @@ def main():
             ("supports", SUBMITTED),
             ("does_not_support", ACCEPTED),
         ):
-            case = report["cases"][name] = {}
+            case: dict[str, Any] = {}
+            report["cases"][name] = case
             try:
                 _run_case(app, clients, user_ids, name, second_page, case)
             except (AssertionError, KeyError, ValueError) as exc:

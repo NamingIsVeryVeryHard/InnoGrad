@@ -934,6 +934,56 @@
         }
       }
     },
+    "/api/v1/doi-lookup": {
+      "get": {
+        "summary": "Doi Lookup",
+        "operationId": "doi_lookup_api_v1_doi_lookup_get",
+        "parameters": [
+          {
+            "name": "doi",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doi"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "title": "Response Doi Lookup Api V1 Doi Lookup Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/review-queue": {
       "get": {
         "summary": "Queue",
@@ -2242,9 +2292,61 @@
         }
       }
     },
+    "/api/v1/submissions/{ident}/assessment/correct": {
+      "post": {
+        "summary": "Correct",
+        "operationId": "correct_api_v1_submissions__ident__assessment_correct_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Correct Api V1 Submissions  Ident  Assessment Correct Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assessment-tasks/{task_id}/results": {
       "get": {
         "summary": "Results",
+        "description": "返回成绩、尚未提交人数 unsubmitted_count 及暂缓发布原因 publication_block_reason。",
         "operationId": "results_api_v1_assessment_tasks__task_id__results_get",
         "parameters": [
           {
@@ -2262,7 +2364,113 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Results Api V1 Assessment Tasks  Task Id  Results Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assessment-tasks/{task_id}": {
+      "patch": {
+        "summary": "Update Review Deadline",
+        "operationId": "update_review_deadline_api_v1_assessment_tasks__task_id__patch",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewDeadlineInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Review Deadline Api V1 Assessment Tasks  Task Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assessment-tasks/{task_id}/publish": {
+      "post": {
+        "summary": "Publish",
+        "operationId": "publish_api_v1_assessment_tasks__task_id__publish_post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Publish Api V1 Assessment Tasks  Task Id  Publish Post"
+                }
               }
             }
           },
@@ -2769,6 +2977,7 @@
                   "mapping": {
                     "paper": "#/components/schemas/PaperQuerySpec",
                     "scholarship": "#/components/schemas/ScholarshipQuerySpec-Input",
+                    "patent": "#/components/schemas/AchievementQuerySpec",
                     "software_copyright": "#/components/schemas/AchievementQuerySpec",
                     "research_project": "#/components/schemas/AchievementQuerySpec",
                     "competition": "#/components/schemas/AchievementQuerySpec",
@@ -3521,6 +3730,7 @@
           "domain": {
             "type": "string",
             "enum": [
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -3568,6 +3778,12 @@
           "filters": {
             "items": {
               "oneOf": [
+                {
+                  "$ref": "#/components/schemas/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/components/schemas/RegistrationStatusFilter"
                 },
@@ -3641,6 +3857,7 @@
               "discriminator": {
                 "propertyName": "field",
                 "mapping": {
+                  "application_number": "#/components/schemas/ApplicationNumberFilter",
                   "application_status": "#/components/schemas/ApplicationStatusFilter",
                   "award_level": "#/components/schemas/AwardLevelFilter",
                   "award_name": "#/components/schemas/AwardNameFilter",
@@ -3652,6 +3869,7 @@
                   "major": "#/components/schemas/MajorFilter",
                   "organizer": "#/components/schemas/OrganizerFilter",
                   "participation_mode": "#/components/schemas/ParticipationModeFilter",
+                  "patent_status": "#/components/schemas/PatentStatusFilter",
                   "publication_status": "#/components/schemas/PublicationStatusFilter",
                   "registration_number": "#/components/schemas/RegistrationNumberFilter",
                   "registration_status": "#/components/schemas/RegistrationStatusFilter",
@@ -3832,6 +4050,7 @@
           "field": {
             "type": "string",
             "enum": [
+              "application_date",
               "registration_date",
               "completion_date",
               "award_date",
@@ -4165,6 +4384,34 @@
           "appeals"
         ],
         "title": "AppealView"
+      },
+      "ApplicationNumberFilter": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "const": "application_number",
+            "title": "Field",
+            "default": "application_number"
+          },
+          "operator": {
+            "type": "string",
+            "const": "eq",
+            "title": "Operator",
+            "default": "eq"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "title": "ApplicationNumberFilter"
       },
       "ApplicationStatusFilter": {
         "properties": {
@@ -4571,6 +4818,7 @@
                     "competition": "#/components/schemas/AchievementQuerySpec",
                     "exchange": "#/components/schemas/AchievementQuerySpec",
                     "paper": "#/components/schemas/PaperQuerySpec",
+                    "patent": "#/components/schemas/AchievementQuerySpec",
                     "research_project": "#/components/schemas/AchievementQuerySpec",
                     "scholarship": "#/components/schemas/ScholarshipQuerySpec-Output",
                     "software_copyright": "#/components/schemas/AchievementQuerySpec"
@@ -4706,6 +4954,7 @@
                     "competition": "#/components/schemas/AchievementQuerySpec",
                     "exchange": "#/components/schemas/AchievementQuerySpec",
                     "paper": "#/components/schemas/PaperQuerySpec",
+                    "patent": "#/components/schemas/AchievementQuerySpec",
                     "research_project": "#/components/schemas/AchievementQuerySpec",
                     "scholarship": "#/components/schemas/ScholarshipQuerySpec-Output",
                     "software_copyright": "#/components/schemas/AchievementQuerySpec"
@@ -4775,6 +5024,7 @@
             "enum": [
               "paper",
               "scholarship",
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -4822,6 +5072,28 @@
           "updated_at"
         ],
         "title": "ConversationSummary"
+      },
+      "CorrectInput": {
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version Id"
+          },
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version_id",
+          "expected_lock_version"
+        ],
+        "title": "CorrectInput"
       },
       "CorrectionHandle": {
         "properties": {
@@ -4883,6 +5155,7 @@
             "enum": [
               "paper",
               "scholarship",
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -4915,6 +5188,7 @@
             "type": "string",
             "enum": [
               "paper",
+              "patent",
               "annual",
               "software_copyright",
               "research_project",
@@ -5152,6 +5426,9 @@
             "additionalProperties": {
               "type": "string",
               "enum": [
+                "patent_application",
+                "patent_publication",
+                "patent_certificate",
                 "paper_fulltext",
                 "submission_proof",
                 "author_order_proof",
@@ -5432,6 +5709,7 @@
               "paper",
               "annual",
               "scholarship",
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -5616,6 +5894,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -6206,6 +6486,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -6303,6 +6585,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -6351,6 +6635,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -7033,6 +7319,38 @@
         ],
         "title": "ParticipationModeFilter"
       },
+      "PatentStatusFilter": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "const": "patent_status",
+            "title": "Field",
+            "default": "patent_status"
+          },
+          "operator": {
+            "type": "string",
+            "const": "eq",
+            "title": "Operator",
+            "default": "eq"
+          },
+          "value": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "preliminary",
+              "published",
+              "granted"
+            ],
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "title": "PatentStatusFilter"
+      },
       "PlanInput": {
         "properties": {
           "expected_lock_version": {
@@ -7080,6 +7398,12 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Paper Records"
+          },
+          "patent_records": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Patent Records",
+            "default": 0
           },
           "annual_records": {
             "type": "integer",
@@ -7398,6 +7722,31 @@
         ],
         "title": "PublicationStatusFilter"
       },
+      "PublishInput": {
+        "properties": {
+          "publish_note": {
+            "type": "string",
+            "maxLength": 5000,
+            "title": "Publish Note",
+            "default": ""
+          },
+          "publication_snapshot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publication Snapshot",
+            "description": "教师核对时 /results 返回的批次快照"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PublishInput"
+      },
       "QueryPatch": {
         "properties": {
           "operation": {
@@ -7456,6 +7805,12 @@
           "set_filters": {
             "items": {
               "oneOf": [
+                {
+                  "$ref": "#/components/schemas/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/components/schemas/RegistrationStatusFilter"
                 },
@@ -7529,6 +7884,7 @@
               "discriminator": {
                 "propertyName": "field",
                 "mapping": {
+                  "application_number": "#/components/schemas/ApplicationNumberFilter",
                   "application_status": "#/components/schemas/ApplicationStatusFilter",
                   "award_level": "#/components/schemas/AwardLevelFilter",
                   "award_name": "#/components/schemas/AwardNameFilter",
@@ -7540,6 +7896,7 @@
                   "major": "#/components/schemas/MajorFilter",
                   "organizer": "#/components/schemas/OrganizerFilter",
                   "participation_mode": "#/components/schemas/ParticipationModeFilter",
+                  "patent_status": "#/components/schemas/PatentStatusFilter",
                   "publication_status": "#/components/schemas/PublicationStatusFilter",
                   "registration_number": "#/components/schemas/RegistrationNumberFilter",
                   "registration_status": "#/components/schemas/RegistrationStatusFilter",
@@ -7854,6 +8211,15 @@
               }
             ],
             "title": "Date"
+          },
+          "pending_reason": {
+            "type": "string",
+            "title": "Pending Reason"
+          },
+          "prefill": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Prefill"
           }
         },
         "type": "object",
@@ -8136,6 +8502,7 @@
                     "competition": "#/components/schemas/AchievementQuerySpec",
                     "exchange": "#/components/schemas/AchievementQuerySpec",
                     "paper": "#/components/schemas/PaperQuerySpec",
+                    "patent": "#/components/schemas/AchievementQuerySpec",
                     "research_project": "#/components/schemas/AchievementQuerySpec",
                     "scholarship": "#/components/schemas/ScholarshipQuerySpec-Output",
                     "software_copyright": "#/components/schemas/AchievementQuerySpec"
@@ -8261,6 +8628,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -8384,6 +8753,22 @@
           "opinion"
         ],
         "title": "Review"
+      },
+      "ReviewDeadlineInput": {
+        "properties": {
+          "review_deadline": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Review Deadline",
+            "description": "核对截止时间，须包含时区，晚于当前时间且不早于提交截止时间"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "review_deadline"
+        ],
+        "title": "ReviewDeadlineInput"
       },
       "ReviewNotificationItem": {
         "properties": {
@@ -9483,6 +9868,7 @@
                 "competition": "#/components/schemas/AchievementQuerySpec",
                 "exchange": "#/components/schemas/AchievementQuerySpec",
                 "paper": "#/components/schemas/PaperQuerySpec",
+                "patent": "#/components/schemas/AchievementQuerySpec",
                 "research_project": "#/components/schemas/AchievementQuerySpec",
                 "scholarship": "#/components/schemas/ScholarshipQuerySpec-Input",
                 "software_copyright": "#/components/schemas/AchievementQuerySpec"
@@ -10155,6 +10541,19 @@
             "format": "date-time",
             "title": "Deadline"
           },
+          "review_deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Deadline",
+            "description": "奖学金或中期考核的核对截止时间，须包含时区，晚于当前时间且不早于提交截止时间"
+          },
           "reviewer_id": {
             "type": "string",
             "title": "Reviewer Id"
@@ -10204,6 +10603,7 @@
                   "type": "string",
                   "enum": [
                     "paper",
+                    "patent",
                     "software_copyright",
                     "research_project",
                     "competition",
@@ -10211,7 +10611,7 @@
                   ]
                 },
                 "type": "array",
-                "maxItems": 5,
+                "maxItems": 6,
                 "minItems": 1
               },
               {
@@ -10530,6 +10930,7 @@
                     "competition": "#/components/schemas/AchievementQuerySpec",
                     "exchange": "#/components/schemas/AchievementQuerySpec",
                     "paper": "#/components/schemas/PaperQuerySpec",
+                    "patent": "#/components/schemas/AchievementQuerySpec",
                     "research_project": "#/components/schemas/AchievementQuerySpec",
                     "scholarship": "#/components/schemas/ScholarshipQuerySpec-Output",
                     "software_copyright": "#/components/schemas/AchievementQuerySpec"

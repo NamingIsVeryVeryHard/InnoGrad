@@ -263,7 +263,13 @@ def _surface_patch(result: ResultEnvelope, action: SurfaceAction) -> QueryPatch:
                 subject = "student" if people else "paper_record"
             return row.drilldown_patch.model_copy(update={"distinct_subject": subject})
     elif isinstance(action, RemoveFilter):
-        if any(f.field == action.remove_filter for f in result.applied_query.filters):
+        query = result.applied_query
+        if query.domain == "scholarship" and query.source == "applications":
+            filters = query.application_filters.model_dump(exclude_unset=True)
+            if action.remove_filter in filters:
+                del filters[action.remove_filter]
+                return QueryPatch(application_filters=filters)
+        if any(f.field == action.remove_filter for f in query.filters):
             return QueryPatch(remove_filter_fields=[action.remove_filter])
     elif isinstance(action, ClearTimeRange) and result.applied_query.time_range:
         return QueryPatch(clear_time_range=True)

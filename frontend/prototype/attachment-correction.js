@@ -6,9 +6,22 @@
  */
 
 import { ACHIEVEMENT_KINDS } from "./attachment-analysis.js";
-import { fieldLabels, formatValue } from "../teacher-chat/field-labels.js";
+import {
+  achievementValue,
+  PATENT_FIELDS,
+  submissionLabel,
+} from "./achievements-labels.js";
+import {
+  fieldLabels,
+  formatValue,
+  reviewText as defaultReviewText,
+  reviewName as defaultReviewName,
+} from "../teacher-chat/field-labels.js";
 
 const ROLE_FEEDBACK_PATTERNS = {
+  patent_application: /专利申请|受理通知|受理证明|patent_application/i,
+  patent_publication: /专利公开|公开文件|patent_publication/i,
+  patent_certificate: /专利证书|授权证明|patent_certificate/i,
   paper_fulltext: /论文全文|论文正文|全文稿|paper_fulltext/i,
   submission_proof: /投稿(证明|回执|确认)|submission_proof/i,
   author_order_proof:
@@ -66,6 +79,7 @@ const IGNORED_DIFF_FIELDS = new Set([
 ]);
 
 const EDITABLE_DIFF_FIELDS = {
+  patent: Object.keys(PATENT_FIELDS),
   paper: [
     "title",
     "publication_status",
@@ -238,7 +252,7 @@ export function resolveAttachmentTarget({
 
   if (matchedRoles.length === 1) {
     const role = matchedRoles[0];
-    const roleLabel = roleOptions[role] || role;
+    const roleLabel = roleOptions[role] || "证明材料";
     const existing = (files || []).filter(
       (file) => effectiveFileRole(file, fileRoles, roleOptions) === role,
     );
@@ -316,8 +330,8 @@ export function extractReviewFeedback(
   ai,
   {
     roleOptions = {},
-    reviewName = (id) => id,
-    reviewText = (v) => String(v || ""),
+    reviewName = defaultReviewName,
+    reviewText = defaultReviewText,
     reviewConclusions = {},
   } = {},
 ) {
@@ -382,8 +396,12 @@ export function extractReviewFeedback(
   const decisionOpinion = String(returnedDecision?.opinion || "").trim();
   const isAgentSummaryOpinion =
     returnedDecision?.actor_type === "agent" ||
-    decisionOpinion.startsWith("Agent 材料审核退回补正");
+    (!returnedDecision?.actor_type &&
+      decisionOpinion.startsWith("Agent 材料审核退回补正"));
   if (decisionOpinion && (!isAgentSummaryOpinion || !actionableChecks.length)) {
+    const summary = isAgentSummaryOpinion
+      ? reviewText(decisionOpinion)
+      : decisionOpinion;
     const target = resolveAttachmentTarget({
       text: decisionOpinion,
       roleOptions,
@@ -391,7 +409,7 @@ export function extractReviewFeedback(
       fileRoles: currentFileRoles,
       sourceType: "decision",
       sourceId: returnedDecision?.version_id || "decision-latest",
-      reason: decisionOpinion,
+      reason: summary,
     });
     items.push({
       id: `decision:${returnedDecision?.version_id || "latest"}`,
@@ -399,7 +417,7 @@ export function extractReviewFeedback(
       ruleId: "",
       title: isAgentSummaryOpinion ? "退回补正意见" : "教师复核退回意见",
       conclusionLabel: "已退回",
-      summary: decisionOpinion,
+      summary,
       suggestion: "",
       limitations: [],
       target,
@@ -457,8 +475,8 @@ function normalizeComparableField(value) {
   return String(value).trim();
 }
 
-function displayFieldValue(value) {
-  const formatted = formatValue(value);
+function displayFieldValue(key, value) {
+  const formatted = achievementValue(key, value, formatValue);
   return formatted === "—" || formatted === "" ? "（空）" : formatted;
 }
 
@@ -624,9 +642,10 @@ export function computeDraftDiff({
       continue;
     changedFields.push({
       key,
-      label: fieldLabels[key] || key,
-      before: displayFieldValue(beforeRaw),
-      after: displayFieldValue(afterRaw),
+      label:
+        kind === "patent" ? PATENT_FIELDS[key] : fieldLabels[key] || "其他信息",
+      before: displayFieldValue(key, beforeRaw),
+      after: displayFieldValue(key, afterRaw),
     });
   }
 
@@ -677,10 +696,10 @@ export function renderCorrectionTargetBanner(
 
 export function renderDiffListHtml(diff, esc) {
   if (!diff || !diff.baselineVersionNumber) {
-    return '<p class="review-message">当前尚无历史提交版本。</p>';
+    return '<p class="review-message">暂无提交记录。</p>';
   }
   if (!diff.hasChanges) {
-    return `<p class="review-message">相对上一版本 V${esc(diff.baselineVersionNumber)}，暂未检测到附件或字段修改。</p>`;
+    return `<p class="review-message">与${submissionLabel(diff.baselineVersionNumber)}相比，附件和填写内容均无变化。</p>`;
   }
   const rows = [];
   for (const pair of diff.replacedFiles) {
@@ -705,7 +724,7 @@ export function renderDiffListHtml(diff, esc) {
   }
   for (const item of diff.changedFields) {
     rows.push(
-      `<li><strong>修改字段「${esc(item.label)}」</strong>：${esc(item.before)} → ${esc(item.after)}</li>`,
+      `<li><strong>修改「${esc(item.label)}」</strong>：${esc(item.before)} → ${esc(item.after)}</li>`,
     );
   }
   return `<ul style="margin:8px 0 0;padding-left:18px">${rows.join("")}</ul>`;
@@ -719,13 +738,13 @@ export function renderCorrectionReviewSummary({
 }) {
   const items = feedback?.items || [];
   const versionTag = diff?.baselineVersionNumber
-    ? `对比上一版本 V${diff.baselineVersionNumber}`
+    ? `对比${submissionLabel(diff.baselineVersionNumber)}`
     : "补正核对";
   if (!items.length && !diff?.baselineVersionNumber && !effectiveArchive) {
     return "";
   }
   const archiveNotice = effectiveArchive
-    ? `<div class="callout" style="margin-top:10px">原有效归档 V${esc(effectiveArchive.number)} 在新版本归档前持续有效。提交后将生成新版本进入复审，历史版本保持可追溯。</div>`
+    ? `<div class="callout" style="margin-top:10px">重新提交后将进入复审。新材料归档前，原有效归档（${submissionLabel(effectiveArchive.number, "上次归档材料")}）继续有效。</div>`
     : "";
   const opinionsHtml = items.length
     ? items
@@ -759,10 +778,10 @@ export function renderSubmitConfirmPanel({
 }) {
   const items = feedback?.items || [];
   const nextVersionHint = diff?.baselineVersionNumber
-    ? `提交后将生成新版本 V${diff.baselineVersionNumber + 1}，原提交版本 V${diff.baselineVersionNumber} 仍可追溯。`
-    : "提交后将生成新版本并进入复审，原提交版本仍可追溯。";
+    ? `本次为${submissionLabel(Number(diff.baselineVersionNumber) + 1)}，提交后将进入复审。仍可查看${submissionLabel(diff.baselineVersionNumber)}的材料。`
+    : "提交后将进入复审，仍可查看之前提交的材料。";
   const archiveHint = effectiveArchive
-    ? ` 新版本归档前，原有效归档 V${effectiveArchive.number} 继续有效。`
+    ? `新材料归档前，原有效归档（${submissionLabel(effectiveArchive.number, "上次归档材料")}）继续有效。`
     : "";
   const opinionsHtml = items.length
     ? `<ul style="margin:6px 0 0;padding-left:18px">${items

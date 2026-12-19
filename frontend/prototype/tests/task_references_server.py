@@ -32,6 +32,7 @@ def seed_references(factory):
             ("合成论文甲", 2026, "archived"),
             ("合成论文乙", 2026, "archived"),
             ("往年论文", 2024, "archived"),
+            ("发表时间待核论文", 2026, "archived"),
             ("待补正论文", 2026, "returned"),
         ]:
             date = f"{year}-05-10"
@@ -50,6 +51,8 @@ def seed_references(factory):
                 "contribution": "完成实验",
                 "period": str(year),
             }
+            if title == "发表时间待核论文":
+                form["acceptance_date"] = form.pop("publication_date")
             draft = {
                 "form": form,
                 "file_ids": [],

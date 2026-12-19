@@ -1,0 +1,85 @@
+.record-drawer {
+  width: min(460px, 100vw);
+  height: 100dvh;
+  max-width: 100vw;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  color: var(--ink);
+  box-shadow: -12px 0 40px #30202b24;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.record-drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+.record-drawer::backdrop {
+  background: #19171a38;
+}
+.drawer-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.drawer-bar .close {
+  margin-left: auto;
+  color: var(--muted);
+}
+.drawer-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px;
+}
+.drawer-body h2 {
+  font-size: 19px;
+  margin: 0;
+}
+.drawer-body h3 {
+  font-size: 15px;
+  margin: 0;
+}
+.drawer-body p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.drawer-body section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.drawer-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+.drawer-body .paper-fields {
+  margin: 14px 0;
+}
+.drawer-body .paper-fields dd {
+  white-space: pre-wrap;
+}
+.drawer-body a {
+  color: var(--school);
+  text-underline-offset: 3px;
+}
+.drawer-body blockquote {
+  margin: 16px 0;
+}
+.drawer-body > .agent-link {
+  margin-top: 24px;
+}
+.drawer-body .paper-fields dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+.drawer-body .paper-fields dd {
+  color: var(--ink);
+  font-size: 14px;
+}
+.drawer-body .paper-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px;
+}

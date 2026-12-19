@@ -17,6 +17,22 @@ class DraftPlanner:
         self.engine = engine
 
     def analyze(self, request, issue_token):
+        if request.user_message == "查看待审核专利":
+            self.engine.query_for_agent(
+                issue_token(),
+                {
+                    "review_status": "pending_review",
+                    "year": 2026,
+                    "patent_status": "published",
+                    "application_number": "CN202610000002.0",
+                },
+                "draft",
+                "list_patents",
+            )
+            return (
+                '<a2ui>\nroot = DataTable("r1", ["title", "application_number", '
+                '"application_date", "patent_status", "publication_date"])\n</a2ui>'
+            )
         tool = {
             "查看待审核科研项目": "list_research_projects",
             "查看待审核软著": "list_software_copyrights",

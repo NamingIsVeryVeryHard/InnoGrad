@@ -303,14 +303,11 @@ def _check_scholarship_forms(
             reasons.append(
                 "申报竞赛与有效归档引用不一致，存在未匹配或不在批次范围内的竞赛"
             )
-        if (
-            (raw_form.get("patent_preliminary") or 0) > 0
-            or (raw_form.get("patent_application_only") or 0) > 0
-        ) and (
-            (scoring_form.get("patent_preliminary") or 0) == 0
-            and (scoring_form.get("patent_application_only") or 0) == 0
+        if any(
+            (raw_form.get(key) or 0) != (scoring_form.get(key) or 0)
+            for key in ("patent_preliminary", "patent_application_only")
         ):
-            reasons.append("批次规则未纳入专利自动计分，申报专利需人工核定")
+            reasons.append("申报专利数量或阶段与本批次引用的归档专利不一致")
         if (raw_form.get("software_count") or 0) != (
             scoring_form.get("software_count") or 0
         ):

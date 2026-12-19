@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,6 +49,7 @@ from ..ocr.client import ocr_available
 from . import annual, commands
 from .attachment_analysis import normalize_candidates, suggest_kind
 from .commands import cas
+from .doi_lookup import crossref_title, parse_doi
 from .forms import (
     ACHIEVEMENT_KINDS,
     AttachmentRole,
@@ -79,6 +81,18 @@ from .references import (
 router = APIRouter()
 
 
+@router.get("/api/v1/doi-lookup")
+async def doi_lookup(
+    doi: str, user: Annotated[User, Depends(authenticated)]
+) -> dict[str, str | None]:
+    if user.role != "student":
+        error(403, "仅学生可查询论文 DOI")
+    normalized = parse_doi(doi)
+    if normalized is None:
+        error(422, "请输入有效的 DOI")
+    return {"title": await crossref_title(normalized)}
+
+
 @router.get("/api/v1/review-queue")
 def queue(user=Depends(authenticated), session=Depends(get_session)):
     return review_queue(session, user)
@@ -108,6 +122,14 @@ def read_review_notification(
     return {"read": True}
 
 
+def _begin_submission_snapshot(session: Session) -> None:
+    connection = session.connection()
+    driver = connection.connection.driver_connection
+    # In legacy transaction mode sqlite3 skips BEGIN for SELECT statements.
+    if isinstance(driver, sqlite3.Connection) and not driver.in_transaction:
+        connection.exec_driver_sql("BEGIN")
+
+
 @router.get("/api/v1/submissions")
 def listing(
     offset: int = 0,
@@ -117,11 +139,13 @@ def listing(
 ):
     if offset < 0 or limit < 1 or limit > 100:
         error(422, "分页参数无效")
+    _begin_submission_snapshot(session)
     return submissions_page(session, user, offset, limit)
 
 
 @router.get("/api/v1/submissions/{ident}")
 def detail(ident: str, user=Depends(authenticated), session=Depends(get_session)):
+    _begin_submission_snapshot(session)
     return serialize(session, user, get_sub(session, user, ident))
 
 

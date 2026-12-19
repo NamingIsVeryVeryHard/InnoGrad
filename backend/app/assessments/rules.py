@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .archive_verify import (
     allowed_reference_kinds,
+    archived_patent_counts,
     collect_archived_facts,
     normalized_key,
 )
@@ -140,6 +141,22 @@ def normalized_title(title: str) -> str:
     return normalized_key(title)
 
 
+_NON_ACTUAL = re.compile(
+    r"(?<!研发)计划|打算|准备(?:于|在|将|开展|完成)|预计|拟(?:于|在|将|开展|完成|参与|开发|接入|上线|推广)|"
+    r"下一步|下一阶段|未来将|将于|尚未|并未|未曾|未能|未(?:参与|负责|完成|上线|正式|结题|结项|应用|试点|试用|开展|涉及|对接|用于|面向)|"
+    r"暂无|没有|并非|不是|无关|不(?:涉及|属于|面向|聚焦|适用)|^无(?:科研|项目|成果)|"
+    r"\b(?:planned|planning|plans? to|not yet|no research)\b", re.IGNORECASE,
+)
+
+
+def factual_clauses(text: str) -> list[str]:
+    """Keep affirmative clauses for keyword matching, preserving the original for citations."""
+    return [
+        clause for part in re.split(r"[，,。；;！？\n]", text)
+        if (clause := part.strip()) and not _NON_ACTUAL.search(clause)
+    ]
+
+
 _STUDENT_WORK_ROLES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     ("主席", re.compile(r"主席"), 4.0),
     ("党支部书记", re.compile(r"党支部书记(?!助理)"), 4.0),
@@ -254,15 +271,18 @@ def eligible_scholarship_form(
         return validated.model_dump()
 
     paper_facts, comp_facts, software_regs = collect_archived_facts(refs, allowed_kinds)
+    preliminary, applied = archived_patent_counts(refs, allowed_kinds)
 
     papers: list[Paper] = []
     seen_papers: set[str] = set()
+    seen_dois: set[str] = set()
     for paper in validated.papers:
         key = normalized_title(paper.title)
         fact = paper_facts.get(key)
-        if fact is None or key in seen_papers:
+        if fact is None or key in seen_papers or fact.dois & seen_dois:
             continue
         seen_papers.add(key)
+        seen_dois.update(fact.dois)
         updates: dict[str, object] = {
             "status": fact.status if fact.status is not None else "unknown"
         }
@@ -309,8 +329,8 @@ def eligible_scholarship_form(
             "papers": papers,
             "competitions": competitions,
             "software_count": min(1000, len(software_regs)),
-            "patent_preliminary": 0,
-            "patent_application_only": 0,
+            "patent_preliminary": preliminary,
+            "patent_application_only": applied,
         }
     ).model_dump()
 
@@ -359,7 +379,9 @@ def score_scholarship(form: object) -> dict[str, Any]:
         contests.append({**c, "score": score, "reason": reason})
     scores["competitions"] = min(6, rounded(sum(c["score"] for c in contests)))
     reasons["competitions"] = "逐项计分后封顶6；团队人数不明按0.5；个人赛与第一负责人/队长不按人数折减。"
-    research, service = clean(form["research_application"]), clean(form["student_service"])
+    research_claims = clean(form["research_application"])
+    service = clean(form["student_service"])
+    research = "；".join(factual_clauses(research_claims))
     if research:
         concrete = match("系统|模型|算法|工具|数据集|问卷|论文|报告|研究|评测|评估|实验|会议|成果|开源|下载", research)
         scores["strategy"] = tiers(research, [("国家战略|学校战略|国家智慧教育|教育部|国家级教育|研究院重点", 12), ("智能教育|教育大模型|教育智能体|智能测评|智慧教育|教育数据|教育场景|教学|课程|教师|学生|课堂|学情", 10), ("大模型|智能体|人工智能|机器学习|多模态|评测|评估|数据智能", 8)], 5 if concrete else 3)
@@ -371,7 +393,7 @@ def score_scholarship(form: object) -> dict[str, Any]:
         scores["student_work"] = _score_student_work(service)
         scores["social_service"] = _score_social_service(service)
     for key in ("strategy", "contribution", "importance", "completion", "application"):
-        reasons[key] = "仅根据科研应用原文关键词生成预评分，需教师结合实际贡献核定。" if research else "科研应用栏未填写，计0分。"
+        reasons[key] = "仅根据科研应用原文关键词生成预评分，需教师结合实际贡献核定。" if research else "科研应用栏缺少可核对的实绩，计0分。"
     reasons["student_work"] = (
         "按学生自报计分（同职务不重复计分，封顶8分）。"
         if service
@@ -391,7 +413,7 @@ def score_scholarship(form: object) -> dict[str, Any]:
         evidence.append(
             {
                 "label": "科研应用价值",
-                "quote": research[:1000],
+                "quote": research_claims[:1000],
                 "source": "表单·科研应用价值",
             }
         )

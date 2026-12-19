@@ -2,10 +2,67 @@
  * Domain label dictionaries and URL sanitizer for achievement submissions.
  */
 
+export function submissionLabel(number, fallback = "提交记录") {
+  const count = Number(number);
+  return Number.isSafeInteger(count) && count > 0
+    ? `第 ${count} 次提交`
+    : fallback;
+}
+
+export const PATENT_STATUS_LABELS = {
+  applied: "已申请",
+  preliminary: "初审通过",
+  published: "已公开",
+  granted: "已授权",
+};
+
+export const PATENT_FIELDS = {
+  title: "专利名称",
+  patent_type: "专利类型",
+  patent_status: "专利状态",
+  application_number: "申请号",
+  application_date: "申请日期",
+  applicant: "申请人",
+  inventors: "发明人",
+  inventor_order: "本人发明人排序",
+  publication_number: "公开号",
+  publication_date: "公开日期",
+  grant_number: "授权公告号",
+  grant_date: "授权日期",
+};
+
+export const PATENT_FILE_ROLES = {
+  patent_application: "专利申请或受理证明",
+  patent_publication: "专利公开文件",
+  patent_certificate: "专利证书或授权证明",
+  other_proof: "其他证明材料",
+};
+
+const choiceFields = new Set([
+  "publication_status",
+  "author_identity",
+  "participation_mode",
+  "proof_mode",
+  "registration_status",
+  "student_role",
+]);
+
+export function achievementValue(key, value, formatValue) {
+  if (typeof value !== "string" || !value) return formatValue(value);
+  if (key === "patent_status")
+    return Object.hasOwn(PATENT_STATUS_LABELS, value)
+      ? PATENT_STATUS_LABELS[value]
+      : "待确认";
+  if (!choiceFields.has(key)) return value;
+  const label = formatValue(value);
+  return label === value && /^[a-z][a-z_0-9]*$/i.test(value) ? "待确认" : label;
+}
+
 export const KIND_LABELS = {
   competition: "竞赛与获奖",
   exchange: "学术交流",
   paper: "论文成果",
+  patent: "专利成果",
   annual: "年度报告",
   scholarship: "奖学金申报",
   midterm: "中期考核",
@@ -17,6 +74,7 @@ export const KIND_SHORT_TITLES = {
   competition: "竞赛与获奖申报",
   exchange: "学术交流申报",
   paper: "论文成果申报",
+  patent: "专利成果申报",
   annual: "年度考核报告",
   scholarship: "奖学金申报材料",
   midterm: "中期考核报告",
@@ -79,11 +137,13 @@ const PROJECT_FILE_ROLES = {
 
 export const ALL_FILE_ROLE_LABELS = {
   ...PAPER_FILE_ROLES,
+  ...PATENT_FILE_ROLES,
   ...SOFTWARE_FILE_ROLES,
   ...PROJECT_FILE_ROLES,
 };
 
 export function fileRoleLabelsForKind(kind) {
+  if (kind === "patent") return PATENT_FILE_ROLES;
   if (kind === "software_copyright") return SOFTWARE_FILE_ROLES;
   if (kind === "research_project") return PROJECT_FILE_ROLES;
   return PAPER_FILE_ROLES;

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { conversationsPath } from "./useTeacherConversation.js";
+import { assistantText } from "./field-labels.js";
 
-const engines = { pi: "Pi", dsh: "DSH", disabled: "未启用" };
 const states = {
   queued: "排队中",
   succeeded: "已完成",
@@ -30,7 +30,9 @@ export function conversationTitle(item) {
     /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i.test(title)
   )
     return "成果查询";
-  return title;
+  return assistantText(
+    title.replace(/（选定 student_id=[\w-]+）$/, "（已选择学生）"),
+  );
 }
 
 function Icon({ path }) {
@@ -457,9 +459,7 @@ export default function AssistantPanel({
         <p role="status">暂时无法读取助手设置。</p>
       ) : (
         <>
-          <h3>
-            当前引擎 · <span>{engines[harness.runtime]}</span>
-          </h3>
+          {harness.runtime === "disabled" && <p>智能问答尚未启用。</p>}
           {page === "运行记录" &&
             Object.keys(harness.reviews ?? {}).length > 0 && (
               <>
@@ -519,7 +519,7 @@ export default function AssistantPanel({
             </>
           ) : (
             <>
-              <h3>我的最近运行</h3>
+              <h3>最近的查询</h3>
               {!harness.runs.length && <p>暂无运行记录</p>}
               {harness.runs.map((item) => (
                 <button

@@ -8,6 +8,7 @@ import React, {
 import { createPortal } from "react-dom";
 import styles from "./agent-chat.css?inline";
 import { renderMarkdown } from "./chat-markdown.js";
+import { assistantText } from "./teacher-chat/field-labels.js";
 
 const TeacherChat = React.lazy(() =>
   import("./teacher-chat/TeacherChat.jsx").then(({ TeacherChat }) => ({
@@ -30,7 +31,7 @@ const guides = [
   ],
   [
     "审核",
-    "请在材料详情中查看提交版本与审核记录。机构用户也可以进入「Agent 审核」查看任务状态、材料与报告；如被退回，请根据补正意见修改后重新提交。",
+    "在材料详情中查看每次提交和审核记录。如被退回，请按补正意见修改后重新提交。有审核权限的用户可在审核页面查看任务进度、材料和报告。",
   ],
   [
     "任务",
@@ -42,7 +43,7 @@ function Bubble({ role, text }) {
   const node = useRef(null);
   useLayoutEffect(() => {
     if (role === "assistant")
-      node.current.replaceChildren(renderMarkdown(text));
+      node.current.replaceChildren(renderMarkdown(assistantText(text)));
   }, [role, text]);
   return (
     <div ref={node} className={`bubble ${role}`}>
@@ -51,7 +52,7 @@ function Bubble({ role, text }) {
   );
 }
 
-export function AgentChat() {
+export function AgentChat({ hideForStudents = false }) {
   const host = useRef(null);
   const input = useRef(null);
   const launcher = useRef(null);
@@ -60,10 +61,12 @@ export function AgentChat() {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState([]);
+  const [hidden, setHidden] = useState(hideForStudents);
   const [teacherSession, setTeacherSession] = useState(null);
   const [wide, setWide] = useState(false);
 
   useLayoutEffect(() => {
+    if (hidden) return;
     const element = host.current;
     setShadow(element.shadowRoot || element.attachShadow({ mode: "open" }));
     const receive = (event) => {
@@ -71,22 +74,25 @@ export function AgentChat() {
       if (typeof text === "string")
         setMessages((previous) => [...previous, { role: "assistant", text }]);
     };
+    element.addEventListener("agent:reply", receive);
+    return () => element.removeEventListener("agent:reply", receive);
+  }, [hidden]);
+
+  useLayoutEffect(() => {
     const sessionChanged = (event) => {
       const next = event.detail;
-      const canAsk = ["teacher", "manager"].includes(next?.user?.role);
+      const role = next?.user?.role;
+      setHidden(hideForStudents && (!role || role === "student"));
+      const canAsk = ["teacher", "manager"].includes(role);
       setTeacherSession(canAsk ? next : null);
       setDraft("");
       setMessages([]);
       if (!next?.initial) setOpen(false);
       setWide(false);
     };
-    element.addEventListener("agent:reply", receive);
     window.addEventListener("innograd:session", sessionChanged);
-    return () => {
-      element.removeEventListener("agent:reply", receive);
-      window.removeEventListener("innograd:session", sessionChanged);
-    };
-  }, []);
+    return () => window.removeEventListener("innograd:session", sessionChanged);
+  }, [hideForStudents]);
 
   useLayoutEffect(() => {
     if (guideContent.current && open)
@@ -116,7 +122,7 @@ export function AgentChat() {
     const guide = guides.find(([keyword]) => text.includes(keyword));
     const reply = guide
       ? `使用指引\n${guide[1]}`
-      : "当前提供预设使用指引，尚未接入 AI 对话服务，无法查询个人数据或执行操作。你可以询问论文材料提交、审核进度或培养任务。";
+      : "这里提供操作指引。你可以询问如何提交材料、查看审核进度或查找培养任务。";
     setMessages((previous) => [
       ...previous,
       { role: "user", text },
@@ -137,6 +143,7 @@ export function AgentChat() {
     }
   }
 
+  if (hidden) return null;
   return (
     <div
       id="innograd-agent"
@@ -174,7 +181,7 @@ export function AgentChat() {
                   <header>
                     <div className="mark">✦</div>
                     <div>
-                      <strong>InnoGrad Agent</strong>
+                      <strong>InnoGrad 使用指南</strong>
                       <small>你的研究生成长助手</small>
                     </div>
                     <button
@@ -187,17 +194,12 @@ export function AgentChat() {
                   </header>
                   <div className="content" ref={guideContent}>
                     <div hidden={messages.length > 0} className="welcome">
-                      <div className="eyebrow">HERE TO HELP</div>
                       <h2>
                         你好，
                         <br />
                         有什么可以帮你？
                       </h2>
-                      <p>
-                        从材料提交到培养任务，
-                        <br />
-                        让每一步都有清晰的方向。
-                      </p>
+                      <p>选择一个问题，查看操作步骤。</p>
                       <div className="suggestions">
                         {[
                           "如何提交论文材料？",
@@ -256,7 +258,7 @@ export function AgentChat() {
                       </button>
                     </form>
                     <div className="note">
-                      使用指引模式 · AI 对话服务暂未接入
+                      仅提供操作指引，无法查询个人数据或代办任务。
                     </div>
                   </footer>
                 </>

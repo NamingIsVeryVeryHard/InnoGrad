@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from pydantic import Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from .. import access
+from .. import access, db
 from ..access import Input
-from ..db import Archive, Submission, Task, Version
+from ..db import Archive, Correction, Submission, Task, Version
 from ..submissions import commands, queries
 from . import rules as assessment_rules
 from .annual import DIMENSIONS
@@ -44,6 +47,34 @@ class ConfirmInput(Input):
     scores: dict[str, float] = Field(default_factory=dict)
     dimensions: list[DimensionInput] = Field(default_factory=list, max_length=8)
     note: str = Field(min_length=1, max_length=5000)
+
+
+class CorrectInput(Input):
+    version_id: str = Field(min_length=1, max_length=64)
+    expected_lock_version: int = Field(ge=0)
+
+
+class ReviewDeadlineInput(Input):
+    review_deadline: datetime = Field(
+        description="核对截止时间，须包含时区，晚于当前时间且不早于提交截止时间"
+    )
+
+
+def validated_review_deadline(review_deadline: datetime, deadline: datetime) -> str:
+    if review_deadline.tzinfo is None:
+        access.error(422, "核对截止时间必须包含时区")
+    if review_deadline <= datetime.now(UTC):
+        access.error(422, "核对截止时间必须晚于当前时间")
+    if review_deadline < deadline:
+        access.error(422, "核对截止时间不能早于提交截止时间")
+    return review_deadline.astimezone(UTC).isoformat()
+
+
+class PublishInput(Input):
+    publish_note: str = Field(default="", max_length=5000)
+    publication_snapshot: str | None = Field(
+        default=None, description="教师核对时 /results 返回的批次快照"
+    )
 
 
 class BatchConfirmItem(Input):
@@ -366,7 +397,11 @@ def confirm_batch(
                 raise commands.CommandError(409, "提交版本不存在或已变化")
             if sub.effective_archive_id:
                 archive = session.get(Archive, sub.effective_archive_id)
-                if archive and archive.version_id != version.id:
+                if (
+                    archive
+                    and archive.version_id != version.id
+                    and version.snapshot.get("correction_id")
+                ):
                     raise commands.CommandError(409, "更正中的记录请逐份核定")
             if appeal_pending_for(session, version.id):
                 raise commands.CommandError(409, "存在待处理申诉，请逐份核定")
@@ -418,3 +453,49 @@ def confirm_batch(
         "confirmed_count": len(confirmed_items),
         "items": confirmed_items,
     }
+
+
+def publication_items(
+    session: Session, task: Task, rows: list[dict[str, Any]]
+) -> list[BatchConfirmItem] | str:
+    """Return the remaining confirmations or the reason publication is blocked."""
+    submitted = [row for row in rows if row["version_id"]]
+    unsubmitted = len(rows) - len(submitted)
+    if task.published_at:
+        return "成绩已发布"
+    if unsubmitted and datetime.fromisoformat(db.now()) <= datetime.fromisoformat(
+        task.deadline
+    ):
+        return f"还有 {unsubmitted} 人未提交，请等待全员提交或提交截止时间过后再发布。"
+    if task.review_deadline and task.assessment_status != "ready_to_publish":
+        return "请等待核对期结束后再发布。"
+    if not submitted:
+        return "尚无人提交，暂无成绩可发布。"
+    if session.scalar(
+        select(Correction.id)
+        .join(Submission)
+        .where(
+            Submission.task_id == task.id, Correction.status.in_(("pending", "opened"))
+        )
+        .limit(1)
+    ):
+        return "请先处理更正申请。"
+    items: list[BatchConfirmItem] = []
+    for row in submitted:
+        if row["appeal_pending"]:
+            return "请先处理待决申诉。"
+        if row["status"] in ("approved", "archived") and row["result"] is not None:
+            continue
+        if row["status"] == "returned":
+            return "请等待学生更正并重新提交。"
+        if not row["batch_eligible"]:
+            return "请等待自动评审完成并处理需人工裁定的申报。"
+        items.append(
+            BatchConfirmItem(
+                submission_id=row["submission_id"],
+                version_id=row["version_id"],
+                expected_lock_version=row["expected_lock_version"],
+                suggestion_id=row["suggestion_id"],
+            )
+        )
+    return items

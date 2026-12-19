@@ -35,7 +35,7 @@ def request(message, previous_spec=None):
     return PlanRequest(message, previous_spec, TODAY, verify_receipts=Mock())
 
 
-@pytest.mark.parametrize("mode", ["rules", "chat", "agent", "innoagent", "other", ""])
+@pytest.mark.parametrize("mode", ["rules", "chat", "agent", "other", ""])
 def test_rejects_unsupported_runtime(monkeypatch, mode):
     monkeypatch.setenv("AI_MODE", mode)
     monkeypatch.setenv("AI_BASE_URL", "https://teacher.example")
@@ -103,7 +103,7 @@ def pi_runtime(tmp_path, monkeypatch):
     def create(events, *, delay=0, status=0, revision=False):
         install_pi_rpc(
             tmp_path, monkeypatch, events, token=None if revision else TOKEN,
-            delay=delay, status=status,
+            delay=delay, status=status, review_skill=False,
         )
         return build_planner()
 
@@ -562,7 +562,7 @@ def test_timeout_and_failure_cleanup(pi_runtime, issue_token, monkeypatch, delay
 
 
 @pytest.mark.parametrize("key,value", [
-    ("MODE", "innoagent"), ("MCP_URL", "http://external.example"),
+    ("MODE", "retired"), ("MCP_URL", "http://external.example"),
     ("MODEL", ""), ("API_KEY", ""), ("GRANT_DIR", "relative"), ("PI_API", "invalid"),
     ("TIMEOUT_SECONDS", "0"), ("MAX_CONCURRENCY", "-1"), ("QUEUE_TIMEOUT_SECONDS", "-1"),
     ("BASE_URL", "http://external.example"), ("BASE_URL", "https://example.edu?query=1"),

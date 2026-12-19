@@ -89,15 +89,17 @@ def valid_facts():
 
 
 def test_annual_repairs_schema_once_then_scores(monkeypatch):
+    text = ("博士二年级，年度目标为发表论文和完成课程，已修满30学分，阅读文献60篇，"
+            "完成科研实验和系统设计、开发、测试，参加学术交流会议，智能教育项目在学校部署应用。")
     calls = []
     def request(*args):
         calls.append(args)
         return {"bad": True} if len(calls) == 1 else valid_facts()
     monkeypatch.setattr(assessment_agent, "request_structured", request)
     result = assessment_agent.suggest({"snapshot": {"requirements": annual_requirements(required_credits=30), "form": {}}}, config(),
-                                      [{"file_id": "f", "page_number": 1, "paragraph_id": None, "text": "合成测试事实"}])
+                                      [{"file_id": "f", "page_number": 1, "paragraph_id": None, "text": text}])
     assert result["total"] == 100 and result["repaired"] is True
-    assert result["facts"][0]["evidence"][0]["quote"] == "合成测试事实"
+    assert result["facts"][0]["evidence"][0]["quote"] == text
     assert len(calls) == 2 and "repair" in calls[1][1]
 
 

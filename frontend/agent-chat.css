@@ -1122,6 +1122,10 @@ form:focus-within {
   padding: 6px 9px;
   min-width: 65px;
 }
+.bubble.assistant td {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
 .bubble.assistant hr {
   border: 0;
   border-top: 1px solid #d9cdd1;

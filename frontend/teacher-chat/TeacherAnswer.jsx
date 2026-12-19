@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { labelFor } from "./field-labels.js";
+import { assistantText, labelFor } from "./field-labels.js";
 import { bindAnswer, metricAction } from "./answer.js";
 import {
   CountLink,
@@ -150,7 +150,7 @@ export function LinkedText({ text, sources, runIds, onOpen }) {
       for (const item of result.portrait.records ?? []) add(item, "title", run);
     }
   }
-  if (!matches.size) return text;
+  if (!matches.size) return assistantText(text);
   const names = [...matches.keys()].sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
     `(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`,
@@ -158,7 +158,7 @@ export function LinkedText({ text, sources, runIds, onOpen }) {
   );
   return text.split(pattern).map((part, i) => {
     const match = matches.get(part);
-    if (!match) return part;
+    if (!match) return assistantText(part);
     if (!match.item)
       return runIds && match.run ? (
         <Citation key={i} run={match.run} runIds={runIds}>

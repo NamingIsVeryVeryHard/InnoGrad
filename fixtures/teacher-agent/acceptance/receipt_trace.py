@@ -84,7 +84,7 @@ class ReceiptTrace:
                 self.valid &= all(identifiers) and run_id(packet.get('result')) in identifiers
             else:
                 chat = self.suite == 'rpc' and len(self.turns) in (2, 3)
-                self.valid &= (self.suite == 'agent' or chat) and bool(packet.get('turn', {}).get('answer'))
+                self.valid &= (self.suite == 'agent' or chat) and bool(packet.get('turn', {}).get('messages'))
             self.valid &= self.pending == identifiers == packet.get('turn', {}).get('run_ids')
             self.committed.update(identifiers)
         elif natural:
@@ -107,7 +107,7 @@ class ReceiptTrace:
                 )
 
             no_literal = all(
-                not contains_literal(turn.get('answer'))
+                not contains_literal(turn.get('messages')) and not contains_literal(turn.get('answer'))
                 for row in connection.execute('SELECT turns_json FROM query_conversation')
                 for turn in json.loads(row[0])
             )

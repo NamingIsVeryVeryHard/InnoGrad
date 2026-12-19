@@ -22,12 +22,14 @@ test("assessment tables escape user content and distinguish pending from zero", 
   );
   assert.match(html, /0 \/ 100/);
   assert.match(html, /未调用大模型/);
+  assert.match(html, /<th>得分<\/th><th>满分<\/th>/);
   assert.doesNotMatch(html, /<script>|<img/);
   const pending = scoreTable(
     { source: "pending", total: null, dimensions: [] },
     schema,
   );
   assert.match(pending, /待评分/);
+  assert.match(pending, /信息完整度 \+ 目标达成度/);
   assert.doesNotMatch(pending, /0 \/ 100/);
   const page = assessmentPage({ state: { tasks: [] }, role: "student" });
   assert.doesNotMatch(page, /data-action="new-task"/);
@@ -61,6 +63,47 @@ test("assessment tables escape user content and distinguish pending from zero", 
   assert.match(midtermPage, /data-action="new-task:midterm"/);
 });
 
+test("提交截止后仍可补交，核对结束后只保留已提交材料和退回更正入口", async () => {
+  const { assessmentPage, editAssessment } =
+    await import("../assessment-ui.js");
+  const task = {
+    id: "task",
+    title: "奖学金",
+    requirements: { kind: "scholarship" },
+    deadline: "2000-01-01T00:00:00Z",
+    review_deadline: "2099-01-01T00:00:00Z",
+  };
+  const context = {
+    me: { id: "student" },
+    role: "student",
+    state: { tasks: [task], records: [] },
+    api: async () => ({ publication_status: "ready_to_publish" }),
+  };
+  const page = () => assessmentPage(context, "scholarship");
+  assert.match(page(), /start-task:task/);
+  task.review_deadline = "2000-01-02T00:00:00Z";
+  assert.doesNotMatch(page(), /start-task:task/);
+  const raw = {
+    id: "sub",
+    student_id: "student",
+    task_id: "task",
+    status: "draft",
+  };
+  context.state.records.push({
+    id: raw.id,
+    task: task.id,
+    student: raw.student_id,
+    raw,
+  });
+  assert.doesNotMatch(page(), /start-task:task|edit:sub/);
+  await assert.rejects(editAssessment(raw, context), /核对期已结束/);
+  raw.current_version_id = "version";
+  raw.status = "approved";
+  assert.match(page(), /record:sub/);
+  raw.status = "returned";
+  assert.match(page(), /edit:sub/);
+});
+
 test("assessment progress distinguishes processing, failure, cancellation and rules", async () => {
   const { assessmentStatus } = await import("../assessment-ui.js");
   assert.match(
@@ -79,9 +122,71 @@ test("assessment progress distinguishes processing, failure, cancellation and ru
   );
   assert.match(
     assessmentStatus({ status: "succeeded", mode: "rules" }),
-    /本地规则/,
+    /按评分规则预评/,
   );
   const succeeded = { status: "succeeded", model: "synthetic" };
   assert.match(assessmentStatus(succeeded), /仍需教师核定/);
-  assert.equal(assessmentStatus(succeeded, true), "教师已核定本版本评分。");
+  assert.doesNotMatch(assessmentStatus(succeeded), /synthetic/);
+  assert.match(assessmentStatus({ status: "new_state" }), /待确认/);
+  assert.doesNotMatch(
+    assessmentStatus({ error: "模型未返回有效JSON" }),
+    /JSON/,
+  );
+  assert.equal(assessmentStatus(succeeded, true), "教师已核定本次提交的评分。");
+});
+
+test("评审详情保留原文和附件页码，隐藏片段编号和内部标识", async () => {
+  const { openAssessment } = await import("../assessment-ui.js");
+  const fileId = "f3a015dd-e09a-4b38-9149-e241d6c96adb";
+  const raw = {
+    id: "submission",
+    kind: "scholarship",
+    status: "future_status",
+    files: [{ id: fileId, name: "论文V1.pdf" }],
+    versions: [
+      {
+        id: "current",
+        number: 2,
+        snapshot: {
+          file_ids: [fileId],
+          form: { title: "研究 V2", metadata_version: "internal_v1" },
+        },
+      },
+    ],
+  };
+  const data = {
+    version_id: "current",
+    history: [
+      { version_id: "current", conclusion: "scored", result: { total: 0 } },
+    ],
+    suggestion: {
+      evidence: [
+        {
+          source: "表单·科研应用价值（R0001）",
+          quote: "原文（B0003） DOI 10.1234/V1",
+        },
+        { source: "附件·" + fileId + " 第3页（B0002）", quote: "研究摘要" },
+      ],
+    },
+  };
+  const rendered = new Error("modal rendered");
+  let html;
+  await assert.rejects(
+    openAssessment(raw, {
+      role: "teacher",
+      api: async (path) => (path.endsWith("/assessment") ? data : {}),
+      modal: (_, body) => {
+        html = body;
+        throw rendered;
+      },
+    }),
+    rendered,
+  );
+  const text = html.replace(/<[^>]+>/g, "");
+  assert.match(text, /申报表 · 科研应用价值/);
+  assert.match(text, /论文V1.pdf 第3页/);
+  assert.match(text, /原文（B0003） DOI 10.1234\/V1/);
+  assert.match(text, /第 2 次提交/);
+  assert.match(text, /研究 V2/);
+  assert.doesNotMatch(text, /f3a015dd|internal_v1|R0001|B0002|future_status/);
 });
