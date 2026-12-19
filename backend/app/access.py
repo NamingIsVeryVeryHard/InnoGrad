@@ -6,7 +6,7 @@ import json
 import os
 import secrets
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Never
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,16 +52,19 @@ def get_session(request: Request):
         yield session
 
 
-def error(code, message):
+def error(code: int, message: str) -> Never:
     raise HTTPException(code, message)
 
 
-def find_login(session, token):
-    return (
+def find_login(session: Session, token: str | None) -> LoginSession:
+    login = (
         session.get(LoginSession, hashlib.sha256(token.encode()).hexdigest())
         if token
         else None
     )
+    if login is None:
+        error(401, "请重新登录")
+    return login
 
 
 def _positive_setting(name):
@@ -96,16 +99,11 @@ def _idle_cutoff(instant, idle_seconds):
     ).isoformat()
 
 
-def login_user(session, login):
+def login_user(session: Session, login: LoginSession) -> User:
     instant = now()
     idle_seconds = _positive_setting("AUTH_IDLE_SECONDS")
-    if (
-        login is None
-        or login.expires_at <= instant
-        or (
-            idle_seconds
-            and login.last_activity_at <= _idle_cutoff(instant, idle_seconds)
-        )
+    if login.expires_at <= instant or (
+        idle_seconds and login.last_activity_at <= _idle_cutoff(instant, idle_seconds)
     ):
         error(401, "请重新登录")
     user = session.get(User, login.user_id)

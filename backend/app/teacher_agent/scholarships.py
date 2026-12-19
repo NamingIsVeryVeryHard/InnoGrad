@@ -1,43 +1,67 @@
 """教师 MCP 奖学金申请统计与名单查询。"""
 
 from collections import Counter, defaultdict
-from typing import Literal, get_args
+from typing import Literal, cast, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
 
-from ..db import AssessmentReview, Decision, Submission, Task, Version, now
-from .contract import METRIC_CATALOG, Pagination, StudentDegree, VisibleReviewStatus, year_aliases
-from .queries import _evidence_files, _roster
-
-
-class _ScholarshipFilters(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
-
-    period: str | None = Field(None, min_length=1, max_length=80, description="申报批次，精确匹配。")
-    task_id: str | None = Field(None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
-    title: str | None = Field(None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
-    keyword: str | None = Field(None, min_length=1, max_length=200, description="申请标题或任务标题包含的关键词。")
-    review_status: VisibleReviewStatus | None = Field(None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
-    degree: StudentDegree | None = Field(None, description="学生学位，显式传 null 查询空白学位。")
-    grade: str | None = Field(None, min_length=1, max_length=30, description="学生入学年级，如 2023级，显式传 null 查询空白年级。")
-    major: str | None = Field(None, min_length=1, max_length=100, description="学生专业，显式传 null 查询空白专业。")
+from ..db import AssessmentReview, Decision, Submission, Task, Version
+from .contract import (
+    METRIC_CATALOG, REVIEW_LABELS, BreakdownRow, EvidenceFile, EvidenceLinks, EvidenceSource, MetricCard, Pagination, QueryPatch, ResultEnvelope,
+    ResultSummary, ScholarshipFilters, ScholarshipGroup, ScholarshipQuerySpec, ScholarshipRecordItem,
+    ScholarshipTaskCount, StudentSelection, StudentSummaryItem, VisibleReviewStatus, year_aliases,
+)
+from .queries import evidence_files, _roster
 
 
-class ScholarshipSummaryInput(_ScholarshipFilters):
-    group_by: Literal["review_status", "task", "title", "degree", "grade", "major"] | None = Field(
+class ScholarshipSummaryInput(StudentSelection, ScholarshipFilters):
+    group_by: ScholarshipGroup | None = Field(
         None, description="可选的分组维度。title 按学生提交的申请标题分组，task 按任务分组。每组返回下钻参数。")
 
+    def to_spec(self) -> ScholarshipQuerySpec:
+        return scholarship_spec(self)
 
-class ScholarshipListInput(_ScholarshipFilters):
+    def format_payload(self, result: ResultEnvelope, base_url: str) -> dict[str, object]:
+        return scholarship_payload(result, self, base_url)
+
+
+class ScholarshipListInput(StudentSelection, ScholarshipFilters):
     subject: Literal["application", "student"] = Field(
         "application", description="application 列出申请，student 列出去重学生及其命中的全部申请。")
     page: int = Field(1, ge=1, le=500)
     page_size: int = Field(50, ge=1, le=100)
 
+    def to_spec(self) -> ScholarshipQuerySpec:
+        return scholarship_spec(self)
+
+    def format_payload(self, result: ResultEnvelope, base_url: str) -> dict[str, object]:
+        return scholarship_payload(result, self, base_url)
+
+
+SCHOLARSHIP_TOOLS: dict[str, tuple[type[ScholarshipSummaryInput | ScholarshipListInput], str, str]] = {
+    "summarize_scholarships": (
+        ScholarshipSummaryInput,
+        "统计奖学金",
+        (
+            "统计当前导师范围内已提交的奖学金申请份数和去重学生数。"
+            "按一个维度分组时，每组提供可直接执行的 list_scholarships 下钻参数。"
+            "按申请标题分组时，breakdown[].tasks 列出该标题所属的各项任务和对应份数。"
+        ),
+    ),
+    "list_scholarships": (
+        ScholarshipListInput,
+        "查询奖学金",
+        (
+            "分页列出奖学金申请或去重学生，并提供最新提交版本、核定总分及原件链接。"
+            "追问时传入完整筛选条件，查看指定分组时使用该组的 drilldown.arguments。"
+        ),
+    ),
+}
+
 
 _SCHOLARSHIP_PROFILE_FIELDS = ("degree", "grade", "major")
-_REVIEW_LABELS = {"pending_review": "待审核", "returned": "已退回", "approved": "已通过", "archived": "已归档"}
 
 
 def _profile_value(field, value):
@@ -50,12 +74,14 @@ def _application_title(value):
     return (value.strip() or None) if isinstance(value, str) else None
 
 
-def _matching_applications(session, student_ids, params):
+def _matching_applications(session, scope, spec):
+    params = spec.application_filters
     roster = {
         student_id: {"student_id": student_id, "student_name": row["student_name"],
                      "student_number": row["student_number"], "degree": row["degree"],
-                     "grade": row["year"], "major": row["major"]}
-        for student_id, row in _roster(session, student_ids, []).items()
+                     "grade": row["year"], "major": row["major"],
+                     "direction": row["direction"], "stage": row["stage"]}
+        for student_id, row in _roster(session, scope, spec.filters).items()
     }
     profile_filters = params.model_dump(include=set(_SCHOLARSHIP_PROFILE_FIELDS), exclude_unset=True)
     profile_filters = {field: _profile_value(field, value) if value is not None else None
@@ -70,7 +96,8 @@ def _matching_applications(session, student_ids, params):
         select(
             Submission.id.label("submission_id"), Submission.student_id, Submission.task_id,
             Submission.status.label("review_status"), Version.id.label("version_id"),
-            Version.number.label("version_number"), Version.snapshot["form"]["title"].as_string().label("title"),
+            Version.number.label("version_number"), Version.created_at.label("submitted_at"),
+            Version.snapshot["form"]["title"].as_string().label("title"),
             Version.snapshot["file_ids"].label("file_ids"), Task.title.label("task_title"), Task.period,
             AssessmentReview.result["total"].label("total"),
         )
@@ -105,91 +132,188 @@ def _matching_applications(session, student_ids, params):
 
 
 def _drilldown(filters, subject):
-    return {"tool": "list_scholarships", "arguments": {**filters, "subject": subject}}
+    return QueryPatch(operation="list", page=1, distinct_subject=subject, application_filters=filters,
+                      include=["metrics", "items", "sources"])
 
 
-def _summary(params, roster, applications):
-    filters = params.model_dump(exclude={"group_by"}, exclude_unset=True)
-    student_count = len({row.student_id for row in applications})
-    metrics = []
-    for key, value, subject in (("application_count", len(applications), "application"),
-                                ("applicant_count", student_count, "student")):
-        definition = METRIC_CATALOG[key]
-        metrics.append({"key": key, "value": value, "subject": subject, "label": definition.label,
-                        "unit": definition.unit, "drilldown": _drilldown(filters, subject)})
+def _breakdown(dimension, filters, roster, applications):
+    if dimension is None:
+        return []
+    filter_field = "task_id" if dimension == "task" else dimension
+    groups = defaultdict(list)
+    for row in applications:
+        if dimension in _SCHOLARSHIP_PROFILE_FIELDS:
+            value = _profile_value(dimension, roster[row.student_id][dimension])
+        elif dimension == "title":
+            value = _application_title(row.title)
+        else:
+            value = row[filter_field]
+        groups[value].append(row)
 
     breakdown = []
-    dimension = params.group_by
-    if dimension is not None:
-        filter_field = "task_id" if dimension == "task" else dimension
-        groups = defaultdict(list)
-        for row in applications:
-            if dimension in _SCHOLARSHIP_PROFILE_FIELDS:
-                value = _profile_value(dimension, roster[row.student_id][dimension])
-            elif dimension == "title":
-                value = _application_title(row.title)
-            else:
-                value = row[filter_field]
-            groups[value].append(row)
-        for value, rows in sorted(groups.items(), key=lambda group: (group[0] is None, group[0] or "")):
-            group_key = {filter_field: value}
-            label = value or "未填写"
-            if dimension == "task":
-                label = rows[0].task_title or (value if value is not None else "未关联任务")
-            elif dimension == "review_status":
-                label = _REVIEW_LABELS[value]
-            group = {"group_key": group_key, "label": label, "record_count": len(rows),
-                     "student_count": len({row.student_id for row in rows}),
-                     "drilldown": _drilldown({**filters, **group_key}, "application")}
-            if dimension == "title":
-                tasks = Counter((row.task_id, row.task_title) for row in rows)
-                group["tasks"] = [
-                    {"task_id": task_id, "task_title": task_title, "record_count": count}
-                    for (task_id, task_title), count in tasks.items()
-                ]
-            breakdown.append(group)
-    return {"summary": f"共有 {len(applications)} 份符合条件的奖学金申请，涉及 {student_count} 名学生。",
-            "metrics": metrics, "breakdown": breakdown}
+    for value, rows in sorted(groups.items(), key=lambda group: (group[0] is None, group[0] or "")):
+        group_key = {filter_field: value}
+        label = value or "未填写"
+        tasks = []
+        if dimension == "task":
+            label = rows[0].task_title or (value if value is not None else "未关联任务")
+        elif dimension == "review_status":
+            label = REVIEW_LABELS[value]
+        elif dimension == "title":
+            counts = Counter((row.task_id, row.task_title) for row in rows)
+            tasks = [ScholarshipTaskCount(task_id=task_id, task_title=title, record_count=count)
+                     for (task_id, title), count in counts.items()]
+        breakdown.append(BreakdownRow(
+            group_key=group_key, label=label, record_count=len(rows), student_count=len({row.student_id for row in rows}),
+            tasks=tasks, drilldown_patch=_drilldown({**filters, **group_key}, "application"),
+        ))
+    return breakdown
 
 
-def _listing(session, params, roster, applications, base_url):
-    by_student = params.subject == "student"
+def _page(session: Session, spec, roster, applications):
+    by_student = spec.distinct_subject == "applicant" or "students" in spec.include
     groups = defaultdict(list)
     for row in applications:
         groups[row.student_id if by_student else row.submission_id].append(row)
-    start = (params.page - 1) * params.page_size
-    end = start + params.page_size
-    page = list(groups.values())[start:end]
-    file_ids = {row.submission_id: tuple(dict.fromkeys(row.file_ids)) for rows in page for row in rows
+    start = (spec.page - 1) * spec.page_size
+    end = start + spec.page_size
+    pagination = Pagination(page=spec.page, page_size=spec.page_size, total=len(groups), has_more=end < len(groups))
+    include_items = bool({"items", "students"}.intersection(spec.include))
+    if not include_items and "sources" not in spec.include:
+        return [], [], pagination
+
+    def sort_value(rows):
+        latest = rows[0]
+        if spec.sort.field == "submitted_at":
+            return latest.submitted_at
+        field = "grade" if spec.sort.field == "year" else "student_name"
+        return roster[latest.student_id][field]
+
+    page = sorted(groups.values(), key=sort_value, reverse=spec.sort.direction == "desc")[start:end]
+    file_ids: dict[str, tuple[str, ...]] = {row.submission_id: tuple(dict.fromkeys(row.file_ids)) for rows in page for row in rows
                 if isinstance(row.file_ids, list)}
-    files = _evidence_files(session, file_ids)
-
-    items = []
+    files = evidence_files(session, file_ids)
+    items, sources = [], []
     for rows in page:
-        student = roster[rows[0].student_id]
-        records = [
-            {field: value for field, value in row.items() if field != "file_ids"} | {"files": [
-                file.model_dump() | {"download_url": base_url + file.download_url}
-                for file_id in file_ids.get(row.submission_id, ())
-                if (file := files.get((row.submission_id, file_id))) is not None
-            ]}
-            for row in rows
-        ]
-        if by_student:
-            items.append({**student, "matched_record_count": len(records), "applications": records})
+        student_id = rows[0].student_id
+        student = roster[student_id]
+        portrait = f"/api/v1/students/{student_id}/portrait"
+        common = {key: student[key] for key in ("student_id", "student_name", "student_number", "degree", "major")}
+        records = []
+        for row in rows:
+            submission_id = cast(str, row.submission_id)
+            submission_url = f"/api/v1/submissions/{submission_id}"
+            attachments: list[EvidenceFile] = []
+            for file_id in file_ids.get(submission_id, ()):
+                attachment = files.get((submission_id, file_id))
+                if attachment:
+                    attachments.append(attachment)
+            sources.append(EvidenceSource(
+                source_id=row.version_id, kind="scholarship", student_id=student_id, submission_id=row.submission_id,
+                version_id=row.version_id, version_number=row.version_number, portrait_url=portrait,
+                submission_url=submission_url, files=attachments,
+            ))
+            if include_items:
+                records.append(ScholarshipRecordItem(
+                    **common, year=student["grade"], application_id=row.submission_id, campaign_year=row.period or "",
+                    title=_application_title(row.title), task_id=row.task_id, task_title=row.task_title, total=row.total,
+                    application_status=row.review_status, submitted_at=row.submitted_at, source_ids=[row.version_id],
+                    links=EvidenceLinks(portrait_url=portrait, submission_url=submission_url),
+                ))
+        if by_student and include_items:
+            items.append(StudentSummaryItem(
+                **common, year=student["grade"], direction=student["direction"], stage=student["stage"],
+                matched_record_count=len(rows), status_counts=Counter(row.review_status for row in rows),
+                source_ids=[row.version_id for row in rows], links=EvidenceLinks(portrait_url=portrait),
+                applications=records,
+            ))
         else:
-            items.append({**student, **records[0]})
-    total = len(groups)
-    label = "名学生" if by_student else "份奖学金申请"
-    pagination = Pagination(page=params.page, page_size=params.page_size, total=total, has_more=end < total)
-    return {"summary": f"共有 {total} {label}符合查询条件。", "items": items, "pagination": pagination.model_dump()}
+            items.extend(records)
+    return items, sources, pagination
 
 
-def query_scholarships(session, student_ids, params, base_url):
-    data_as_of = now()
-    roster, applications = _matching_applications(session, student_ids, params)
+def scholarship_spec(params: ScholarshipListInput | ScholarshipSummaryInput) -> ScholarshipQuerySpec:
+    filters = ScholarshipFilters(**params.model_dump(include=set(ScholarshipFilters.model_fields), exclude_unset=True))
+    selection = [{"field": field, "value": value} for field, value in params.selection().items()]
     if isinstance(params, ScholarshipSummaryInput):
-        data = _summary(params, roster, applications)
-    else:
-        data = _listing(session, params, roster, applications, base_url)
-    return {"status": "ok", "basis": "submitted_latest", "data_as_of": data_as_of, **data}
+        return ScholarshipQuerySpec(source="applications", filters=selection, application_filters=filters,
+                                    application_group=params.group_by)
+    return ScholarshipQuerySpec(
+        source="applications", filters=selection, application_filters=filters, operation="list",
+        distinct_subject="applicant" if params.subject == "student" else "application",
+        page=params.page, page_size=params.page_size,
+    )
+
+
+def scholarship_result(session: Session, spec: ScholarshipQuerySpec, scope: list[str], run_id: str,
+                       stamp: str, recomputed: bool) -> ResultEnvelope:
+    roster, applications = _matching_applications(session, scope, spec)
+    filters = spec.application_filters.model_dump(exclude_unset=True)
+    student_count = len({row.student_id for row in applications})
+    metrics = []
+    if "metrics" in spec.include:
+        for key, value in (("application_count", len(applications)), ("applicant_count", student_count)):
+            definition = METRIC_CATALOG[key]
+            metrics.append(MetricCard(
+                key=key, value=value, subject=definition.subject, label=definition.label, unit=definition.unit,
+                drilldown_patch=_drilldown(filters, definition.subject),
+            ))
+    summary = ResultSummary(
+        headline=f"共有 {len(applications)} 份符合条件的奖学金申请，涉及 {student_count} 名学生。",
+        metrics=metrics, breakdown=_breakdown(spec.application_group, filters, roster, applications),
+        data_as_of=stamp, basis=spec.basis, scope_student_count=len(scope), scope_recomputed=recomputed,
+        notice="按奖学金申请的最新提交版本统计，申请学生按身份去重。",
+    )
+    items, sources, pagination = _page(session, spec, roster, applications)
+    return ResultEnvelope(query_run_id=run_id, applied_query=spec, summary=summary, items=items,
+                          pagination=pagination, sources=sources)
+
+
+def scholarship_payload(result: ResultEnvelope, params: ScholarshipSummaryInput | ScholarshipListInput, base_url: str) -> dict[str, object]:
+    spec = result.applied_query
+    summary = result.summary
+    data: dict[str, object] = {"status": result.status, "basis": summary.basis, "data_as_of": summary.data_as_of}
+    if spec.operation == "aggregate":
+        selection = {"all_students": True} if params.all_students else params.selection()
+
+        def summary_row(row):
+            payload = row.model_dump(exclude={"drilldown_patch"})
+            patch = row.drilldown_patch
+            subject = "student" if patch.distinct_subject == "applicant" else "application"
+            if isinstance(row, MetricCard):
+                payload.pop("group_key")
+                payload["subject"] = subject
+            payload["drilldown"] = {
+                "tool": "list_scholarships",
+                "arguments": {**selection, **patch.application_filters, "subject": subject},
+            }
+            return payload
+
+        return data | {"summary": summary.headline, "metrics": [summary_row(card) for card in summary.metrics],
+                       "breakdown": [summary_row(row) for row in summary.breakdown]}
+
+    sources = {source.source_id: source for source in result.sources}
+
+    def application(record: ScholarshipRecordItem) -> dict[str, object]:
+        source = sources[record.source_ids[0]]
+        return {
+            "submission_id": record.application_id, "student_id": record.student_id, "task_id": record.task_id,
+            "review_status": record.application_status, "version_id": source.version_id,
+            "version_number": source.version_number, "title": record.title, "task_title": record.task_title,
+            "period": record.campaign_year or None, "total": record.total,
+            "files": [file.model_dump() | {"download_url": base_url + file.download_url} for file in source.files],
+        }
+
+    items: list[object] = []
+    for item in result.items:
+        student = item.model_dump(include={"student_id", "student_name", "student_number", "degree", "major"})
+        student["grade"] = item.year
+        if isinstance(item, StudentSummaryItem):
+            items.append(student | {"matched_record_count": item.matched_record_count,
+                                    "applications": [application(record) for record in item.applications]})
+        else:
+            assert isinstance(item, ScholarshipRecordItem)
+            items.append(student | application(item))
+    label = "名学生" if spec.distinct_subject == "applicant" or "students" in spec.include else "份奖学金申请"
+    return data | {"summary": f"共有 {result.pagination.total} {label}符合查询条件。",
+                   "items": items, "pagination": result.pagination.model_dump()}

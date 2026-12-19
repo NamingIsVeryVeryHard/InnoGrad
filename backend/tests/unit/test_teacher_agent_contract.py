@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import re
 import runpy
 
 import pytest
@@ -10,7 +9,7 @@ from app.teacher_agent.contract import (
     METRIC_CATALOG,
     ConversationDetail,
     PaperQuerySpec,
-    PlannerOutputAdapter,
+    AgentAnswer,
     QueryPatch,
     ResultEnvelope,
     ScholarshipQuerySpec,
@@ -58,21 +57,21 @@ def test_reject_invalid_paper_query(invalid):
 
 def test_patch_removes_then_upserts_by_field_without_mutating_inputs():
     previous = PaperQuerySpec(filters=[YEAR, DEGREE], page=6)
-    patch = QueryPatch(
-        remove_filter_fields=["degree", "degree", "major"],
-        set_filters=[
+    patch = QueryPatch.model_validate({
+        "remove_filter_fields": ["degree", "degree", "major"],
+        "set_filters": [
             {"field": "year", "operator": "in", "value": [" 2024 ", "2025级"]},
             {"field": "student_number", "value": "SIM20240004"},
             {"field": "degree", "value": "硕士"},
         ],
-        operation="list",
-        time_range=DATE_RANGE,
-        group_by=["year"],
-        distinct_subject="student",
-        include=["students", "sources"],
-        sort={"field": "year", "direction": "asc"},
-        page_size=3,
-    )
+        "operation": "list",
+        "time_range": DATE_RANGE,
+        "group_by": ["year"],
+        "distinct_subject": "student",
+        "include": ["students", "sources"],
+        "sort": {"field": "year", "direction": "asc"},
+        "page_size": 3,
+    })
     before_query = previous.model_dump()
     before_patch = patch.model_dump()
     updated = apply_patch(previous, patch)
@@ -107,13 +106,15 @@ def test_patch_pagination_depends_on_semantic_change(delta, page):
 
 @pytest.mark.parametrize("predicate", [
     {"field": "review_status", "value": "returned"},
+    {"field": "review_status", "value": "approved"},
     {"field": "review_status", "operator": "in", "value": ["approved", "pending_review"]},
 ])
 def test_only_implicit_basis_upgrades(predicate):
     previous = PaperQuerySpec(page=5)
     patch = QueryPatch(set_filters=[predicate])
     assert apply_patch(previous, patch).basis == "submitted_latest"
-    assert apply_patch(previous, QueryPatch(set_filters=[{"field": "review_status", "value": "archived"}])).basis == previous.basis
+    archived = QueryPatch.model_validate({"set_filters": [{"field": "review_status", "value": "archived"}]})
+    assert apply_patch(previous, archived).basis == previous.basis
     with pytest.raises(ValidationError):
         apply_patch(previous, QueryPatch(set_filters=[predicate], basis="current_effective_archives"))
     with pytest.raises(ValidationError):
@@ -124,7 +125,9 @@ def test_patch_validates_in_original_domain():
     paper = PaperQuerySpec()
     scholarship = ScholarshipQuerySpec()
     award = {"field": "award_name", "value": "奖学金"}
-    delta = QueryPatch(set_filters=[award], group_by=["award_name"], distinct_subject="applicant")
+    delta = QueryPatch.model_validate({
+        "set_filters": [award], "group_by": ["award_name"], "distinct_subject": "applicant",
+    })
     assert apply_patch(scholarship, delta).filters[0].field == "award_name"
     with pytest.raises(ValidationError):
         QueryPatch(remove_filter_fields=["period"])
@@ -132,23 +135,25 @@ def test_patch_validates_in_original_domain():
         (paper, delta),
         (paper, QueryPatch(remove_filter_fields=["award_name"])),
         (scholarship, QueryPatch(remove_filter_fields=["title"])),
-        (paper, QueryPatch(sort={"field": "submitted_at"})),
-        (scholarship, QueryPatch(time_range={**DATE_RANGE, "field": "status_date"})),
+        (paper, QueryPatch.model_validate({"sort": {"field": "submitted_at"}})),
+        (scholarship, QueryPatch.model_validate({"time_range": {**DATE_RANGE, "field": "status_date"}})),
         (paper, QueryPatch(operation="portrait")),
     ]:
         with pytest.raises(ValueError):
             apply_patch(previous, invalid)
-    updated = apply_patch(scholarship, QueryPatch(time_range=DATE_RANGE, sort={"direction": "asc"}))
+    updated = apply_patch(scholarship, QueryPatch.model_validate({"time_range": DATE_RANGE, "sort": {"direction": "asc"}}))
     assert updated.time_range.field == updated.sort.field == "submitted_at"
 
 
-def test_planner_and_drilldown_use_the_same_patch():
+def test_drilldown_accepts_only_typed_operations():
     delta = {"set_filters": [YEAR], "page_size": 10}
-    plan = PlannerOutputAdapter.validate_python({"action": "patch", "patch": delta})
+    patch = QueryPatch.model_validate(delta)
     turn = TurnRequest(input={"mode": "drilldown_patch", "patch": delta}, expected_lock_version=1)
-    assert apply_patch(PaperQuerySpec(), plan.patch) == apply_patch(PaperQuerySpec(), turn.input.patch)
+    assert apply_patch(PaperQuerySpec(), patch) == apply_patch(PaperQuerySpec(), turn.input.patch)
     with pytest.raises(ValidationError):
-        PlannerOutputAdapter.validate_python({"action": "run_sql", "query": "SELECT 1"})
+        AgentAnswer.model_validate({"action": "run_sql", "query": "SELECT 1"})
+    with pytest.raises(ValidationError):
+        TurnRequest(input={"mode": "drilldown_patch", "patch": {"query": "SELECT 1"}})
 
 
 @pytest.mark.parametrize("status", ["unsupported_domain", "clarification_needed"])
@@ -173,7 +178,7 @@ def test_frozen_schemas_and_result_evidence():
                 ResultEnvelope.model_validate({**payload, "items": [], "sources": []})
 
 
-def test_multirun_turn_and_legacy_readers():
+def test_multirun_turn_preserves_result_order_and_bindings() -> None:
     artifact = json.loads((FIXTURES / "schemas_and_mocks.json").read_text())
     payload = artifact["turn_mocks"]["paper_multirun_turn"]
     response = TurnResponse.model_validate(payload)
@@ -184,21 +189,15 @@ def test_multirun_turn_and_legacy_readers():
     assert response.turn.run_id == published.query_run_id != overview.query_run_id
     assert response.turn.run_ids == [overview.query_run_id, published.query_run_id]
     assert "analysis" not in payload["turn"]
-    assert response.analysis_notice is None
-    assert re.findall(r"\[([^\]]+)\]", response.analysis) == response.turn.run_ids
+    assert response.turn.answer_error is None
+    facts = [block for block in response.turn.answer.blocks if block.type == "Fact"]
+    assert [(fact.run, fact.metric) for fact in facts] == [
+        ("r1", "paper_record_count"), ("r2", "paper_published_record_count")
+    ]
     for card in response.results:
         assert (card.conversation_id, card.turn_id) == (response.conversation_id, response.turn.id)
         assert card.sources
 
-    legacy_turn = response.turn.model_dump(exclude={"run_ids"})
-    legacy = TurnResponse.model_validate({
-        "conversation_id": response.conversation_id, "conversation_lock_version": 1,
-        "turn": legacy_turn, "result": published,
-    })
-    assert legacy.results == [published]
-    assert legacy.turn.run_ids == [published.query_run_id]
-    assert legacy.analysis is None
-    assert legacy.analysis_notice is None
     conversation = dict(
         id=response.conversation_id, title="论文", active_domain="paper", status="active",
         turn_count=1, lock_version=1, created_at=response.turn.created_at, updated_at=response.turn.created_at,
@@ -209,17 +208,16 @@ def test_multirun_turn_and_legacy_readers():
     assert "analysis" not in detail.model_dump()["turns"][0]
     assert "analysis_notice" not in detail.model_dump()
     assert "analysis_notice" not in detail.model_dump()["turns"][0]
-    assert ConversationDetail(conversation=conversation, latest_result=published).latest_results == [published]
     assert ConversationDetail(conversation=conversation).latest_results == []
 
 
-def test_unverified_analysis_notice_preserves_all_run_cards():
+def test_invalid_answer_preserves_all_run_cards():
     artifact = json.loads((FIXTURES / "schemas_and_mocks.json").read_text())
     mocks = artifact["turn_mocks"]
-    response = TurnResponse.model_validate(mocks["paper_multirun_unverified_analysis"])
+    response = TurnResponse.model_validate(mocks["paper_multirun_answer_error"])
     verified = TurnResponse.model_validate(mocks["paper_multirun_turn"])
-    assert response.analysis is None
-    assert response.analysis_notice
+    assert response.turn.answer is None
+    assert response.turn.answer_error
     assert response.turn.status == "succeeded"
     assert response.results == verified.results
     assert response.result == response.results[-1]
@@ -231,7 +229,7 @@ def test_history_and_clarification_without_visible_runs():
     notice = ResultEnvelope(status="clarification_needed", clarification={"message": "请选择学生"})
     turn = TurnResponse(conversation_id="conv-1", conversation_lock_version=1, turn=timeline, result=notice)
     assert turn.results == turn.turn.run_ids == []
-    revoked = TurnTimelineItem(**timeline, run_id="previous-run", access_revoked=True)
+    revoked = TurnTimelineItem.model_validate({**timeline, "run_id": "previous-run", "access_revoked": True})
     assert revoked.run_ids == []
 
 

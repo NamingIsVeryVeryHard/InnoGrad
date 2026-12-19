@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>InnoGrad 教师助手 · Chromium 实测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:var(--font-sans,system-ui);color:var(--foreground,CanvasText)}nav{display:flex;flex-wrap:wrap;gap:5px}button{font:inherit;font-size:13px;border:1px solid var(--border,ButtonBorder);border-radius:var(--radius,6px);padding:5px 9px;cursor:pointer;background:var(--card,Canvas);color:inherit}button[aria-pressed=true]{background:var(--primary,Highlight);color:var(--primary-foreground,HighlightText);border-color:transparent}p{font-size:13px;margin:10px 0;line-height:1.55}figure{margin:0;max-height:520px;overflow:auto;text-align:center}img{display:block;max-width:100%;max-height:515px;height:auto;margin:auto;cursor:zoom-in}img[hidden]{display:none}img.zoom{max-width:none;max-height:none;cursor:zoom-out}footer{font-size:12px;color:var(--muted-foreground,GrayText);margin-top:10px}
+</style></head><body>
+<nav aria-label="截图选择">
+<button aria-pressed="true" data-note="按学位和发表状态分组，图表链接到查询记录。">交叉分组</button>
+<button aria-pressed="false" data-note="展示测试工作台整体。">工作台</button>
+<button aria-pressed="false" data-note="Pi 选择只用文字和指标引用回答。">简答</button>
+<button aria-pressed="false" data-note="模型按两次查询编排指标和明细。">论文与竞赛</button>
+<button aria-pressed="false" data-note="展开同一轮查询中的画像和原始申报。">学生画像</button>
+<button aria-pressed="false" data-note="列顺序由模型选择，材料入口由应用提供。">明细表</button>
+<button aria-pressed="false" data-note="同一会话第一轮，按发表状态统计。">多轮 · 表格</button>
+<button aria-pressed="false" data-note="教师要求改成环形图。">多轮 · 环形图</button>
+<button aria-pressed="false" data-note="教师要求去掉表格和图。">多轮 · 文字</button>
+<button aria-pressed="false" data-note="点选上轮结果后追问。">追问博士生</button>
+<button aria-pressed="false" data-note="从查询结果展开版本与原件。">证据</button>
+<button aria-pressed="false" data-note="撤销指导关系后刷新历史。">撤权</button>
+<button aria-pressed="false" data-note="390 × 844 的浏览器视口。">移动端</button>
+<button aria-pressed="false" data-note="独立设计实验。浅色工具栏和横向分布。">原型 A</button>
+<button aria-pressed="false" data-note="独立设计实验。深色工具栏和纵向分布。">原型 B</button>
+</nav><p aria-live="polite">按学位和发表状态分组，图表链接到查询记录。</p><figure>
+<img src="03-wide.png" alt="交叉分组" tabindex="0" >
+<img src="workspace.png" alt="工作台" tabindex="0" hidden>
+<img src="01.png" alt="简答" tabindex="0" hidden>
+<img src="06-wide.png" alt="论文与竞赛" tabindex="0" hidden>
+<img src="07-detail.png" alt="学生画像" tabindex="0" hidden>
+<img src="v4-wide.png" alt="明细表" tabindex="0" hidden>
+<img src="16a-wide.png" alt="多轮 · 表格" tabindex="0" hidden>
+<img src="16b-wide.png" alt="多轮 · 环形图" tabindex="0" hidden>
+<img src="16.png" alt="多轮 · 文字" tabindex="0" hidden>
+<img src="09-wide.png" alt="追问博士生" tabindex="0" hidden>
+<img src="15-detail.png" alt="证据" tabindex="0" hidden>
+<img src="18.png" alt="撤权" tabindex="0" hidden>
+<img src="u2.png" alt="移动端" tabindex="0" hidden>
+<img src="A-900.png" alt="原型 A" tabindex="0" hidden>
+<img src="B-900.png" alt="原型 B" tabindex="0" hidden>
+</figure><footer>Chromium · 合成数据 · 点击或按回车放大原图，再次操作还原。最后两项为设计实验。</footer>
+<script>
+const buttons = [...document.querySelectorAll("button")], images = [...document.images], frame = document.querySelector("figure");
+buttons.forEach((button,i) => button.onclick = () => {
+  buttons.forEach((item,j) => {
+    item.setAttribute("aria-pressed", i === j);
+    images[j].hidden = i !== j;
+    images[j].className = "";
+  });
+  document.querySelector("p").textContent = button.dataset.note;
+  frame.scrollTo(0,0);
+});
+images.forEach(img => {
+  img.onclick = () => frame.scrollTo(img.classList.toggle("zoom") ? frame.scrollWidth : 0, 0);
+  img.onkeydown = e => { if(e.key === "Enter") img.click(); };
+});
+</script></body></html>

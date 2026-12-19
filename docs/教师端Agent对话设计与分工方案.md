@@ -1,9 +1,20 @@
 # 教师端 Agent 对话设计与分工方案
 
+本文保留最初的分工和设计。已实现的主站采用 React、assistant-ui 和 A2UI。Pi RPC 与 DSH ACP 共用只读 MCP 工具。[现行架构](student-review/架构与变更.md) · [部署和联调](Agent接入与联调.md)
+
 > [!NOTE]
 > 本文档基于 2026 年 11 月 19 日同步的语雀文档 [整理-1118](https://www.yuque.com/lanjm/ygdlgt/utqa8odrvx21mv6g) 与 `main`（`00d6ea3`）代码状态整理，对应 GitHub 父任务 [#22](https://github.com/NamingIsVeryVeryHard/InnoGrad/issues/22) 及子任务 [#32](https://github.com/NamingIsVeryVeryHard/InnoGrad/issues/32)（后端 / zzb / `ivansnow02`）、[#33](https://github.com/NamingIsVeryVeryHard/InnoGrad/issues/33)（前端 / xyt / `AbracaSora`）。
 
-## 1. 目标与边界
+## 当前实现与原方案的差异
+
+| 原方案 | 当前实现 |
+| --- | --- |
+| 单一 Pi 规划器 | [运行入口](../backend/app/harness/runtime.py)支持 Pi RPC 和 DSH ACP。教师可用工具由 [MCP 注册表](../backend/app/teacher_agent/mcp_tools.py)提供 |
+| React 与 TypeScript 独立页面 | 主站挂载 [React 对话组件](../frontend/teacher-chat/TeacherChat.jsx)，使用 assistant-ui 和 A2UI 展示结果 |
+| 仅论文与年度报告 | 指导名单、学生画像、五类成果和奖学金的查询契约见[工具清单](教师助手运行说明.md) |
+| 原权限和画像模块 | [access.py](../backend/app/access.py)检查指导范围，[portraits.py](../backend/app/growth/portraits.py)读取归档事实 |
+
+## 1. 原方案的目标与边界
 
 教师端 Agent 对话解决一个具体问题：教师在对话框用自然语言提问，系统直接返回可核验的统计数字、对应名单和学生画像，并支持继续筛选与原始材料追溯。
 
@@ -55,11 +66,11 @@ flowchart LR
 
 | 模块 | 现有能力（可直接复用） | 当前缺口（需要补齐） |
 | --- | --- | --- |
-| 权限范围 | 账号分 `student`、`teacher`、`manager`、`operator` 四类（见 [seed.py](../backend/app/seed.py#L12-L15)）。[policy.py](../backend/app/policy.py#L1-L19) 的 `relation` 与 `can_read`，以及 [workspace.py](../backend/app/workspace.py#L18-L24) 的 `scope_ids` 已统一按 `Supervision` 有效期控制范围：`teacher` 仅看本人指导学生，`manager` 新建学生时自动绑定管理范围（见 [workspace.py](../backend/app/workspace.py#L89-L90)），`operator` 默认空集 | 无需自建权限表，直接复用 `scope_ids`；若后续按学院筛选，待其他组在 `StudentProfile` 增加学院字段后接入白名单即可 |
-| 状态字典 | 提交审核状态（`Submission.status`）已有 `draft`、`pending_review`、`returned`、`approved`、`archived` 5 个状态（见 [main.py](../backend/app/main.py#L63) 与 [worker.py](../backend/app/worker.py#L30)）；论文发表状态（`publication_status`）已有 `submitted`、`accepted`、`published`（见 [main.py](../backend/app/main.py#L411-L414)） | 现有代码无独立“彻底驳回（`rejected`）”状态，退回统一走 `returned`；二期奖学金需确认沿用现有状态还是补充“未获评”终态 |
-| 画像与溯源 | [portraits.py](../backend/app/portraits.py#L43-L99) 的 `ensure_snapshot` 和 `GET /api/v1/students/{student_id}/portrait` 已提供归档来源、版本、文件与事实字段 | 论文只按当前有效申报记录计数，尚未完成成果主档去重（见 [portraits.py](../backend/app/portraits.py#L98) 说明） |
+| 权限范围 | 账号分 `student`、`teacher`、`manager`、`operator` 四类（见 [seed.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/seed.py#L12-L15)）。[policy.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/policy.py#L1-L19) 的 `relation` 与 `can_read`，以及 [workspace.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/workspace.py#L18-L24) 的 `scope_ids` 已统一按 `Supervision` 有效期控制范围：`teacher` 仅看本人指导学生，`manager` 新建学生时自动绑定管理范围（见 [workspace.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/workspace.py#L89-L90)），`operator` 默认空集 | 无需自建权限表，直接复用 `scope_ids`；若后续按学院筛选，待其他组在 `StudentProfile` 增加学院字段后接入白名单即可 |
+| 状态字典 | 提交审核状态（`Submission.status`）已有 `draft`、`pending_review`、`returned`、`approved`、`archived` 5 个状态（见 [main.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/main.py#L63) 与 [worker.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/worker.py#L30)）；论文发表状态（`publication_status`）已有 `submitted`、`accepted`、`published`（见 [main.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/main.py#L411-L414)） | 现有代码无独立“彻底驳回（`rejected`）”状态，退回统一走 `returned`；二期奖学金需确认沿用现有状态还是补充“未获评”终态 |
+| 画像与溯源 | [portraits.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/portraits.py#L43-L99) 的 `ensure_snapshot` 和 `GET /api/v1/students/{student_id}/portrait` 已提供归档来源、版本、文件与事实字段 | 论文只按当前有效申报记录计数，尚未完成成果主档去重（见 [portraits.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/portraits.py#L98) 说明） |
 | Agent 契约 | InnoAgent 底层为 **Pi Agent**，支持对话内工具调用；共享契约参考 [agent_contracts.py](../InnoGrad-portable-20261104/backend/app/agent_contracts.py) 与 [InnoAgent统一接入接口.md](../InnoGrad-portable-20261104/docs/InnoAgent统一接入接口.md) | 当前 `main` 根目录 `backend/app/` 尚未合入共享 `agent_client.py` / `agent_contracts.py`；需基于 Pi Agent 工具调用能力注册受控查询工具，将自然语言转为 `QuerySpec` |
-| 数据存储 | [pyproject.toml](../backend/pyproject.toml#L5) 已锁定 `psycopg[binary]`，[db.py](../backend/app/db.py#L157-L164) 已支持通过 `DATABASE_URL` 切换连接，部分迁移已做方言兼容 | 当前开发库仍是 SQLite，[backup.py](../backend/app/backup.py#L1-L34) 仍绑定 `sqlite3`；数据模型只有 `paper` 和 `annual` 两类提交，`StudentProfile` 目前含 `number`、`year`、`degree`、`major`、`direction`、`stage`，尚无学院字段（见 [db.py](../backend/app/db.py#L232-L241)） |
+| 数据存储 | [pyproject.toml](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/pyproject.toml#L5) 已锁定 `psycopg[binary]`，[db.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/db.py#L157-L164) 已支持通过 `DATABASE_URL` 切换连接，部分迁移已做方言兼容 | 当前开发库仍是 SQLite，[backup.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/backup.py#L1-L34) 仍绑定 `sqlite3`；数据模型只有 `paper` 和 `annual` 两类提交，`StudentProfile` 目前含 `number`、`year`、`degree`、`major`、`direction`、`stage`，尚无学院字段（见 [db.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/db.py#L232-L241)） |
 | 前端工程 | 已有原生 JavaScript 页面和后端鉴权会话 | 教师端新对话模块需要搭建 React + TypeScript 前端工程并打通鉴权与接口调用 |
 
 ## 4. 前后端接口契约
@@ -208,7 +219,7 @@ flowchart LR
 
 结合语雀 [整理-1118](https://www.yuque.com/lanjm/ygdlgt/utqa8odrvx21mv6g)、前期分工 [1102](https://www.yuque.com/lanjm/ygdlgt/gc52v0wrfudpgr0y) 与 GitHub Issues（`#22`–`#31`），以下边界须在团队内明确，避免重复改库或越界兜底：
 
-- **全库 PostgreSQL 底座迁移（非本组负责）**：该任务属于全队公共基建（涵盖统一 PG 容器配置、在真实 PG 上验证既有 11 个 Alembic 迁移与后端测试、改造 [backup.py](../backend/app/backup.py#L1-L34) 的 `sqlite3` 依赖及决定历史测试数据迁移策略）。建议由主干或系统集成负责人（LANJM 或 jjy）单独建 Issue 牵头，ght 配合核对数据模型。本组开发期通过 `DATABASE_URL` 兼容运行，不等待也不包揽全库底座迁移。
+- **全库 PostgreSQL 底座迁移（非本组负责）**：该任务属于全队公共基建（涵盖统一 PG 容器配置、在真实 PG 上验证既有 11 个 Alembic 迁移与后端测试、改造 [backup.py](https://github.com/NamingIsVeryVeryHard/InnoGrad/blob/00d6ea3/backend/app/backup.py#L1-L34) 的 `sqlite3` 依赖及决定历史测试数据迁移策略）。建议由主干或系统集成负责人（LANJM 或 jjy）单独建 Issue 牵头，ght 配合核对数据模型。本组开发期通过 `DATABASE_URL` 兼容运行，不等待也不包揽全库底座迁移。
 - **6 类材料提交表单（jjy、ght、jkt 负责，`#23`–`#28`）**：论文、专利、软著、科研项目、竞赛与获奖、学术交流的表单字段与提交模型由该组设计。本组首期复用现有论文提交与归档表，后续按该组冻结的新模型接入查询。
 - **成果申报表单（非本组负责，`#29`–`#31`）**：奖学金评审、年度报告评审与推免申报由其他成员认领推进。奖学金查询切片（二期）依赖 `#29` 确定的表单与关系模型。
 

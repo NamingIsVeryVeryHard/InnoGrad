@@ -3,15 +3,16 @@ import io
 import json
 import os
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi import File as Upload
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
 from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from ..access import (
     Input,
@@ -26,13 +27,12 @@ from ..access import (
     relation,
     replay,
 )
-from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
 from ..assessments.rules import ASSESSMENT_KINDS
-from ..ocr.client import ocr_available
 from ..db import (
     AIJob,
     AnnualReview,
     Assignment,
+    AttachmentAnalysis,
     ExportJob,
     File,
     Outbox,
@@ -43,16 +43,28 @@ from ..db import (
     now,
     uid,
 )
+from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
+from ..ocr.client import ocr_available
 from . import annual, commands
+from .attachment_analysis import normalize_candidates, suggest_kind
 from .commands import cas
 from .forms import (
+    ACHIEVEMENT_KINDS,
     AttachmentRole,
     SubmissionKind,
     normalize_file_roles,
 )
+from .notifications import (
+    ReviewNotificationItem,
+    list_review_notifications,
+    mark_review_notification_read,
+)
 from .queries import (
     assessment_job_status,
+    latest_review_job,
+    material_outcome,
     operations_jobs,
+    ordinary_review_fields,
     review_queue,
     serialize,
     submissions_page,
@@ -64,6 +76,30 @@ router = APIRouter()
 @router.get("/api/v1/review-queue")
 def queue(user=Depends(authenticated), session=Depends(get_session)):
     return review_queue(session, user)
+
+
+class EmptyInput(Input):
+    pass
+
+
+@router.get("/api/v1/review-notifications")
+def review_notifications(
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+) -> list[ReviewNotificationItem]:
+    return list_review_notifications(session, user)
+
+
+@router.post("/api/v1/review-notifications/{ident}/read")
+def read_review_notification(
+    ident: str,
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+    _body: EmptyInput | None = None,
+) -> dict[str, bool]:
+    if not mark_review_notification_read(session, user, ident):
+        error(404, "通知不存在或无权访问")
+    return {"read": True}
 
 
 @router.get("/api/v1/submissions")
@@ -217,6 +253,7 @@ async def upload(
     ident: str,
     request: Request,
     file: UploadFile = Upload(...),
+    use_agent: bool = False,
     user=Depends(authenticated),
     session=Depends(get_session),
 ):
@@ -266,11 +303,41 @@ async def upload(
     session.add(row)
     audit(session, user, "file.uploaded", row.id)
     try:
+        if sub.kind in ACHIEVEMENT_KINDS:
+            session.flush()
+            session.add(AttachmentAnalysis(file_id=row.id, use_agent=use_agent))
         session.commit()
     except Exception:
         path.unlink(missing_ok=True)
         raise
     return {"id": row.id, "name": row.name, "status": row.status, "size": row.size}
+
+
+@router.get("/api/v1/files/{ident}/analysis")
+def attachment_analysis(
+    ident: str,
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, object]:
+    result = session.scalar(
+        select(AttachmentAnalysis)
+        .join(File, AttachmentAnalysis.file_id == File.id)
+        .join(Submission, Submission.id == File.submission_id)
+        .where(
+            File.id == ident, File.owner_id == user.id, Submission.student_id == user.id
+        )
+    )
+    if result is None:
+        error(404, "没有可用的附件解析结果")
+    return {
+        "file_id": result.file_id,
+        "status": result.status,
+        "error": result.error,
+        "suggested_kind": (
+            suggest_kind(result.blocks) if result.status == "ready" else None
+        ),
+        "candidates": normalize_candidates(result.candidates),
+    }
 
 
 @router.get("/api/v1/files/{ident}/download")
@@ -558,7 +625,7 @@ def export(
         id=uid(),
         requested_by=user.id,
         manifest=manifest,
-        expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
     )
     session.add(row)
     audit(session, user, "export.requested", row.id)
@@ -682,32 +749,28 @@ def ai_run(
 
 
 @router.get("/api/v1/ai-jobs/{ident}")
-def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_session)):
+def ai_status(
+    ident: str, user: Any = Depends(authenticated), session: Any = Depends(get_session)
+) -> dict[str, Any]:
     row = session.get(AIJob, ident)
     if not row:
         error(404, "初审任务不存在")
     sub = get_sub(session, user, row.submission_id)
     from ..db import Decision
 
-    used_for_archive = (
+    used_for_decision = (
         session.scalar(select(Decision.id).where(Decision.ai_job_id == row.id))
         is not None
     )
-    current = sub.current_version_id == row.version_id and (
-        sub.status == "pending_review" or used_for_archive
-    )
-    from .review import assess
-    from .queries import material_outcome
-
+    is_current_version = sub.current_version_id == row.version_id
     version = session.get(Version, row.version_id)
+    is_annual = annual.enabled(sub, version.snapshot, row)
     review = None
     historical_issues = None
-    if annual.enabled(sub, version.snapshot, row):
+    if is_annual:
         active_review, active_job = annual.review_job(session, sub, version)
         current = (
-            sub.current_version_id == row.version_id
-            and active_job is not None
-            and active_job.id == row.id
+            is_current_version and active_job is not None and active_job.id == row.id
         )
         if current:
             review = annual.projection(user, sub, version, active_review, active_job)
@@ -726,15 +789,38 @@ def ai_status(ident: str, user=Depends(authenticated), session=Depends(get_sessi
                     if item["state"] != "needs_evidence"
                 ]
             )
-    fields = annual.queue_fields(review) if review else None
+        fields = annual.queue_fields(review) if review else None
+        institution_required = fields["institution_required"] if fields else False
+        student_action_required = fields["student_action_required"] if fields else False
+        student_action = None
+        material_review = (
+            fields["outcome"]
+            if fields
+            else material_outcome(row, status=sub.status, kind=sub.kind)
+        )
+    else:
+        latest_id = session.scalar(
+            latest_review_job(sub.id, row.version_id).with_only_columns(AIJob.id)
+        )
+        is_latest = latest_id == row.id
+        current = is_current_version and (
+            (sub.status == "pending_review" and is_latest) or used_for_decision
+        )
+        ordinary = ordinary_review_fields(
+            row,
+            status=sub.status,
+            kind=sub.kind,
+            active=is_current_version and (is_latest or used_for_decision),
+        )
+        institution_required = ordinary["institution_required"]
+        student_action_required = ordinary["student_action_required"]
+        student_action = ordinary["student_action"]
+        material_review = ordinary["outcome"]
     return {
-        "institution_required": fields["institution_required"]
-        if fields
-        else (
-            assess(row)[0] == "exception"
-            and not annual.enabled(sub, version.snapshot, row)
-        ),
-        "material_review": fields["outcome"] if fields else material_outcome(row),
+        "institution_required": institution_required,
+        "student_action_required": student_action_required,
+        "student_action": student_action,
+        "material_review": material_review,
         "id": row.id,
         "version_id": row.version_id,
         "status": assessment_job_status(row),
@@ -780,5 +866,8 @@ def cancel_ai(
     )
     if not changed.rowcount:
         error(409, "任务已经结束")
+    cancelled_job = session.get(AIJob, ident, populate_existing=True)
+    if cancelled_job is not None:
+        commands.apply_auto_decision(session, cancelled_job)
     audit(session, user, "ai.cancelled", ident)
     return finish(session, idem, {"status": "cancelled"})

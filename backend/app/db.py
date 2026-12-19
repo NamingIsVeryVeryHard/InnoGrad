@@ -9,6 +9,8 @@ from sqlalchemy import (
     Text,
     Integer,
     ForeignKey,
+    Index,
+    text,
     UniqueConstraint,
     JSON,
 )
@@ -121,6 +123,18 @@ class File(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     size: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(30), default="ready")
+
+
+class AttachmentAnalysis(Base):
+    __tablename__ = "attachment_analyses"
+    file_id: Mapped[str] = mapped_column(ForeignKey("files.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    lease_until: Mapped[str | None] = mapped_column(String(40))
+    use_agent: Mapped[bool] = mapped_column(default=False)
+    blocks: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    candidates: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class Decision(Base):
@@ -280,6 +294,25 @@ class ReviewChange(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
+class ReviewNotification(Base):
+    __tablename__ = "review_notifications"
+    __table_args__ = (
+        UniqueConstraint(
+            "version_id",
+            "outcome",
+            name="uq_review_notifications_version_outcome",
+        ),
+        Index("ix_review_notifications_user_created", "user_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    submission_id: Mapped[str] = mapped_column(ForeignKey("submissions.id"))
+    version_id: Mapped[str] = mapped_column(ForeignKey("submission_versions.id"))
+    outcome: Mapped[str] = mapped_column(String(30))
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    read_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
 class PortraitSnapshot(Base):
     __tablename__ = "portrait_snapshots"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -378,9 +411,6 @@ class WarningAction(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
-from sqlalchemy import Index, text
-
-
 class QueryConversation(Base):
     __tablename__ = "query_conversation"
     __table_args__ = (Index("ix_query_conversation_teacher_updated", "teacher_id", "updated_at"),)
@@ -397,6 +427,32 @@ class QueryConversation(Base):
     turn_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     lock_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[str] = mapped_column(String(40), default=now)
+    updated_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class AgentPreference(Base):
+    __tablename__ = "agent_preference"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(30), primary_key=True)
+    preferences: Mapped[dict] = mapped_column(JSON)
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_run"
+    __table_args__ = (Index("ix_agent_run_owner_updated", "user_id", "updated_at"),)
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("query_conversation.id"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    runtime: Mapped[str] = mapped_column(String(20))
+    scope_digest: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20))
+    owner: Mapped[str] = mapped_column(String(36))
+    lease_until: Mapped[str | None] = mapped_column(String(40), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    __mapper_args__ = {"version_id_col": revision}
+    events: Mapped[list[dict]] = mapped_column(JSON)
     updated_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
@@ -420,6 +476,7 @@ class QueryRun(Base):
     scope_size: Mapped[int] = mapped_column(Integer)
     data_as_of: Mapped[str] = mapped_column(String(40))
     result_version: Mapped[str] = mapped_column(String(40))
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True)
     metric_receipt: Mapped[dict[str, int]] = mapped_column(JSON)
     source_refs: Mapped[list[dict[str, str | None]]] = mapped_column(JSON)
     created_at: Mapped[str] = mapped_column(String(40), default=now)

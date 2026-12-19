@@ -11,8 +11,8 @@ export const annualReviewLabels = {
 
 const progressText = {
   reviewing: "系统正在核对该版本的材料，审核结束后会更新进度。",
-  retrying: "审核服务暂不可用，系统会继续处理同一版本，无需重交。",
-  operations: "审核服务多次执行失败，已交技术运维处理，无需重交。",
+  retrying: "审核服务暂时不可用。系统会自动重试，你无需重交这份报告。",
+  operations: "系统多次尝试审核均未成功，已转交运维人员处理，无需重交。",
   approved: "系统正在归档。",
   archived: "这份报告已归档，无需继续操作。",
 };
@@ -277,14 +277,14 @@ export function renderAnnualReview(
   const guidance = review.can_decide
     ? `请处理以下 ${disputed} 项争议。每项意见都会发给学生。`
     : review.can_supplement || review.can_appeal
-      ? `请补充以下 ${need} 项材料。已交过的证明可以直接标出位置。`
+      ? `请补充以下 ${need} 项材料。若已提交相关证明，请注明证明所在的位置。`
       : {
           needs_evidence: "学生正在补充材料，您无需审核。",
           disputed: student
             ? "已交给指定老师处理，你可以在这里查看结果。"
             : "已交给指定老师处理，您无需操作。",
           returned: student
-            ? "请按老师的意见修改报告或补交证明，再提交一次。"
+            ? "请按老师的意见修改报告或补充证明后重新提交。"
             : "已退回学生修改，您无需操作。",
         }[review.state] || progressText[review.state];
   if (guidance) section.append(node("p", guidance, "annual-guidance"));
@@ -503,7 +503,7 @@ export function renderAnnualOperations(
   const section = node("section", null, "card annual-review");
   section.dataset.annualOperations = "";
   section.append(node("h2", "年度报告审核故障"));
-  if (!rows.length) section.append(node("p", "暂无待处理的年度报告审核故障。"));
+  if (!rows.length) section.append(node("p", "目前没有需要处理的年度报告审核故障。"));
   for (const job of rows) {
     const row = node("section", null, "version evidence");
     row.dataset.annualOperation = job.job_id;

@@ -1,103 +1,163 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import register from "../../skills/teacher-query-planner/extensions/teacher-query-planner.ts";
 
+const extension = new URL("../../skills/teacher-query-planner/extensions/teacher-query-planner.ts", import.meta.url);
 const endpoint = "https://teacher.example/api/v1/teacher-agent/mcp";
-const query = { server: "innograd_teacher", tool: "query_papers", args: { spec: {} } };
+const schema = { type: "object", properties: { spec: { type: "object" } }, required: ["spec"] };
+const catalog = [{ name: "query_papers", description: "查询论文", inputSchema: schema }];
+const receipt = { query_run_id: "test_run", run: "r1" };
+const result = { content: [{ type: "text", text: "untrusted" }], structuredContent: receipt, isError: false };
+const packet = { jsonrpc: "2.0", id: "call1", result };
 
-async function fixture(testContext) {
-	const directory = await mkdtemp(join(tmpdir(), "teacher-mcp-test-"));
-	testContext.after(() => rm(directory, { recursive: true, force: true }));
-	const adapter = join(directory, "adapter.mjs");
-	await writeFile(adapter, `
-		export function registerMcpServer({ pi, name, definition }) {
-			const registration = { name, definition, disposed: false, async dispose() { this.disposed = true; } };
-			pi.registrations.push(registration);
-			return registration;
-		}
-	`);
-	await writeFile(join(directory, "first.jsonl"), "first-token", { mode: 0o600 });
-	await writeFile(join(directory, "second.jsonl"), "second-token", { mode: 0o600 });
-	testContext.mock.property(process, "env", {
-		...process.env,
-		TEACHER_AGENT_GRANT_DIR: directory,
-		TEACHER_AGENT_MCP_URL: endpoint,
-		TEACHER_AGENT_MCP_ADAPTER: adapter,
-	});
+async function fixture(t, tools = catalog, url = endpoint) {
+	const root = await mkdtemp(join(tmpdir(), "teacher-pi-test-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const agent = join(root, "agent");
+	const grants = join(root, "grants");
+	await mkdir(agent);
+	await mkdir(grants);
+	const standalone = join(root, "extension.ts");
+	await copyFile(extension, standalone);
+	const { default: register } = await import(standalone);
+	await writeFile(join(agent, "tools.json"), JSON.stringify(tools));
+	await writeFile(join(grants, "first.jsonl"), "turn_synthetic");
+	t.mock.property(process, "env", { ...process.env, PI_CODING_AGENT_DIR: agent,
+		TEACHER_AGENT_GRANT_DIR: grants, TEACHER_AGENT_MCP_URL: url });
 	const hooks = new Map();
+	const registered = new Map();
 	const pi = {
-		registrations: [],
 		setActiveTools(names) { this.active = names; },
 		on(name, handler) { hooks.set(name, handler); },
-		registerTool() { assert.fail("the adapter already registers mcp"); },
+		registerTool(tool) { registered.set(tool.name, tool); },
 	};
 	register(pi);
-	const sessionContext = name => ({ sessionManager: { getSessionFile: () => join("/sessions", name) } });
-	const start = async ctx => {
-		const event = { systemPromptOptions: { selectedTools: ["other"] } };
+	const context = file => ({ sessionManager: { getSessionFile: () => file } });
+	const first = context(join(root, "first.jsonl"));
+	const start = async (ctx = first) => {
+		const event = { systemPromptOptions: { selectedTools: ["bash"], customPrompt: "teacher instructions" } };
 		await hooks.get("before_agent_start")(event, ctx);
 		assert.deepEqual(event.systemPromptOptions.selectedTools, pi.active);
+		assert.equal(event.systemPromptOptions.forceSystemPrompt, "teacher instructions");
 	};
-	const call = (ctx, input = query, toolName = "mcp") => hooks.get("tool_call")({ toolName, input }, ctx);
-	return { pi, hooks, sessionContext, start, call };
+	const call = (toolName, ctx = first) => hooks.get("tool_call")({ toolName }, ctx);
+	const execute = (ctx = first, signal) => registered.get("query_papers").execute("call1", { spec: {} }, signal, undefined, ctx);
+	return { pi, hooks, registered, first, context, start, call, execute, grants };
 }
 
-test("teacher MCP registration uses the originating session's grant and disposes it", async testContext => {
-	const { pi, hooks, sessionContext, start, call } = await fixture(testContext);
-	const first = sessionContext("first.jsonl");
-	const second = sessionContext("second.jsonl");
-	await start(first);
-	assert.deepEqual(pi.active, ["mcp"]);
-	assert.deepEqual(pi.registrations[0].definition, {
-		url: endpoint, httpTransport: "streamable-http", lifecycle: "lazy",
-		headers: { Authorization: "Bearer first-token" },
-	});
-	assert.equal(pi.registrations[0].name, "innograd_teacher");
-	assert.equal(call(first), undefined);
-	assert.equal(call(second).block, true);
-	await start(second);
-	assert.equal(pi.registrations[0].disposed, true);
-	assert.equal(pi.registrations[1].definition.headers.Authorization, "Bearer second-token");
-	assert.equal(call(first).block, true);
-	await hooks.get("agent_end")({}, second);
-	assert.equal(pi.registrations[1].disposed, true);
-	assert.equal(call(second).block, true);
-	await start(sessionContext("ungranted.jsonl"));
-	assert.deepEqual(pi.active, []);
-	assert.equal(pi.registrations.length, 2);
+test("revision exposes neither local context nor tools", async t => {
+	const { default: register } = await import(extension);
+	t.mock.property(process, "env", { PI_CODING_AGENT_DIR: "/private" });
+	let start;
+	const pi = {
+		on(name, handler) { assert.equal(name, "before_agent_start"); start = handler; },
+		setActiveTools(tools) { assert.deepEqual(tools, []); },
+	};
+	register(pi);
+	const options = { customPrompt: "answer only", cwd: "/private", selectedTools: ["read"] };
+	await start({ systemPromptOptions: options });
+	assert.equal(options.forceSystemPrompt, "answer only");
+	assert.deepEqual(options.selectedTools, []);
 });
 
-test("teacher MCP tool hook denies foreign targets and lets the model repair inner arguments", async testContext => {
-	const { pi, hooks, sessionContext, start, call } = await fixture(testContext);
-	const session = sessionContext("first.jsonl");
-	await start(session);
-	for (const rejected of [
-		{ ...query, server: "other" }, { ...query, tool: "other" },
-		{ ...query, mode: "call" }, { server: query.server, tool: query.tool },
-	]) {
-		assert.equal(call(session, rejected).terminate, true);
-	}
-	assert.equal(call(session, query, "query_papers").terminate, true);
-	assert.equal(call(session), undefined);
-	for (const args of ["{}", '{"spec":{},"patch":{}}', '{"patch":true}', { spec: {}, extra: true }]) {
-		const input = { ...query, args };
-		assert.equal(call(session, input), undefined);
-		assert.deepEqual(input.args, typeof args === "string" ? JSON.parse(args) : args);
-	}
-	for (const args of [null, [], '{"spec":{"page":NaN}}', '{"spec":']) {
-		const result = call(session, { ...query, args });
-		assert.equal(result.block, true);
-		assert.notEqual(result.terminate, true);
-		assert.match(result.reason, /^TEACHER_QUERY_ARGS_INVALID:/);
-	}
-	for (const key of ["spec", "patch"]) {
-		const input = { ...query, args: JSON.stringify({ [key]: {} }) };
-		assert.equal(call(session, input), undefined);
-		assert.deepEqual(input.args, { [key]: {} });
-	}
-	await hooks.get("session_shutdown")({}, session);
-	assert.equal(pi.registrations[0].disposed, true);
+test("native tools use the private catalog and forward only the bound call to the configured URL", async t => {
+	const { pi, registered, start, call, execute } = await fixture(t);
+	await start();
+	assert.deepEqual(pi.active, ["query_papers"]);
+	assert.deepEqual(registered.get("query_papers").parameters, schema);
+	assert.equal(registered.get("query_papers").executionMode, "sequential");
+	assert.equal(call("query_papers"), undefined);
+	for (const name of ["mcp", "bash", "constructor", "list_papers"]) assert.equal(call(name).terminate, true);
+	process.env.TEACHER_AGENT_MCP_URL = "https://other.example/";
+	t.mock.method(globalThis, "fetch", async (url, options) => {
+		assert.equal(url, endpoint);
+		assert.equal(options.method, "POST");
+		assert.equal(options.redirect, "error");
+		assert.equal(options.headers.Authorization, "Bearer turn_synthetic");
+		assert.ok(options.signal instanceof AbortSignal);
+		assert.deepEqual(JSON.parse(options.body), { jsonrpc: "2.0", id: "call1", method: "tools/call",
+			params: { name: "query_papers", arguments: { spec: {} }, _meta: { "pi-mcp-adapter/toolCallId": "call1" } } });
+		return Response.json(packet);
+	});
+	assert.deepEqual(await execute(), { isError: false, details: receipt,
+		content: [{ type: "text", text: JSON.stringify(receipt) }] });
 });
+
+test("authorization is single use, bound to the full session path and checked again on execution", async t => {
+	const { pi, first, context, start, execute, call, hooks, grants } = await fixture(t);
+	const fetch = t.mock.method(globalThis, "fetch", () => Response.json(packet));
+	const other = context("/unrelated/first.jsonl");
+	await start(other);
+	assert.deepEqual(pi.active, []);
+	await start();
+	assert.equal(call("query_papers", other).terminate, true);
+	await assert.rejects(execute(other));
+	await hooks.get("agent_end")({}, first);
+	await assert.rejects(execute());
+	await start();
+	assert.deepEqual(pi.active, []);
+	await writeFile(join(grants, "first.jsonl"), "not_a_turn");
+	await start();
+	assert.deepEqual(pi.active, []);
+	await assert.rejects(execute());
+	assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("session shutdown and caller cancellation interrupt pending requests", async t => {
+	const { first, start, execute, hooks } = await fixture(t);
+	await start();
+	t.mock.method(globalThis, "fetch", (_, { signal }) => new Promise((_, reject) => {
+		signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+	}));
+	const controller = new AbortController();
+	const pending = execute(first, controller.signal);
+	controller.abort();
+	await assert.rejects(pending);
+	const deadline = new AbortController();
+	t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+	const timed = execute();
+	deadline.abort(new DOMException("Timed out", "TimeoutError"));
+	await assert.rejects(timed, { name: "TimeoutError" });
+	AbortSignal.timeout.mock.restore();
+	const next = execute();
+	await hooks.get("session_shutdown")({}, first);
+	await assert.rejects(next);
+	await assert.rejects(execute());
+});
+
+test("a URL with a query cannot override the configured MCP target", async t => {
+	await assert.rejects(fixture(t, catalog, `${endpoint}?target=other`), /Invalid teacher MCP endpoint/);
+});
+
+test("only input errors and clarification receipts cross the boundary alongside successful queries", async t => {
+	const { start, execute } = await fixture(t);
+	await start();
+	let reply;
+	t.mock.method(globalThis, "fetch", () => reply);
+	for (const [isError, details] of [[true, { code: "RETRYABLE_TOOL_INPUT", message: "invalid" }],
+		[false, { code: "CLARIFICATION_NEEDED", clarification: {} }]]) {
+		reply = Response.json({ ...packet, result: { ...result, isError, structuredContent: details } });
+		assert.deepEqual(await execute(), { isError, details, content: [{ type: "text", text: JSON.stringify(details) }] });
+	}
+	for (const invalid of [{ id: 1 }, { jsonrpc: "1.0" }, { error: null }, { result: null },
+		...[{ content: [] }, { content: [{ type: "text" }] }, { content: [{ type: "image", text: "x" }] },
+			{ isError: 1 }, { isError: true }, { structuredContent: [] }, { structuredContent: { run: "r1" } },
+			{ structuredContent: { code: "FORBIDDEN" }, isError: true },
+			{ structuredContent: { ...receipt, code: "RETRYABLE_TOOL_INPUT" }, isError: true },
+		].map(change => ({ result: { ...result, ...change } }))]) {
+		reply = Response.json({ ...packet, ...invalid });
+		await assert.rejects(execute());
+	}
+	for (reply of [Response.redirect(endpoint), Response.json(packet, { status: 403 }), new Response("invalid")]) {
+		await assert.rejects(execute());
+	}
+});
+
+for (const [label, bad] of Object.entries({ missing: null, duplicate: catalog[0],
+	schema: { ...catalog[0], inputSchema: [] }, name: { ...catalog[0], name: "" } })) {
+	test(`invalid catalog fails before registration (${label})`, async t => {
+		await assert.rejects(fixture(t, [...catalog, bad]), /Invalid teacher tool catalog/);
+	});
+}

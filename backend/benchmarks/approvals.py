@@ -28,7 +28,7 @@ def run(backend, repetitions, batch_size):
     from sqlalchemy import event, select
 
     os.environ.update(
-        AI_MODE="rules", REVIEW_WORKFLOW="manual", TEACHER_AGENT_MODE="rules"
+        AI_MODE="rules", REVIEW_WORKFLOW="manual"
     )
     with tempfile.TemporaryDirectory() as folder:
         os.chdir(folder)

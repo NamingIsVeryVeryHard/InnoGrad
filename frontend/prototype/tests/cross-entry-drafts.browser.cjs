@@ -21,7 +21,7 @@ before(
         ".venv",
         process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
       );
-    server = spawn(python, ["tests/assessment_browser_server.py"], {
+    server = spawn(python, [path.join(__dirname, "cross_entry_server.py")], {
       cwd: backend,
       stdio: ["ignore", "pipe", "inherit"],
     });
@@ -89,7 +89,9 @@ async function login(t, username, entry = "/prototype/") {
   await form.locator("input[type=password]").fill(credentials[username]);
   await form.locator("button").click();
   await page
-    .locator(entry === "/" ? "#identity button" : ".campus-masthead")
+    .locator(
+      entry === "/" ? '#identity button:has-text("退出")' : ".campus-masthead",
+    )
     .waitFor();
   return page;
 }
@@ -320,7 +322,11 @@ for (const spec of [
         () => form.locator("[value=submit]").click(),
         202,
       );
-      await page.locator("#dialog").waitFor({ state: "hidden" });
+      const receipt = page.locator("#dialog");
+      await form.waitFor({ state: "hidden" });
+      await receipt.getByText(/已正式提交 V1/).waitFor();
+      await receipt.getByLabel("关闭", { exact: true }).click();
+      await receipt.waitFor({ state: "hidden" });
       const submitted = await record(page, id);
       assert.equal(submitted.status, "pending_review");
       assert.equal(submitted.versions.length, 1);
@@ -340,11 +346,16 @@ for (const spec of [
       assert.deepEqual(await download.body(), await readFile(attachment));
 
       const teacher = await login(t, "teacher", "/");
-      const panel = teacher.getByRole("dialog", { name: "InnoGrad Agent 对话" });
+      const panel = teacher.getByRole("dialog", {
+        name: "InnoGrad Agent 对话",
+      });
       const openChat = () =>
         teacher.getByRole("button", { name: "打开 Agent 助手" }).click();
       await openChat();
-      const query = spec.kind === "research_project" ? "查看待审核科研项目" : "查看待审核软著";
+      const query =
+        spec.kind === "research_project"
+          ? "查看待审核科研项目"
+          : "查看待审核软著";
       await panel.getByLabel("你的问题").fill(query);
       const response = await write(
         teacher,
@@ -355,11 +366,24 @@ for (const spec of [
       );
       assert.equal(response.result.applied_query.domain, spec.kind);
       assert.equal(response.result.sources[0].files[0].file_id, fileId);
-      const card = panel.locator(".paper-item").filter({ hasText: spec.fields[spec.name] });
-      await card.waitFor({ timeout: 5000 });
+      const table = panel.locator('[data-component="DataTable"]');
+      const source = panel
+        .getByLabel("材料来源", { exact: true })
+        .getByRole("button")
+        .filter({ hasText: spec.fields[spec.name] });
+      const verifyResults = async () => {
+        await table
+          .getByText(spec.fields[spec.name], { exact: true })
+          .waitFor({ timeout: 5000 });
+        await source.click({ timeout: 5000 });
+        await teacher
+          .locator(`#detail a[href="/api/v1/files/${fileId}/download"]`)
+          .waitFor({ timeout: 5000 });
+      };
+      await verifyResults();
       await teacher.reload();
       await openChat();
-      await card.waitFor({ timeout: 5000 });
+      await verifyResults();
       await teacher.keyboard.press("Escape");
       await openFromRoot(teacher, spec.fields[spec.name]);
       await teacher

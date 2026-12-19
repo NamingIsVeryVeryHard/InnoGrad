@@ -3,13 +3,13 @@ from pathlib import Path
 
 import pytest
 
+from app.teacher_agent.answer import parse_answer, validate_bindings
 from app.teacher_agent.contract import (
-    BreakdownRow, PaperQuerySpec, PaperTimeRange, PlannerInvalidOutputError, ResourceNotFoundError,
-    ResultEnvelope, RetryableToolInputError, TeacherAgentError,
+    BreakdownRow, PaperQuerySpec, PlannerInvalidOutputError, ResourceNotFoundError,
+    ResultEnvelope, RetryableToolInputError, ScholarshipQuerySpec, TeacherAgentError,
 )
 from app.teacher_agent.privacy import (
-    agent_clarification_subjects, agent_tool_view, prepare_agent_question, prepare_question,
-    render_agent_analysis, render_agent_response,
+    agent_tool_view, has_free_text, planner_view, prepare_question,
     resolve_agent_spec, student_ids,
 )
 
@@ -25,20 +25,46 @@ def portrait():
     return ResultEnvelope.model_validate(json.loads(FIXTURES.read_text())["mocks"]["student_portrait_trace"])
 
 
-def test_school_question_preserves_prose_and_legacy_planner_keeps_its_boundary():
+def test_scholarship_context_removes_free_text_and_keeps_explicit_null(portrait):
+    spec = ScholarshipQuerySpec(source="applications", application_filters={
+        "title": "学生姓名", "grade": "自定义年级", "degree": None,
+    })
+    assert has_free_text(spec)
+    view = planner_view(spec)
+    assert view.model_dump()["application_filters"] == {"degree": None}
+    assert not has_free_text(view)
+    scope = agent_tool_view(portrait.model_copy(update={"applied_query": spec}))["applied_query"]
+    assert scope["application_filters"] == {"degree": None}
+    assert set(scope["application_filter_fields"]) == {"title", "grade", "degree"}
+    assert "学生姓名" not in str(scope) and "自定义年级" not in str(scope)
+
+
+def test_scholarship_context_preserves_only_typed_years():
+    spec = ScholarshipQuerySpec(source="applications", application_filters={
+        "period": "2026-2027", "grade": "2023级", "title": "个人信息",
+    })
+    view = planner_view(spec)
+    assert view.model_dump()["application_filters"] == {"period": "2026-2027", "grade": "2023级"}
+    assert not has_free_text(view)
+    private = ScholarshipQuerySpec(source="applications", application_filters={"period": "学生姓名", "grade": None})
+    assert planner_view(private).model_dump()["application_filters"] == {"grade": None}
+
+
+def test_prepare_question_preserves_prose_and_redacts_roster_names():
     question = "李四：你觉得投稿前后的研究节奏有什么变化？\n请结合导师反馈。"
-    assert prepare_agent_question(f" {question} ", ROSTER) == (question, ["id-a"])
-    assert prepare_question(question, ROSTER) == (None, ["id-a"])
+    assert prepare_question(question, ROSTER) == (question.replace("李四", "指定学生"), ["id-a"])
     assert prepare_question("查看李四的论文", ROSTER) == ("查看指定学生的论文", ["id-a"])
-    assert prepare_agent_question(" \t", ROSTER) == (None, [])
+    assert prepare_question(" \t", ROSTER) == (None, [])
 
 
-def test_same_name_requires_an_unambiguous_teacher_selection():
+def test_same_name_selectors_can_be_disambiguated_by_number_or_id():
     students = [*ROSTER, Student("id-c", "李四", "C300")]
-    assert agent_clarification_subjects("查看李四的论文", students) == ["id-a", "id-c"]
-    assert agent_clarification_subjects("查看李四 C300 的论文", students) == []
-    assert agent_clarification_subjects("对比李四和王宁", students) == ["id-a", "id-c"]
-    assert agent_clarification_subjects("查看 id-c 的论文", students) == []
+    name = {"field": "student_name", "value": "李四"}
+    spec = PaperQuerySpec(filters=[name])
+    assert student_ids(resolve_agent_spec(spec, [], students)) == ["id-a", "id-c"]
+    for field, value in (("student_number", "C300"), ("student_id", "id-c")):
+        spec = PaperQuerySpec(filters=[name, {"field": field, "value": value}])
+        assert student_ids(resolve_agent_spec(spec, [], students)) == ["id-c"]
 
 
 @pytest.mark.parametrize(("field", "value"), [
@@ -53,7 +79,7 @@ def test_authorized_selectors_preserve_query_filters(field, value):
 
 
 def test_named_student_and_group_can_be_compared_in_one_turn():
-    _, selected = prepare_agent_question("李四与全组的表现有何差异？", ROSTER)
+    selected = ["id-a"]
     group = PaperQuerySpec(filters=[{"field": "degree", "value": "博士"}])
     assert resolve_agent_spec(group, selected, ROSTER) == group
     for field, value in (("student_id", "id-b"), ("student_name", ROSTER[1].name), ("student_number", "B200")):
@@ -105,7 +131,7 @@ def test_sentinel_cannot_discard_other_subject_selectors():
 
 def test_view_is_stable_between_preview_and_materialized_turn(portrait):
     view = agent_tool_view(portrait)
-    assert set(view) == {"query_run_id", "metrics", "breakdown", "items", "portrait"}
+    assert set(view) == {"query_run_id", "applied_query", "metrics", "breakdown", "items", "portrait", "pagination"}
     assert view["portrait"]["student_id"] == portrait.portrait.student_id
     assert view["items"][0]["student_name"] == portrait.items[0].student_name
     assert view["metrics"] == {card.key: card.value for card in portrait.summary.metrics}
@@ -116,6 +142,22 @@ def test_view_is_stable_between_preview_and_materialized_turn(portrait):
     assert agent_tool_view(stored) == view
     changed = stored.model_copy(update={"portrait": portrait.portrait.model_copy(update={"major": "新专业"})})
     assert agent_tool_view(changed) != view
+
+
+def test_receipt_shows_applied_fields_without_private_values(portrait):
+    spec = PaperQuerySpec(filters=[
+        {"field": "student_id", "value": "private-id"}, {"field": "major", "value": "private-major"},
+        {"field": "year", "value": "private-grade"}, {"field": "degree", "value": "博士"},
+    ])
+    scope = agent_tool_view(portrait.model_copy(update={"applied_query": spec}))["applied_query"]
+    assert scope["basis"] == "current_effective_archives"
+    assert scope["time_range"] is None
+    assert scope["filters"] == [
+        {"field": "student_id", "operator": "eq", "value": "selected-student"},
+        {"field": "major", "operator": "eq"}, {"field": "grade", "operator": "eq"},
+        {"field": "degree", "operator": "eq", "value": "博士"},
+    ]
+    assert "private-" not in str(scope)
 
 
 def test_aggregate_view_suppresses_detail_and_ui_metadata(portrait):
@@ -129,81 +171,72 @@ def test_aggregate_view_suppresses_detail_and_ui_metadata(portrait):
         agent_tool_view(ResultEnvelope(status="clarification_needed", clarification={"message": "请选择学生"}))
 
 
-def test_render_uses_real_counts_and_allows_queried_years_and_names(portrait):
-    spec = portrait.applied_query.model_copy(update={"time_range": PaperTimeRange(
-        date_from="2025-09-01", date_to="2026-07-01")})
-    panel = portrait.portrait.model_copy(update={"student_name": "李四"})
-    result = portrait.model_copy(update={"query_run_id": "r1", "applied_query": spec, "portrait": panel})
-    count = agent_tool_view(result)["metrics"]["paper_record_count"]
-    text = "2025年/2026年，李四的论文记录为 [r1:paper_record_count]。建议结合投稿节奏进一步分析。"
-    assert render_agent_analysis(text, [result]) == text.replace("[r1:paper_record_count]", f"{count} [r1]")
-    followup = "2025 年度（沿用上一个年度）已发表的论文共 [r1:paper_published_record_count] 篇。"
-    published = agent_tool_view(result)["metrics"]["paper_published_record_count"]
-    assert render_agent_response(followup, [result]) == (
-        f"2025 年度（沿用上一个年度）已发表的论文共 {published} [r1] 篇。", None)
-
-
-@pytest.mark.parametrize("text", [
-    "缺少引用", "[r1:invented_count]", "[unrelated:paper_record_count]", "参见 [S1] [r1]",
-    "论文共 [r1:paper_record_count] 篇（5 篇）。",
-    "涉及三十二人 [r1]", "共两篇 [r1]", "共５篇 [r1]", "2022年 [r1]",
-    "共 ２.５％ [r1]", "three papers [r1]", "See paper_fake_count [r1]", "记录数为零 [r1]",
-])
-def test_render_rejects_unverified_quantities_and_references(portrait, text):
-    with pytest.raises(PlannerInvalidOutputError):
-        render_agent_analysis(text, [portrait.model_copy(update={"query_run_id": "r1"})])
-
-
-def test_partial_analysis_preserves_six_metric_references_and_separates_notice(portrait):
-    results = [portrait.model_copy(update={"query_run_id": run}) for run in ("before", "after")]
-    claims = [
-        f"{label}的{period}记录为 [{run}:{metric}]。"
-        for label, metric in (("投稿", "paper_submitted_record_count"), ("录用", "paper_accepted_record_count"),
-                              ("发表", "paper_published_record_count"))
-        for period, run in (("本期", "after"), ("上期", "before"))
+def test_layout_rejects_unavailable_portrait_sources_and_row_fields(portrait):
+    literal = "仅即时回答可见的 2026 年解读"
+    fact = {"type": "Fact", "run": "r1", "metric": "paper_record_count"}
+    nodes = [
+        {"component": "Portrait", "run": "r1"},
+        {"component": "Evidence", "run": "r1"},
+        {"component": "Drilldown", "run": "r1", "metric": "paper_record_count"},
+        {"component": "DataTable", "run": "r1", "fields": ["student_name", "title"]},
     ]
-    samples = ["按 status_date 归属年度。", *claims[:2], "已按自然年各查一次；",
-               *claims[2:4], "3 条均为 submitted。", *claims[4:]]
-    answer, notice = render_agent_response("\n".join(samples), results)
-    assert answer.splitlines() == [render_agent_analysis(claim, results) for claim in claims]
-    assert notice == "部分分析未能核实，请以结果卡为准。"
+    answer = parse_answer(json.dumps({
+        "blocks": [{"type": kind, "text": literal, "runs": ["r1"]} for kind in ("Text", "Inference")] + [fact],
+        "surfaces": [{"component": "Section", "text": literal, "children": [
+            {"component": "Accordion", "text": literal, "children": [
+                {"component": kind, "text": literal} for kind in ("Heading", "Text", "Followup")
+            ]}, *nodes,
+        ]}],
+    }), [portrait])
+    assert answer.blocks[0].text == answer.blocks[1].text == literal
+    for missing in [{"portrait": None}, {"sources": []}, {"items": []}]:
+        with pytest.raises(ValueError):
+            validate_bindings(answer, [portrait.model_copy(update=missing)])
 
 
-def test_valid_model_sentences_keep_layout_and_have_no_notice(portrait):
-    result = portrait.model_copy(update={"query_run_id": "r1"})
-    text = "- 论文记录为 [r1:paper_record_count]。\n\n- 可结合投稿节奏分析。 [r1]"
-    assert render_agent_response(text, [result]) == (render_agent_analysis(text, [result]), None)
-
-
-@pytest.mark.parametrize("text", [
-    "", "3 条均为 submitted。 [r1]", "[r1]", "结论尚待核实。\n[r1]",
-    "包含两篇 [r1]。另一项为 [r1:unknown]。", "按 status_date 归属年度。已按自然年各查一次。",
+@pytest.mark.parametrize("field", [
+    "authors", "links", "source_ids", "student.name", "not_a_field", "student_id", "submission_id",
+    "version_id", "archive_id", "external_article_key", "article_url",
 ])
-def test_all_invalid_returns_only_a_backend_notice(portrait, text):
-    result = portrait.model_copy(update={"query_run_id": "r1"})
-    assert render_agent_response(text, [result]) == (None, "本次分析未能核实，请以结果卡为准。")
+def test_table_cannot_fetch_nested_or_unknown_values(portrait, field):
+    with pytest.raises(ValueError):
+        parse_answer(json.dumps({"surfaces": [{"component": "DataTable", "run": "r1", "fields": [field]}]}), [portrait])
 
 
-def test_status_date_requires_same_sentence_source_with_matching_query_field(portrait):
-    period = PaperTimeRange(date_from="2025-01-01", date_to="2025-12-31")
-    def run(ident, field):
-        spec = PaperQuerySpec(time_range=period.model_copy(update={"field": field}))
-        return portrait.model_copy(update={"query_run_id": ident, "applied_query": spec})
-
-    results = [run("r1", "status_date"), run("r2", "submission_date")]
-    valid = "按 `status_date` 归属年度 [r1]。"
-    assert render_agent_response(valid, results) == (valid, None)
-    for invalid in ("按 status_date 归属年度 [r2]。", "按 status_date 归属年度 [r1] [r2]。",
-                    "按 latest_status_date 归属年度 [r1]。", "按 status_date 归属年度。"):
-        assert render_agent_response(valid + invalid, results) == (valid, "部分分析未能核实，请以结果卡为准。")
+@pytest.mark.parametrize("kind", ["answer", "clarification", "unsupported"])
+def test_answer_parser_preserves_literal_text(kind):
+    text = "2026 年 12 条记录？[r9]\\n需要核实。"
+    answer = parse_answer(json.dumps({"kind": kind, "blocks": [{"type": "Text", "text": text}]}), [])
+    assert answer.blocks[0].text == text
 
 
-def test_literal_count_requires_adjacent_correct_run_metric_value_and_unit(portrait):
-    result = portrait.model_copy(update={"query_run_id": "r1"})
-    count = agent_tool_view(result)["metrics"]["paper_record_count"]
-    ref = "[r1:paper_record_count]"
-    valid = f"共 {count} 篇 {ref}。"
-    assert render_agent_response(valid, [result]) == (f"共 {count} 篇 [r1]。", None)
-    for invalid in (f"共 {count} 篇 [r1]。", f"共 {count + 1} 篇 {ref}。", f"共 {count} 人 {ref}。",
-                    f"{count} 条均为 submitted {ref}。", f"共 {count} 篇 [unknown:paper_record_count]。"):
-        assert render_agent_response(invalid, [result])[0] is None
+@pytest.mark.parametrize("payload", [
+    '{"private-marker":true}', '{"kind":"private-marker"}', '{"blocks":[{"type":"private-marker"}]}',
+    json.dumps({"blocks": [{"type": "Text", "text": "private-marker\x00"}]}),
+    '{"blocks":[{"type":"Text","text":"private-marker","runs":["r9"]}]}',
+    '{"kind":"answer","kind":"answer","blocks":[{"type":"Text","text":"private-marker"}]}',
+    '{"surfaces":[{"component":"Metric","run":"r1","metric":"private-marker"}]}',
+])
+def test_error_feedback_does_not_echo_untrusted_text(payload):
+    with pytest.raises(ValueError) as caught:
+        parse_answer(payload, [])
+    assert "private-marker" not in str(caught.value)
+
+
+def test_repair_feedback_locates_nested_errors_without_echoing_extra_keys():
+    node = {"component": "Metric", "metric": "paper_record_count", "run": "r1", "private-marker": 99}
+    payload = {"surfaces": [{"component": "Grid", "children": [node]}]}
+    with pytest.raises(ValueError) as caught:
+        parse_answer(json.dumps(payload), [])
+    message = str(caught.value)
+    assert "answer.surfaces[0](Grid).children[0](Metric).<unknown>" in message
+    assert "extra_forbidden" in message and "component, run, metric" in message
+    assert "private-marker" not in message and "99" not in message
+
+
+def test_repair_feedback_names_known_fields_and_list_index():
+    payload = {"blocks": [{"type": "Text", "text": "test", "runs": ["r1", "private-marker"]}]}
+    with pytest.raises(ValueError) as caught:
+        parse_answer(json.dumps(payload), [])
+    assert "answer.blocks[0](Text).runs[1]" in str(caught.value)
+    assert "private-marker" not in str(caught.value)

@@ -1,16 +1,18 @@
 # 将 InnoGrad 教师成果查询接入 DSH
 
+本文适用于独立 DSH 客户端。主站内置的 DSH 由 InnoGrad 启动，使用每轮授权和 A2UI。主站部署请按 [Agent 接入与联调](Agent接入与联调.md)操作。
+
 配置 DeepSeek Harness（DSH）后，教师可以查询指导学生的论文、软件著作权、科研项目、竞赛与获奖、学术交流和奖学金申请。论文和奖学金申请支持分组统计，教师也可以查看学生画像。
 
-当前接入使用 MCP Streamable HTTP。DSH 只需要 InnoGrad MCP 地址和当前教师的 Bearer token。对话记录由 DSH 保存，InnoGrad 每次查询都会重新校验登录状态和教师权限。
+独立客户端使用 MCP Streamable HTTP。DSH 只需要 InnoGrad MCP 地址和当前教师的 Bearer token。对话记录由 DSH 保存，InnoGrad 每次查询都会重新校验登录状态和教师权限。
 
-论文查询使用以下三个工具。其余四类成果分别使用对应的列表工具。
+论文查询可用通用工具 `query_papers`，也可用以下三个专用工具。其余四类成果分别使用对应的列表工具。
 
 - `summarize_papers` 用于统计论文记录数、学生数和分组结果。
 - `list_papers` 用于分页列出论文记录或去重学生。
 - `get_student_portrait` 用于查看单个学生的画像和论文原件。
 
-DSH 当前显示文字、Markdown 表格和原件链接。后端返回的分组结果已经包含下一次查询所需的筛选条件，但当前 DSH 通用 MCP 客户端不会把这些条件显示成按钮。因此，教师不能点击统计分组直接查看对应论文。要实现这个交互，需要 DSH 提供自定义结果卡或前端扩展。
+独立 DSH 客户端显示文字、Markdown 表格和原件链接。后端返回的分组结果已经包含下一次查询所需的筛选条件，但当前 DSH 通用 MCP 客户端不会把这些条件显示成按钮。因此，教师不能点击统计分组直接查看对应论文。要实现这个交互，需要 DSH 提供自定义结果卡或前端扩展。
 
 ## 准备连接信息
 
@@ -77,6 +79,7 @@ dsh web --patch ./innograd-mcp.patch.yml
 
 启动后，在 DSH 的 MCP 工具列表中确认出现以下工具。
 
+- `query_papers`
 - `summarize_papers`
 - `list_papers`
 - `get_student_portrait`
@@ -87,7 +90,7 @@ dsh web --patch ./innograd-mcp.patch.yml
 - `summarize_scholarships`
 - `list_scholarships`
 
-如果工具列表中只有 `query_papers`，说明服务端返回了 Pi 的工具清单。检查 DSH 的 patch 配置，确认请求带有当前教师的 Bearer token。
+Pi 与 DSH 共用这份工具清单。Pi 使用单轮授权，DSH 用教师登录凭据。查看清单不代表已获数据权限。每次调用都要提供完整条件。比如 `query_papers` 接收 `{"spec":{"operation":"aggregate","group_by":["degree"]}}`。追问时由智能体决定保留哪些条件，服务端不沿用上一次查询。
 
 ## 验证统计和追问
 
@@ -244,7 +247,7 @@ DSH 应调用 `list_papers`，并保留年份和学位条件。
 
 | 现象 | 处理 |
 | --- | --- |
-| 工具列表中只有 `query_papers` | 检查 DSH 是否使用 `/api/v1/teacher-agent/mcp`，并确认请求带有当前教师的 Bearer token。 |
+| 工具列表不完整 | 核对后端版本和 `/api/v1/teacher-agent/mcp` 地址，重新加载客户端工具清单。 |
 | 返回 `401` | 重新登录 InnoGrad，更新 `INNOGRAD_TEACHER_TOKEN`，然后重启 DSH。 |
 | 返回 `403` | 确认 token 对应的账号角色是教师或管理教师。 |
 | 追问没有保留年份或学位 | 查看 `tools/call` 的 `arguments`。DSH 每次调用都必须传入完整筛选条件。 |

@@ -6,10 +6,12 @@ import os
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Any, cast
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.orm import Session
 
 from .access import can_read
 from .assessments.rules import ASSESSMENT_KINDS
@@ -17,6 +19,7 @@ from .db import (
     AIJob,
     Archive,
     AssessmentReview,
+    AttachmentAnalysis,
     ExportJob,
     File,
     Outbox,
@@ -27,8 +30,9 @@ from .db import (
     now,
 )
 from .model_client.innoagent import InnoAgentError
-from .submissions.review import Check, analyze
+from .model_client.requests import NATIVE_REVIEW_MODES
 from .submissions import annual, commands
+from .submissions.review import CACHED_BLOCKS_KEY, Check, analyze
 
 
 def process_exports(factory, limit=20):
@@ -110,6 +114,58 @@ def process_exports(factory, limit=20):
     return count
 
 
+def _fail_expired_jobs(session: Session) -> None:
+    expired_ids = list(
+        session.scalars(
+            update(AIJob)
+            .where(
+                AIJob.status == "running",
+                AIJob.lease_until < now(),
+                AIJob.attempts >= annual.MAX_ATTEMPTS,
+            )
+            .values(
+                status="failed",
+                error="执行中断超过恢复上限",
+                execution_token=None,
+                lease_until=None,
+                finished_at=now(),
+            )
+            .returning(AIJob.id)
+        )
+    )
+    for expired_id in expired_ids:
+        expired_job = session.get(AIJob, expired_id)
+        if expired_job is not None:
+            commands.apply_auto_decision(session, expired_job)
+
+
+class _PackFile(BaseModel):
+    id: str = Field(min_length=1)
+
+
+class _PackFiles(BaseModel):
+    files: list[_PackFile] = Field(default_factory=list)
+
+
+def _load_reusable_blocks(
+    session: Session, pack: Any
+) -> dict[str, list[dict[str, object]]]:
+    try:
+        file_ids = [item.id for item in _PackFiles.model_validate(pack).files]
+    except ValidationError:
+        return {}
+    if not file_ids:
+        return {}
+    rows = session.scalars(
+        select(AttachmentAnalysis).where(
+            AttachmentAnalysis.file_id.in_(file_ids),
+            AttachmentAnalysis.status == "ready",
+            AttachmentAnalysis.error.is_(None),
+        )
+    ).all()
+    return {row.file_id: list(row.blocks) for row in rows if row.blocks}
+
+
 def run_ai(factory, root=None, processor=None):
     """One attempt outside DB transaction. Expired leases recover, fenced writes reject late workers."""
     root = root or os.getenv("FILE_ROOT", "runtime/files")
@@ -125,21 +181,7 @@ def run_ai(factory, root=None, processor=None):
             .limit(1)
         )
         if not job:
-            session.execute(
-                update(AIJob)
-                .where(
-                    AIJob.status == "running",
-                    AIJob.lease_until < now(),
-                    AIJob.attempts >= annual.MAX_ATTEMPTS,
-                )
-                .values(
-                    status="failed",
-                    error="执行中断超过恢复上限",
-                    execution_token=None,
-                    lease_until=None,
-                    finished_at=now(),
-                )
-            )
+            _fail_expired_jobs(cast(Session, session))
             return False
         is_assessment = (
             job.input_pack.get("snapshot", {}).get("requirements", {}).get("kind")
@@ -165,9 +207,14 @@ def run_ai(factory, root=None, processor=None):
         sub = session.get(Submission, job.submission_id)
         is_annual = sub is not None and annual.enabled(sub, pack["snapshot"], job)
         if sub and (
-            is_annual or config.get("mode") == "innoagent" and not is_assessment
+            is_annual or config.get("mode") in NATIVE_REVIEW_MODES and not is_assessment
         ):
             pack = {**pack, "kind": sub.kind}
+        parsed_blocks = (
+            _load_reusable_blocks(cast(Session, session), pack)
+            if processor is None and not is_annual and not is_assessment
+            else None
+        )
     started = time.monotonic()
     phases = []
     partial = {}
@@ -205,7 +252,10 @@ def run_ai(factory, root=None, processor=None):
         progress("parsing")
         if processor is None:
             result = analyze(
-                pack, config, root, progress=progress if is_assessment else None
+                {**pack, CACHED_BLOCKS_KEY: parsed_blocks} if parsed_blocks else pack,
+                config,
+                root,
+                progress=progress if is_assessment else None,
             )
         else:
             result = processor(pack, config, root)
@@ -232,7 +282,7 @@ def run_ai(factory, root=None, processor=None):
             reason = str(exc)
         elif isinstance(exc, httpx.HTTPStatusError):
             reason = f"模型服务拒绝请求（HTTP {exc.response.status_code}）"
-        elif isinstance(exc, httpx.TimeoutException):
+        elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
             reason = "等待模型服务响应超时"
         elif isinstance(exc, httpx.TransportError):
             reason = "无法连接模型服务或连接中断"
@@ -308,7 +358,10 @@ def drain(factory, limit=100):
 
 
 def main():
+    from threading import Thread
+
     from .model_client.settings import load_model_settings
+    from .submissions.attachment_analysis import run_analysis
 
     load_model_settings()
     parser = argparse.ArgumentParser()
@@ -317,6 +370,19 @@ def main():
     _, factory = connect()
     import logging
 
+    def analyze_drafts() -> None:
+        while True:
+            try:
+                if run_analysis(factory):
+                    continue
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Draft attachment analysis failed"
+                )
+            time.sleep(1)
+
+    if not args.once:
+        Thread(target=analyze_drafts, daemon=True).start()
     while True:
         processed = 0
         for name, handler in [
@@ -337,6 +403,7 @@ def main():
         with factory.begin() as session:
             session.merge(WorkerHeartbeat(id="main", last_seen=now()))
         if args.once:
+            processed += int(run_analysis(factory))
             print(f"Processed {processed} jobs/events")
             return
         time.sleep(1)

@@ -169,6 +169,10 @@ export function renderResearchProjectFields(form, files, esc) {
   const roleDetailReq = roleVal === "other" ? "required" : "";
   return [
     `<label class="full">项目或课题名称<input name="project_name" value="${esc(form.project_name || form.title || "")}" required maxlength="200" placeholder="请输入项目或课题全称"></label>`,
+    `<label>项目编号（选填）<input name="project_number" value="${esc(form.project_number || "")}" maxlength="100" placeholder="如 6237xxxx"></label>`,
+    `<label>批准机构（选填）<input name="approving_institution" value="${esc(form.approving_institution || "")}" maxlength="200" placeholder="如 国家自然科学基金委员会"></label>`,
+    `<label>项目开始日期（选填）<input name="project_start_date" type="date" value="${esc(form.project_start_date || "")}"></label>`,
+    `<label>项目结束日期（选填）<input name="project_end_date" type="date" value="${esc(form.project_end_date || "")}"></label>`,
     `<label>学生本人角色<select name="student_role" id="rp-student-role" required>${buildOptions(Object.entries(STUDENT_ROLE_LABELS), roleVal)}</select></label>`,
     `<label>完成时间<input name="completion_date" type="date" value="${esc(form.completion_date || "")}" required></label>`,
     `<label class="full">角色补充说明（选“其他”时必填）<input name="role_description" id="rp-role-detail" value="${esc(form.role_description || "")}" ${roleDetailReq} maxlength="100" placeholder="如 数据管线负责人、前端交互开发"></label>`,
@@ -192,7 +196,8 @@ export function bindSoftwareCopyrightForm(formEl) {
       if (!registered) input.value = "";
     });
   };
-  statusEl.onchange = sync;
+  statusEl.addEventListener("input", sync);
+  statusEl.addEventListener("change", sync);
   sync();
 }
 
@@ -291,8 +296,16 @@ export function extractResearchProjectForm(formEl, formData) {
     completion_date: String(formData.get("completion_date") || "").trim(),
     linked_artifacts: artifacts,
   };
-  const period = String(formData.get("period") || "").trim();
-  if (period) payload.period = period;
+  for (const key of [
+    "project_number",
+    "approving_institution",
+    "project_start_date",
+    "project_end_date",
+    "period",
+  ]) {
+    const val = String(formData.get(key) || "").trim();
+    if (val) payload[key] = val;
+  }
   return payload;
 }
 
@@ -354,11 +367,19 @@ function projectFactPairs(form, fallback = "") {
     STUDENT_ROLE_LABELS[form.student_role] || form.student_role || fallback;
   const roleText =
     roleLabel + (form.role_description ? `（${form.role_description}）` : "");
-  return [
-    ["项目或课题名称", form.project_name || fallback],
+  const pairs = [["项目或课题名称", form.project_name || fallback]];
+  if (form.project_number) pairs.push(["项目编号", form.project_number]);
+  if (form.approving_institution)
+    pairs.push(["批准机构", form.approving_institution]);
+  if (form.project_start_date)
+    pairs.push(["项目开始日期", form.project_start_date]);
+  if (form.project_end_date)
+    pairs.push(["项目结束日期", form.project_end_date]);
+  pairs.push(
     ["学生本人角色", roleText],
     ["完成时间", form.completion_date || fallback],
-  ];
+  );
+  return pairs;
 }
 
 export function renderAchievementDetail(kind, form, files, esc) {
@@ -399,12 +420,18 @@ export function renderVersionStructuredFields(kind, form, esc, paperFormat) {
       esc,
     );
   }
-  if (!["paper", "competition", "exchange"].includes(kind)) {
-    return `<pre>${esc(JSON.stringify(form, null, 2))}</pre>`;
-  }
   const { fieldLabels, formatValue } = paperFormat;
   const pairs = Object.entries(form)
-    .filter(([key, value]) => Object.hasOwn(fieldLabels, key) && value)
-    .map(([key, value]) => [fieldLabels[key], formatValue(value)]);
+    .filter(
+      ([key, value]) =>
+        key !== "external_article_key" &&
+        Object.hasOwn(fieldLabels, key) &&
+        value != null &&
+        value !== "",
+    )
+    .map(([key, value]) => [
+      kind === "annual" && key === "title" ? "报告标题" : fieldLabels[key],
+      formatValue(value),
+    ]);
   return renderFactList(pairs, esc);
 }

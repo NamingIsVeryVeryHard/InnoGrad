@@ -1,32 +1,107 @@
 """Local SQLite+immutable file backup. Restore only to a new isolated directory."""
 
 import argparse
+from collections.abc import Iterator
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 from .db import now
+from .harness.native import _log
+
+
+def _native_logs(db, root):
+    if not any(row[1] == "turns_json" for row in db.execute("PRAGMA table_info(query_conversation)")):
+        return {}
+    logs = {}
+    for (raw,) in db.execute("SELECT turns_json FROM query_conversation"):
+        for turn in json.loads(raw):
+            marker = (turn.get("planner_trace") or {}).get("native")
+            if marker is None:
+                continue
+            if (not re.fullmatch(r"[0-9a-f]{64}", marker["bucket"])
+                    or type(marker["start"]) is not int or type(marker["end"]) is not int):
+                raise ValueError("Invalid session checkpoint")
+            bucket = root / marker["bucket"]
+            if root.is_symlink() or bucket.is_symlink():
+                raise ValueError("Invalid session directory")
+            logs.setdefault(_log(bucket, marker), []).append(marker)
+    return logs
+
+
+def _native_files(db, root, *, exact) -> Iterator[tuple[Path, memoryview]]:
+    for path, markers in _native_logs(db, root).items():
+        markers.sort(key=lambda marker: marker["end"])
+        length = markers[-1]["end"]
+        if not path.is_file():
+            raise ValueError("Missing session log")
+        with path.open("rb") as stream:
+            data = memoryview(stream.read(length))
+            if len(data) != length or (exact and stream.read(1)):
+                raise ValueError("Session length mismatch")
+        digest = hashlib.sha256()
+        offset = 0
+        for marker in markers:
+            start, end = marker["start"], marker["end"]
+            digest.update(data[offset:end])
+            offset = end
+            segment = hashlib.sha256(data[start:end]).hexdigest()
+            if digest.hexdigest() != marker["sha256"] or segment != marker["segment"]:
+                raise ValueError("Session integrity mismatch")
+        yield path, data
+
+
+def _files(db: sqlite3.Connection, root: Path, destination: Path | None = None) -> int:
+    if root.is_symlink():
+        raise ValueError("Invalid file directory")
+    if destination is not None:
+        destination.mkdir(mode=0o700)
+    files = db.execute("SELECT storage_key, sha256 FROM files").fetchall()
+    for key, digest in files:
+        if not key or key == ".." or Path(key).name != key:
+            raise ValueError("Invalid storage key")
+        path = root / key
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("File missing or invalid")
+        if destination is not None:
+            shutil.copy2(path, destination / key)
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("File integrity mismatch")
+    try:
+        for path, data in _native_files(db, root / ".agent-sessions", exact=destination is None):
+            if destination is not None:
+                target = destination / path.relative_to(root)
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                target.write_bytes(data)
+                target.chmod(0o600)
+    except (OSError, KeyError, AttributeError, TypeError, RecursionError) as exc:
+        raise ValueError("Invalid native session history") from exc
+    return len(files)
 
 
 def verify_bundle(bundle):
     bundle = Path(bundle)
-    with sqlite3.connect(
-        f"file:{(bundle / 'database.sqlite').resolve()}?mode=ro", uri=True
-    ) as db:
+    database = bundle / "database.sqlite"
+    if database.is_symlink() or not database.is_file():
+        raise ValueError("Invalid backup database")
+    with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as db:
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Database integrity check failed")
         if db.execute("PRAGMA foreign_key_check").fetchall():
             raise ValueError("Foreign key check failed")
-        files = db.execute("SELECT storage_key, sha256 FROM files").fetchall()
+        files = _files(db, bundle / "files")
         archives = db.execute("SELECT COUNT(*) FROM archives").fetchone()[0]
-    for key, digest in files:
-        if Path(key).name != key:
-            raise ValueError("Invalid storage key")
-        path = bundle / "files" / key
-        if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError("File missing or integrity mismatch")
-    return {"files": len(files), "archives": archives}
+    return {"files": files, "archives": archives}
+
+
+def _snapshot(database, file_root, destination):
+    with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as source:
+        with sqlite3.connect(destination / "database.sqlite") as target:
+            source.backup(target)
+            _files(target, file_root, destination / "files")
+    return verify_bundle(destination)
 
 
 def backup(database, file_root, destination):
@@ -36,17 +111,7 @@ def backup(database, file_root, destination):
         raise ValueError("Source database does not exist")
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
     try:
-        with sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True) as source:
-            with sqlite3.connect(destination / "database.sqlite") as target:
-                source.backup(target)
-        (destination / "files").mkdir()
-        with sqlite3.connect(destination / "database.sqlite") as db:
-            keys = [row[0] for row in db.execute("SELECT storage_key FROM files")]
-        for key in keys:
-            if Path(key).name != key:
-                raise ValueError("Invalid storage key")
-            shutil.copy2(Path(file_root) / key, destination / "files" / key)
-        report = verify_bundle(destination)
+        report = _snapshot(database, Path(file_root), destination)
         (destination / "manifest.json").write_text(
             json.dumps({"created_at": now(), **report}), encoding="utf-8"
         )
@@ -62,15 +127,17 @@ def backup(database, file_root, destination):
 def restore(bundle, destination):
     bundle = Path(bundle)
     destination = Path(destination)
-    if (bundle / "INCOMPLETE").exists() or not (bundle / "manifest.json").exists():
+    manifest = bundle / "manifest.json"
+    if (bundle / "INCOMPLETE").exists() or manifest.is_symlink() or not manifest.is_file():
         raise ValueError("Incomplete backup")
     report = verify_bundle(bundle)
     if bundle.resolve() in destination.resolve().parents:
         raise ValueError("Restore destination cannot be inside backup")
     if destination.exists():
         raise ValueError("Refusing to overwrite an existing directory")
-    shutil.copytree(bundle, destination)
-    verify_bundle(destination)
+    destination.mkdir(parents=True, mode=0o700)
+    _snapshot(bundle / "database.sqlite", bundle / "files", destination)
+    shutil.copy2(manifest, destination / "manifest.json")
     return report
 
 

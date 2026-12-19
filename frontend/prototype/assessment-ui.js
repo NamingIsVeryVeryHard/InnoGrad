@@ -1,3 +1,4 @@
+import { jobLabels, reviewName, reviewConclusions, reviewText } from "../teacher-chat/field-labels.js";
 // Task-based assessments share authentication, uploads, frozen versions and review routing.
 export const ASSESSMENT_LABELS = {
   scholarship: "奖学金评审",
@@ -57,7 +58,7 @@ const PAGE_META = {
     subtitle:
       "学生按任务提交论文、专利、竞赛及科研/服务材料，教师核定 40/40/20 分项成绩并生成任务内排名。",
     notice:
-      "奖学金排名只包含同一任务内教师已核定的成绩，同分并列，不自动决定获奖。",
+      "奖学金排名仅统计同一任务中经教师核定的成绩。同分并列，排名不直接决定获奖结果。",
     buttonLabel: "发布奖学金任务",
     empty:
       "暂无奖学金评审任务。请管理教师点击“发布奖学金任务”或在“培养任务”中选择奖学金规则。",
@@ -65,9 +66,9 @@ const PAGE_META = {
   midterm: {
     title: "中期考核",
     subtitle:
-      "复用年度报告八项指标（信息完整度 40 + 目标达成度 60），支持四套权重模板与 60 分合格线核定。",
+      "沿用年度报告的八项指标（信息完整度 40 分，目标达成度 60 分），提供四套权重模板，合格线为 60 分。",
     notice:
-      "中期考核沿用年度报告八项指标，不参与奖学金排名；教师核定后总分≥60为合格。",
+      "教师核定的中期考核总分达到 60 分即为合格。中期考核成绩不计入奖学金排名。",
     buttonLabel: "发布中期考核任务",
     empty:
       "暂无中期考核任务。请管理教师点击“发布中期考核任务”或在“培养任务”中选择中期考核规则。",
@@ -82,7 +83,7 @@ export function assessmentPage(c, kind) {
   const title = meta ? meta.title : "奖学金与中期考核";
   const subtitle = meta
     ? meta.subtitle
-    : "学生按任务提交材料，教师查看依据、核定分项成绩。中期考核复用年度报告八项指标。";
+    : "学生按任务提交材料，教师查看依据、核定分项成绩。中期考核沿用年度报告的八项指标。";
   const notice = meta
     ? meta.notice
     : "奖学金排名只包含同一任务内教师已核定的成绩，不自动决定获奖。中期考核不与奖学金混合排名。";
@@ -100,7 +101,7 @@ export function assessmentPage(c, kind) {
           tasks.map((t) =>
             row([
               e(t.title),
-              `${e(ASSESSMENT_LABELS[t.requirements.kind])}<br><small>${e(t.requirements.version)}</small>`,
+              `${e(ASSESSMENT_LABELS[t.requirements.kind])}`,
               e(t.deadline.slice(0, 10)),
               `${c.role === "student" ? button("填写 / 查看材料", "start-task:" + t.id) : ""}${button(c.role === "student" ? "我的结果" : "评审名单 / 排名", "assessment-results:" + t.id)}`,
             ]),
@@ -123,7 +124,7 @@ export async function showAssessmentResults(taskId, c) {
       data.rows.map((r) => {
         const baseCells = [
           `${e(r.number)}<br>${e(r.name)}`,
-          e(statusNames[r.status] || r.status),
+          e(statusNames[r.status] || "待确认"),
           e(conclusions[r.conclusion] || "未核定"),
           e(r.total ?? "—"),
           r.submission_id
@@ -153,6 +154,10 @@ const grades = Object.fromEntries(
     "其他正式论文",
   ].map((x) => [x, x]),
 );
+const paperStatuses = { unknown: "未明确（待核定）", published: "已发表", accepted: "已录用", submitted: "在投", revision: "返修", preprint: "仅预印本" };
+const competitionLevels = { unknown: "未说明", national: "国家 / 国际", provincial: "省市级", school: "校级", institute: "院级" };
+const competitionAwards = { unknown: "未说明", first: "特等 / 一等 / 金奖", second: "二等 / 银奖", third: "三等 / 铜奖", other: "其他奖项" };
+const competitionRoles = { unknown: "未说明", individual: "个人赛", leader: "第一负责人 / 队长", core: "核心成员", member: "团队普通成员" };
 const paperRoles = {
   first: "独立第一作者",
   advisor_first: "导师第一、学生第二",
@@ -167,7 +172,7 @@ function paperFields(p = {}) {
   return `<fieldset data-paper class="assessment-item"><legend>论文成果（申报信息）</legend><div class="form-grid">
     ${input("论文标题", "title", p.title, "text", "required maxlength=500")}${input("会议 / 期刊", "venue", p.venue)}
     ${select("级别", "grade", grades, p.grade || "其他正式论文")}
-    ${select("发表状态", "status", { unknown: "未明确（待核定）", published: "已发表", accepted: "已录用", submitted: "在投", revision: "返修", preprint: "仅预印本" }, p.status || "unknown")}
+    ${select("发表状态", "status", paperStatuses, p.status || "unknown")}
     ${select("论文类型", "paper_type", { long: "长文", short: "短文", findings: "Findings（降档）" }, p.paper_type || "long")}
     ${select("本人署名", "role", paperRoles, p.role || "other")}${input("共同一作总人数（共一时使用）", "cofirst_count", p.cofirst_count || 2, "number", "min=2 max=30 step=1")}
     ${input("第一作者完整单位", "first_author_affiliation", p.first_author_affiliation)}
@@ -178,9 +183,9 @@ function paperFields(p = {}) {
 function competitionFields(p = {}) {
   return `<fieldset data-competition class="assessment-item"><legend>竞赛成果</legend><div class="form-grid">
     ${input("赛事 / 年份 / 作品名称", "name", p.name, "text", "required")}
-    ${select("赛事层次", "level", { unknown: "未说明", national: "国家 / 国际", provincial: "省市级", school: "校级", institute: "院级" }, p.level || "unknown")}
-    ${select("获奖等级", "award", { unknown: "未说明", first: "特等 / 一等 / 金奖", second: "二等 / 银奖", third: "三等 / 铜奖", other: "其他奖项" }, p.award || "unknown")}
-    ${select("本人角色", "role", { unknown: "未说明", individual: "个人赛", leader: "第一负责人 / 队长", core: "核心成员", member: "团队普通成员" }, p.role || "unknown")}
+    ${select("赛事层次", "level", competitionLevels, p.level || "unknown")}
+    ${select("获奖等级", "award", competitionAwards, p.award || "unknown")}
+    ${select("本人角色", "role", competitionRoles, p.role || "unknown")}
     ${input("团队总人数（不清楚可留空）", "team_size", p.team_size ?? "", "number", "min=1 max=1000 step=1")}
     </div><button type="button" class="btn" data-remove-item>移除此竞赛</button></fieldset>`;
 }
@@ -228,16 +233,16 @@ export async function editAssessment(raw, c) {
     }
     </div>${
       scholarship
-        ? `<p class="muted">平均成绩不计分。未填写成果计0；状态与署名须如实填写，系统不会把申报当成官网确认。</p><div id="assessment-papers">${(f.papers || []).map(paperFields).join("")}</div><button type="button" class="btn" id="add-assessment-paper">＋添加论文</button>
+        ? `<p class="muted">平均成绩不计入总分。未填写的成果按 0 分计。请如实填写成果状态和署名，申报信息不代表官网已确认。</p><div id="assessment-papers">${(f.papers || []).map(paperFields).join("")}</div><button type="button" class="btn" id="add-assessment-paper">＋添加论文</button>
     <div id="assessment-competitions">${(f.competitions || []).map(competitionFields).join("")}</div><button type="button" class="btn" id="add-assessment-competition">＋添加竞赛</button>`
         : warning(
             "沿用年度报告八项指标和四套权重模板。上传年度报告内容即可；AI写作只做风险提示，不计分。",
           )
     }
-    <h3>报告与附件</h3><p>PDF / DOCX / JPG / PNG，每份不超过50 MB。扫描件无法识别时须人工查看原件。</p>
-    <input type="file" id="assessment-upload" accept=".pdf,.docx,.jpg,.jpeg,.png" multiple aria-label="上传评审附件"><div id="assessment-files"></div>
+    <h3>报告与附件</h3><p id="assessment-upload-rules">PDF / DOCX / JPG / PNG，每份不超过50 MB。扫描件无法识别时须人工查看原件。</p>
+    <button type="button" class="btn" id="assessment-upload-trigger" aria-describedby="assessment-upload-rules">上传评审附件</button><input type="file" id="assessment-upload" accept=".pdf,.docx,.jpg,.jpeg,.png" multiple hidden aria-label="上传评审附件"><div id="assessment-files"></div>
     <h3>关联本人已有成果（可选）</h3><div class="checklist">${refs.map((r) => `<label><input name="reference_ids" type="checkbox" value="${e(r.id)}" ${(raw.draft.reference_ids || []).includes(r.id) ? "checked" : ""}>${e(r.title)}</label>`).join("") || "暂无可引用成果"}</div>
-    <p class="muted">关联成果用于查看来源，不自动重复累加到奖学金论文列表。</p>
+    <p class="muted">关联成果仅供核对来源，系统不会将其重复计入奖学金论文列表。</p>
     <div class="actions"><button class="btn" type="submit" value="save" formnovalidate>保存草稿</button><button class="btn primary" type="submit" value="submit">正式提交</button></div></form>`,
   );
   const root = document.querySelector("#assessment-edit");
@@ -257,6 +262,10 @@ export async function editAssessment(raw, c) {
     if (file && !busy) {
       files = files.filter((x) => x.id !== file.dataset.removeFile);
       showFiles();
+    }
+    if (event.target.closest("#assessment-upload-trigger") && !busy) {
+      const uploadInput = root.querySelector("#assessment-upload");
+      if (uploadInput && !uploadInput.disabled) uploadInput.click();
     }
     if (event.target.id === "add-assessment-paper" && !busy) {
       if (root.querySelectorAll("[data-paper]").length >= 50)
@@ -365,7 +374,7 @@ export function scoreTable(result, schema) {
           `${e(d.basis)}${d.suggestion ? "<br>建议：" + e(d.suggestion) : ""}${d.cap < 100 ? "<br>封顶：" + e(d.cap) : ""}`,
         ]),
       );
-  return `<h3>${e(sources[result.source] || result.source)} · ${e(result.total ?? "待评分")}${result.total == null ? "" : " / 100"}</h3>${table(["指标", "得分 / 子分", "满分 / 权重", "依据"], rows)}
+  return `<h3>${e(sources[result.source] || "评审结果")} · ${e(result.total ?? "待评分")}${result.total == null ? "" : " / 100"}</h3>${table(["指标", "得分 / 子分", "满分 / 权重", "依据"], rows)}
     ${(result.warnings || []).map(warning).join("")}${result.ai_writing_note ? warning("AI辅助写作风险提示（不计分）：" + result.ai_writing_note) : ""}
     ${
       (result.papers || []).length
@@ -386,7 +395,7 @@ export function assessmentStatus(agent, confirmed = false) {
     return agent.error || agent.assessment_error;
   if (agent.status === "cancelled") return "自动评审已取消，可重新启动。";
   if (agent.status === "failed") return "自动评审失败，请重试或由教师核定。";
-  if (agent.status === "queued") return "已进入自动评审队列，结果将自动刷新。";
+  if (agent.status === "queued") return "正在排队等待自动评审，结果将自动刷新。";
   if (agent.status === "running") {
     const stages = {
       parsing: "正在提取附件文字 / 识别扫描件",
@@ -421,6 +430,9 @@ export async function openAssessment(raw, c) {
   const confirmed = (review) => Boolean(review && review.conclusion !== "returned");
   const suggestion = data.suggestion;
   const display = confirmed(current) ? current.result : suggestion;
+  const versionLabels = new Map(
+    (raw.versions || []).map((v) => [v.id, `第 ${v.number} 版`]),
+  );
   const version = raw.versions?.find((v) => v.id === raw.current_version_id);
   const form = (version?.snapshot || version)?.form || raw.draft?.form || {};
   const currentFileIds =
@@ -456,7 +468,7 @@ export async function openAssessment(raw, c) {
           .join("");
   c.modal(
     ASSESSMENT_LABELS[raw.kind] + " · 材料与结果",
-    `<p>${e(form.title || raw.kind)} · ${e(statusNames[raw.status])}</p>
+    `<p>${e(form.title || ASSESSMENT_LABELS[raw.kind])} · ${e(statusNames[raw.status])}</p>
     <div id="assessment-progress" role="status" aria-live="polite">${warning(modelStatus)}</div>
     ${(data.agent?.parse_warnings || []).length ? warning("材料解析提示：" + data.agent.parse_warnings.join("；")) : ""}
     ${(data.agent?.ocr_pages || []).length ? `<details><summary>本机OCR识别了${e(data.agent.ocr_pages.length)}页，点击查看识别信息</summary><p>以下置信度是文字识别置信度，不是评分准确率；数字、姓名和论文标题请核对原件。</p>${data.agent.ocr_pages.map((p) => `<p>${e(currentFiles.find((f) => f.id === p.file_id)?.name || "附件")} · 第${e(p.page_number)}页 · ${e(p.characters)}字符 · 识别置信度${e(Math.round(p.confidence * 100))}%</p>`).join("")}</details>` : ""}
@@ -465,22 +477,22 @@ export async function openAssessment(raw, c) {
       .filter(([, v]) => typeof v !== "object")
       .map(
         ([k, v]) =>
-          `<p><strong>${e({ title: "标题", summary: "研究进展 / 申报概述", plan: "下一阶段计划", grade_stage: "培养阶段", research_application: "科研应用价值", student_service: "学生工作及社会服务", patent_preliminary: "初审专利", patent_application_only: "仅申请专利", software_count: "软著数量" }[k] || k)}</strong><br>${e(v)}</p>`,
+          `<p><strong>${e({ title: "标题", summary: "研究进展 / 申报概述", plan: "下一阶段计划", grade_stage: "培养阶段", research_application: "科研应用价值", student_service: "学生工作及社会服务", patent_preliminary: "初审专利", patent_application_only: "仅申请专利", software_count: "软著数量" }[k] || "其他信息")}</strong><br>${e(v)}</p>`,
       )
       .join("")}
-    ${(form.papers || []).map((p) => `<p>${e(p.title)} · ${e(p.venue)} · ${e(p.grade)} · ${e(p.status)} · ${e(paperRoles[p.role])} · 共一人数${e(p.cofirst_count)} · ${e(p.first_author_affiliation || "单位未填写")}<br>申报来源：${e(p.source_url)}</p>`).join("")}
-    ${(form.competitions || []).map((p) => `<p>竞赛：${e(p.name)} · ${e(p.level)} / ${e(p.award)} · ${e(p.role)} · 团队${e(p.team_size ?? "未知")}人</p>`).join("")}</details>
+    ${(form.papers || []).map((p) => `<p>${e(p.title)} · ${e(p.venue)} · ${e(p.grade)} · ${e(paperStatuses[p.status] || "未说明")} · ${e(paperRoles[p.role])} · 共一人数${e(p.cofirst_count)} · ${e(p.first_author_affiliation || "单位未填写")}<br>申报来源：${e(p.source_url)}</p>`).join("")}
+    ${(form.competitions || []).map((p) => `<p>竞赛：${e(p.name)} · ${e(competitionLevels[p.level] || "未说明")} / ${e(competitionAwards[p.award] || "未说明")} · ${e(competitionRoles[p.role] || "未说明")} · 团队${e(p.team_size ?? "未知")}人</p>`).join("")}</details>
     <h3>本次版本附件原件</h3>${currentFiles.map((f) => `<p><a href="/api/v1/files/${encodeURIComponent(f.id)}/download">${e(f.name)}</a></p>`).join("")}
     ${scoreTable(display, schema)}${current ? warning(`${conclusions[current.conclusion]}：${current.note}`) : ""}
     ${current?.result?.original_suggestion ? `<details><summary>查看核定前预评分与逐项计算依据</summary>${scoreTable(current.result.original_suggestion, schema)}</details>` : ""}
-    <details><summary>模型审核与原文依据（${e(data.agent?.status || "未启动")}）</summary>${data.agent?.error ? warning(data.agent.error) : ""}${data.agent?.assessment_error ? warning(data.agent.assessment_error) : ""}${(data.agent?.checks || []).map((x) => `<p><strong>${e(x.rule_id)}</strong> · ${e(x.conclusion)}<br>${e(x.explanation)}</p>${(x.evidence || []).map((v) => `<blockquote>${e(v.quote)}</blockquote>`).join("")}`).join("")}</details>
+    <details><summary>模型审核与原文依据（${e(jobLabels[data.agent?.status] || "未启动")}）</summary>${data.agent?.error ? warning(data.agent.error) : ""}${data.agent?.assessment_error ? warning(data.agent.assessment_error) : ""}${(data.agent?.checks || []).map((x) => `<p><strong>${e(reviewName(x.rule_id))}</strong> · ${e(reviewConclusions[x.conclusion] || "待核对")}<br>${e(reviewText(x.explanation))}</p>${(x.evidence || []).map((v) => `<blockquote>${e(v.quote)}</blockquote>`).join("")}`).join("")}</details>
     ${
       data.can_review
         ? `<h3>教师核定</h3>${warning("请核对附件、署名及分项依据后确认；模型失败时可人工逐项评分。退回修改不要求填分。中期考核核定后总分≥60为合格。")}
       <form id="assessment-confirm"><div class="form-grid">${scoring}${area("复核意见 / 调分依据", "note", "", true)}</div><label><input type="checkbox" name="confirmed" required>我已核对材料与评分依据</label><div class="actions"><button class="btn" type="submit" value="returned" formnovalidate>退回修改</button><button class="btn primary" type="submit" value="approved">核定分数并归档</button></div></form>`
         : ""
     }
-    <details><summary>历次评审（${data.history.length}）</summary>${data.history.map((h) => `<p>版本${e(h.version_id.slice(0, 8))} · ${e(conclusions[h.conclusion])} · ${e(h.result.total ?? "—")}分<br>${e(h.note)}</p>`).join("")}</details>`,
+    <details><summary>历次评审（${data.history.length}）</summary>${data.history.map((h) => `<p>${e(versionLabels.get(h.version_id) || "历史版本")} · ${e(conclusions[h.conclusion])} · ${e(h.result.total ?? "—")}分<br>${e(h.note)}</p>`).join("")}</details>`,
   );
   const statusElement = document.querySelector("#assessment-progress");
   const dialog = document.querySelector("#dialog");

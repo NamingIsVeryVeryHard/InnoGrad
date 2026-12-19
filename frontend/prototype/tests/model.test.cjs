@@ -7,18 +7,15 @@ const { webcrypto } = require("node:crypto");
 let achievementsUi;
 let assessmentUi;
 let annualReviewUi;
-let renderGrowth;
-let renderWarnings;
-let fieldLabels;
-let formatValue;
+let growthUi;
+let reviewFields;
 
 before(async () => {
   achievementsUi = await import("../achievements-ui.js");
   assessmentUi = await import("../assessment-ui.js");
   annualReviewUi = await import("../../annual-review.js");
-  ({ renderGrowth, renderWarnings } = await import("../growth-ui.js"));
-  ({ fieldLabels, formatValue } =
-    await import("../../teacher-chat/field-labels.js"));
+  growthUi = await import("../growth-ui.js");
+  reviewFields = await import("../../teacher-chat/field-labels.js");
 });
 
 const filename = require.resolve("../app.js");
@@ -33,11 +30,10 @@ function setup(
   fetch = async () => ({ ok: true, json: async () => [] }),
   setInterval = () => {},
 ) {
+  const dialog = { open: false, addEventListener() {} };
   const context = vm.createContext({
-    renderGrowth,
-    renderWarnings,
-    fieldLabels,
-    formatValue,
+    ...growthUi,
+    ...reviewFields,
     ...achievementsUi,
     ...assessmentUi,
     ...annualReviewUi,
@@ -52,7 +48,9 @@ function setup(
     console,
     location: { hash: "" },
     window: { addEventListener: () => {} },
-    document: {},
+    document: {
+      querySelector: (selector) => (selector === "#dialog" ? dialog : null),
+    },
     setInterval,
     setTimeout: () => {},
     clearTimeout: () => {},
@@ -109,6 +107,34 @@ test("server snapshot drives reviewer display; private drafts are not selected",
   );
   assert.equal(r.status, "pending");
 });
+test("submission history translates agent returns and preserves teacher wording", () => {
+  const run = setup();
+  run("me={id:'s1',role:'student'}; role='student'");
+  const opinion =
+    "Agent 材料审核退回补正，请按以下意见修改并补充证明后重新提交（报告 27989764-137f-4bde-b91d-c2b536d05212）：\n" +
+    "[无法判断] MATERIAL_EVIDENCE：缺少论文首页；建议：请补充首页。";
+  for (const actor_type of ["agent", "human"]) {
+    const record = {
+      ...fixture,
+      status: "returned",
+      decisions: [
+        {
+          actor_type,
+          outcome: "returned",
+          opinion,
+          created_at: "2026-11-03T00:00:00Z",
+        },
+      ],
+    };
+    const result = run(`normalize(${JSON.stringify(record)})`);
+    assert.equal(
+      result.history.at(-1).text,
+      actor_type === "agent"
+        ? "退回补正：[无法判断] 证明材料：缺少论文首页；建议：请补充首页。"
+        : "退回补正：" + opinion,
+    );
+  }
+});
 test("summary previews preserve the material label for every supported kind", () => {
   const run = setup();
   run("state.students = []; role = 'teacher'; me = {id: 'teacher'}");
@@ -151,7 +177,7 @@ test("manual refresh marks user activity and the workbench timer does not", asyn
     },
   );
   run(`me = { id: 't1', role: 'teacher' }; role = 'teacher'; page = 'dashboard';
-       render = () => {}; document.querySelector = selector => selector === '#dialog' ? {open: false} : null;`);
+       render = () => {};`);
   await run("action('refresh')");
   poll();
   await run("refreshInFlight");

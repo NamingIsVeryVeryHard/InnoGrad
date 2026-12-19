@@ -76,7 +76,6 @@ def offline_env(storage):
         "DATABASE_URL": f"sqlite:///{storage / 'database.sqlite'}",
         "FILE_ROOT": str(storage / "files"),
         "AI_MODE": "rules",
-        "TEACHER_AGENT_MODE": "rules",
         "REVIEW_WORKFLOW": "manual",
         "COOKIE_SECURE": "0",
     }

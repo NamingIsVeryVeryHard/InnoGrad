@@ -5,10 +5,19 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated, Any, Final, Literal, Union, get_args
+from typing import Annotated, Any, Final, Generic, Literal, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
-from pydantic.json_schema import models_json_schema
+from typing_extensions import TypeVar
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_serializer, field_validator, model_validator
+
+
+from ..harness import contracts
+
+TeacherAgentError = contracts.TeacherAgentError
+PlannerConfigError = contracts.PlannerConfigError
+PlannerInvalidOutputError = contracts.PlannerInvalidOutputError
+PlannerUnavailableError = contracts.PlannerUnavailableError
+RetryablePlannerOutputError = contracts.RetryablePlannerOutputError
 
 
 MCP_SERVER = "innograd_teacher"
@@ -28,6 +37,8 @@ QueryBasis = Literal["current_effective_archives", "submitted_latest"]
 PublicationStatus = Literal["submitted", "accepted", "published"]
 VisibleReviewStatus = Literal["pending_review", "returned", "approved", "archived"]
 StudentDegree = Literal["博士", "硕士", "未标注"]
+PUBLICATION_LABELS = {"submitted": "已投稿", "accepted": "已录用", "published": "已发表"}
+REVIEW_LABELS = {"pending_review": "待审核", "returned": "已退回", "approved": "已通过", "archived": "已归档"}
 ReviewActorType = Literal["human", "agent", "simulation"]
 
 PaperExplicitDateField = Literal["submission_date", "acceptance_date", "publication_date"]
@@ -46,9 +57,12 @@ PAPER_STATUS_DATE_FIELD: Final[dict[PublicationStatus, PaperExplicitDateField]] 
     "published": "publication_date",
 }
 
-PaperGroupByField = Literal["publication_status", "review_status", "degree", "major", "year", "stage"]
-PaperDistinctSubject = Literal["paper_record", "student"]
-PaperSortField = Literal["status_date", "archived_at", "student_name", "year"]
+PaperGroupDimension = Literal["month", "publication_status", "review_status", "degree", "major"]
+PaperGroupByField = Literal[PaperGroupDimension, "year", "stage"]
+PaperDistinctSubject = Literal["paper_record", "student", "roster", "unmatched_students"]
+AchievementDistinctSubject = Literal["achievement_record", "student"]
+PaperSortKey = Literal["status_date", "archived_at", "student_name"]
+PaperSortField = Literal[PaperSortKey, "year"]
 IncludeOption = Literal["metrics", "items", "students", "portrait", "sources"]
 
 # Slice 2 scholarship enums (contract frozen upfront; DB tables arrive in Slice 2 after #29)
@@ -59,7 +73,7 @@ ScholarshipDistinctSubject = Literal["applicant", "application", "award_applicat
 ScholarshipSortField = Literal["submitted_at", "student_name", "year"]
 
 MetricUnit = Literal["条", "人", "份", "项"]
-MetricSubject = Literal["paper_record", "student", "applicant", "application", "award_application"]
+MetricSubject = Literal["achievement_record", "paper_record", "student", "applicant", "application", "award_application"]
 MetricKey = Literal[
     # Slice 1: Paper
     "paper_record_count",
@@ -70,6 +84,10 @@ MetricKey = Literal[
     "paper_accepted_student_count",
     "paper_submitted_record_count",
     "paper_submitted_student_count",
+    "software_copyright_record_count", "software_copyright_student_count",
+    "research_project_record_count", "research_project_student_count",
+    "competition_record_count", "competition_student_count",
+    "exchange_record_count", "exchange_student_count",
     # Slice 2: Scholarship (5 frozen metrics)
     "applicant_count",
     "application_count",
@@ -207,6 +225,17 @@ METRIC_CATALOG: Final[dict[MetricKey, MetricDefinition]] = {
 }
 
 
+for domain, label in (("software_copyright", "软著"), ("research_project", "科研项目"),
+                      ("competition", "竞赛"), ("exchange", "学术交流")):
+    for suffix, subject, unit, description in (
+        ("record_count", "achievement_record", "条", "申报记录数"),
+        ("student_count", "student", "人", "去重学生数"),
+    ):
+        key = f"{domain}_{suffix}"
+        METRIC_CATALOG[key] = MetricDefinition(key=key, domain=domain, label=label + description,
+                                               unit=unit, subject=subject, definition=f"筛选后的{label}{description}。")
+
+
 def _check_op_shape(operator: str, value: Any) -> None:
     if operator == "in":
         if not isinstance(value, list) or not (1 <= len(value) <= 50):
@@ -250,7 +279,23 @@ class ReviewStatusFilter(_StrictModel):
 
     def requires_submitted_latest(self) -> bool:
         statuses = self.value if isinstance(self.value, list) else [self.value]
-        return any(status in ("pending_review", "returned") for status in statuses)
+        return any(status != "archived" for status in statuses)
+
+
+class StudentSelection(_StrictModel):
+    student_id: str | None = Field(default=None, min_length=1, max_length=64, description="学生 ID，精确匹配。")
+    student_name: str | None = Field(default=None, min_length=1, max_length=100, description="学生姓名，同名时请确认身份。")
+    student_number: str | None = Field(default=None, min_length=1, max_length=100, description="学号，精确匹配。")
+    all_students: bool = Field(default=False, strict=True, description="仅查询全体学生时使用。比较指定学生请逐人查询。")
+
+    @model_validator(mode="after")
+    def _one_scope(self):
+        if len(self.selection()) + self.all_students > 1:
+            raise ValueError("只能指定一种学生筛选条件")
+        return self
+
+    def selection(self):
+        return self.model_dump(include=SUBJECT_FIELDS, exclude_none=True)
 
 
 class StudentIdFilter(_StrictModel):
@@ -276,10 +321,11 @@ class StudentNumberFilter(_StrictModel):
     value: str = Field(min_length=1, max_length=100)
 
 
-class YearFilter(_StrictModel):
-    field: Literal["year"] = "year"
+class _EnrollmentFilter(_StrictModel):
     operator: Literal["eq", "in"] = "eq"
-    value: Annotated[str, Field(min_length=1, max_length=30)] | list[Annotated[str, Field(min_length=1, max_length=30)]]
+    value: Annotated[str, Field(min_length=1, max_length=30)] | list[Annotated[str, Field(min_length=1, max_length=30)]] = Field(
+        description="仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。"
+    )
 
     @field_validator("value", mode="after")
     @classmethod
@@ -287,9 +333,17 @@ class YearFilter(_StrictModel):
         return [year_aliases(x)[0] for x in v] if isinstance(v, list) else year_aliases(v)[0]
 
     @model_validator(mode="after")
-    def _shape(self) -> YearFilter:
+    def _shape(self) -> _EnrollmentFilter:
         _check_op_shape(self.operator, self.value)
         return self
+
+
+class YearFilter(_EnrollmentFilter):
+    field: Literal["year"] = "year"
+
+
+class GradeFilter(_EnrollmentFilter):
+    field: Literal["grade"] = "grade"
 
 
 class DegreeFilter(_StrictModel):
@@ -340,7 +394,7 @@ class JournalFilter(_StrictModel):
 class TitleFilter(_StrictModel):
     field: Literal["title"] = "title"
     operator: Literal["contains"] = "contains"
-    value: str = Field(min_length=1, max_length=200)
+    value: str = Field(min_length=1, max_length=300)
 
 
 class HasDoiFilter(_StrictModel):
@@ -355,14 +409,15 @@ class SimulationFilter(_StrictModel):
     value: bool
 
 
-PaperFilter = Annotated[
+_Enrollment = TypeVar("_Enrollment", YearFilter, GradeFilter)
+PaperFilterWith = Annotated[
     Union[
         PublicationStatusFilter,
         ReviewStatusFilter,
         StudentIdFilter,
         StudentNameFilter,
         StudentNumberFilter,
-        YearFilter,
+        _Enrollment,
         DegreeFilter,
         MajorFilter,
         DirectionFilter,
@@ -374,6 +429,9 @@ PaperFilter = Annotated[
     ],
     Field(discriminator="field"),
 ]
+
+
+PaperFilter = PaperFilterWith[YearFilter]
 
 
 # Slice 2 scholarship filters (reserved without premature DB tables)
@@ -402,7 +460,7 @@ class AwardNameFilter(_StrictModel):
 class AwardLevelFilter(_StrictModel):
     field: Literal["award_level"] = "award_level"
     operator: Literal["eq", "in"] = "eq"
-    value: Annotated[str, Field(min_length=1, max_length=60)] | list[Annotated[str, Field(min_length=1, max_length=60)]]
+    value: Annotated[str, Field(min_length=1, max_length=200)] | list[Annotated[str, Field(min_length=1, max_length=200)]]
 
     @model_validator(mode="after")
     def _shape(self) -> AwardLevelFilter:
@@ -437,6 +495,18 @@ ScholarshipFilter = Annotated[
     Field(discriminator="field"),
 ]
 
+class RegistrationNumberFilter(_StrictModel):
+    field: Literal["registration_number"] = "registration_number"
+    operator: Literal["eq"] = "eq"
+    value: str = Field(min_length=1, max_length=64)
+
+
+class OrganizerFilter(_StrictModel):
+    field: Literal["organizer"] = "organizer"
+    operator: Literal["eq"] = "eq"
+    value: str = Field(min_length=1, max_length=300)
+
+
 class RegistrationStatusFilter(_StrictModel):
     field: Literal["registration_status"] = "registration_status"
     operator: Literal["eq"] = "eq"
@@ -457,7 +527,7 @@ class ParticipationModeFilter(_StrictModel):
 
 QueryFilter = Annotated[
     Union[
-        RegistrationStatusFilter, StudentRoleFilter, ParticipationModeFilter,
+        RegistrationStatusFilter, RegistrationNumberFilter, OrganizerFilter, StudentRoleFilter, ParticipationModeFilter,
         PublicationStatusFilter,
         ReviewStatusFilter,
         StudentIdFilter,
@@ -530,18 +600,21 @@ class ScholarshipSort(_StrictModel):
     direction: Literal["asc", "desc"] = "desc"
 
 
-class PaperQuerySpec(_StrictModel):
+class PaperQueryOptions(_StrictModel):
     domain: Literal["paper"] = "paper"
     operation: QueryOperation = "aggregate"
     basis: QueryBasis = "current_effective_archives"
     time_range: PaperTimeRange | None = None
-    filters: list[PaperFilter] = Field(default_factory=list, max_length=16)
-    group_by: list[PaperGroupByField] = Field(default_factory=list, max_length=2)
     distinct_subject: PaperDistinctSubject = "paper_record"
     include: list[IncludeOption] = Field(default_factory=lambda: ["metrics", "items", "sources"], max_length=5)
-    sort: PaperSort = Field(default_factory=PaperSort)
     page: int = Field(default=1, ge=1, le=500)
     page_size: int = Field(default=50, ge=1, le=100)
+
+
+class PaperQuerySpec(PaperQueryOptions):
+    filters: list[PaperFilter] = Field(default_factory=list, max_length=16)
+    group_by: list[PaperGroupByField] = Field(default_factory=list, max_length=2)
+    sort: PaperSort = Field(default_factory=PaperSort)
 
     @model_validator(mode="after")
     def _invariants(self) -> PaperQuerySpec:
@@ -554,9 +627,11 @@ class PaperQuerySpec(_StrictModel):
             if flt.field in SUBJECT_FIELDS:
                 has_student_selector = True
             if isinstance(flt, ReviewStatusFilter) and flt.requires_submitted_latest() and self.basis == "current_effective_archives":
-                raise ValueError("filtering pending_review/returned requires basis='submitted_latest'")
+                raise ValueError("Unarchived records require submitted_latest")
         if self.time_range and self.time_range.field == "archived_at" and self.basis != "current_effective_archives":
             raise ValueError("time_range.field='archived_at' requires basis='current_effective_archives'")
+        if "month" in self.group_by and not self.time_range:
+            raise ValueError("按月统计请指定年份或日期范围。")
         if len(set(self.group_by)) != len(self.group_by):
             raise ValueError("group_by must not contain duplicates")
         if len(set(self.include)) != len(self.include):
@@ -569,7 +644,29 @@ class PaperQuerySpec(_StrictModel):
         return self
 
 
+class ScholarshipFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+    period: str | None = Field(default=None, min_length=1, max_length=80, exclude_if=lambda value: value is None,
+                               description="批次标识原值，精确匹配。学年格式 YYYY-YYYY，不附加“批次”等说明文字。")
+    task_id: str | None = Field(default=None, min_length=1, max_length=36, description="任务 ID，显式传 null 查询未关联任务的申请。")
+    title: str | None = Field(default=None, min_length=1, max_length=200, description="学生提交的申请标题，精确匹配。显式传 null 查询缺失标题的申请。")
+    keyword: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
+                                description="申请标题或任务标题包含的关键词。")
+    review_status: VisibleReviewStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None, description="按申请当前审核状态筛选，省略时查询所有已提交申请。")
+    degree: StudentDegree | None = Field(default=None, description="学生学位，显式传 null 查询空白学位。")
+    grade: str | None = Field(default=None, min_length=1, max_length=30, description="学生入学年级，如 2023级，显式传 null 查询空白年级。")
+    major: str | None = Field(default=None, min_length=1, max_length=100, description="学生专业，显式传 null 查询空白专业。")
+
+
+ScholarshipGroup = Literal["review_status", "task", "title", "degree", "grade", "major"]
+
+
 class ScholarshipQuerySpec(_StrictModel):
+    source: Literal["reserved", "applications"] = "reserved"
+    application_filters: ScholarshipFilters = Field(default_factory=ScholarshipFilters)
+    application_group: ScholarshipGroup | None = None
     domain: Literal["scholarship"] = "scholarship"
     operation: QueryOperation = "aggregate"
     basis: QueryBasis = "submitted_latest"
@@ -581,6 +678,20 @@ class ScholarshipQuerySpec(_StrictModel):
     sort: ScholarshipSort = Field(default_factory=ScholarshipSort)
     page: int = Field(default=1, ge=1, le=500)
     page_size: int = Field(default=50, ge=1, le=100)
+
+    @field_serializer("application_filters")
+    def _explicit_filters(self, filters: ScholarshipFilters) -> dict[str, str | None]:
+        return filters.model_dump(exclude_unset=True)
+
+    @model_validator(mode="after")
+    def _application_query(self):
+        if self.source == "applications" and (
+            self.basis != "submitted_latest" or self.operation == "portrait" or self.time_range or self.group_by
+            or self.distinct_subject == "award_application" or any(f.field not in SUBJECT_FIELDS for f in self.filters)
+            or "portrait" in self.include or len(set(self.include)) != len(self.include)
+        ):
+            raise ValueError("Unsupported scholarship application query")
+        return self
 
 
 ACHIEVEMENT_FIELDS = {
@@ -598,6 +709,7 @@ class AchievementTimeRange(_DateRangeBase):
 class AchievementQuerySpec(_StrictModel):
     domain: AchievementDomain
     operation: Literal["list", "aggregate"] = "list"
+    distinct_subject: AchievementDistinctSubject = "achievement_record"
     basis: QueryBasis = "current_effective_archives"
     time_range: AchievementTimeRange | None = None
     filters: list[QueryFilter] = Field(default_factory=list, max_length=16)
@@ -609,7 +721,11 @@ class AchievementQuerySpec(_StrictModel):
         date_field, specific = ACHIEVEMENT_FIELDS[self.domain]
         if self.time_range and self.time_range.field != date_field:
             raise ValueError(f"Use {date_field} for {self.domain}")
-        allowed = SUBJECT_FIELDS | {"degree", "major", "year", "review_status", "title", specific}
+        allowed = {*SUBJECT_FIELDS, "degree", "major", "year", "review_status", "title", specific}
+        if self.domain == "competition":
+            allowed.add("organizer")
+        if self.domain == "software_copyright":
+            allowed.add("registration_number")
         for item in self.filters:
             if item.field not in allowed:
                 raise ValueError(f"Invalid filter for {self.domain}")
@@ -628,7 +744,6 @@ def validate_query_spec(raw: Any) -> QuerySpec:
     return QuerySpecAdapter.validate_python(raw)
 
 
-# --- Unified QueryPatch Algebra & PlannerOutput ---
 
 
 class QueryPatch(_StrictModel):
@@ -639,9 +754,13 @@ class QueryPatch(_StrictModel):
     time_range: PaperTimeRange | ScholarshipTimeRange | AchievementTimeRange | None = None
     clear_time_range: bool = False
     set_filters: list[QueryFilter] = Field(default_factory=list, max_length=16)
+    application_filters: dict[str, str | None] | None = Field(
+        default=None, exclude_if=lambda filters: filters is None,
+        description="整体替换奖学金申请筛选条件。空对象清除筛选，字段值为 null 时保留空值匹配。",
+    )
     remove_filter_fields: list[str] = Field(default_factory=list, max_length=16)
     group_by: list[PaperGroupByField | ScholarshipGroupByField] | None = None
-    distinct_subject: PaperDistinctSubject | ScholarshipDistinctSubject | None = None
+    distinct_subject: PaperDistinctSubject | ScholarshipDistinctSubject | AchievementDistinctSubject | None = None
     include: list[IncludeOption] | None = None
     sort: PaperSort | ScholarshipSort | None = None
     page: int | None = Field(default=None, ge=1, le=500)
@@ -657,53 +776,6 @@ class QueryPatch(_StrictModel):
         return list(dict.fromkeys(fields))
 
 
-def export_paper_tool_input_schema() -> dict[str, Any]:
-    models = {"spec": PaperQuerySpec, "patch": QueryPatch}
-    refs, definitions = models_json_schema([(model, "validation") for model in models.values()], by_alias=True)
-    return {
-        "type": "object",
-        "properties": {name: refs[(model, "validation")] for name, model in models.items()},
-        "additionalProperties": False,
-        "minProperties": 1,
-        "maxProperties": 1,
-        **definitions,
-    }
-
-
-class ReplaceSpecAction(_StrictModel):
-    action: Literal["replace"] = "replace"
-    spec: QuerySpec
-
-
-class PatchSpecAction(_StrictModel):
-    action: Literal["patch"] = "patch"
-    patch: QueryPatch
-
-
-class ClarifyAction(_StrictModel):
-    action: Literal["clarify"] = "clarify"
-    message: str = Field(min_length=1, max_length=1000)
-    suggestions: list[str] = Field(default_factory=list, max_length=5)
-
-
-class ChatReplyAction(_StrictModel):
-    action: Literal["reply"] = "reply"
-    message: str = Field(min_length=1, max_length=1000)
-
-
-class UnsupportedAction(_StrictModel):
-    action: Literal["unsupported"] = "unsupported"
-    requested_domain: str = Field(min_length=1, max_length=60)
-    message: str = Field(min_length=1, max_length=1000)
-
-
-PlannerOutput = Annotated[
-    Union[ReplaceSpecAction, PatchSpecAction, ClarifyAction, UnsupportedAction, ChatReplyAction],
-    Field(discriminator="action"),
-]
-PlannerOutputAdapter: Final[TypeAdapter[PlannerOutput]] = TypeAdapter(PlannerOutput)
-
-
 def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
     """Remove filters, upsert replacements, and validate the merged query in its original domain."""
     allowed = PAPER_FILTER_FIELDS if previous.domain == "paper" else SCHOLARSHIP_FILTER_FIELDS
@@ -715,8 +787,6 @@ def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
 
     original_filters = {predicate.field: predicate for predicate in previous.filters}
     filters = original_filters.copy()
-    if isinstance(previous, AchievementQuerySpec):
-        allowed = ALL_FILTER_FIELDS
     for field in patch.remove_filter_fields:
         filters.pop(field, None)
     for predicate in patch.set_filters:
@@ -728,6 +798,12 @@ def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
         exclude_none=True,
         exclude_unset=True,
     )
+    if patch.application_filters is not None:
+        if not isinstance(previous, ScholarshipQuerySpec) or previous.source != "applications":
+            raise ValueError("application_filters requires a scholarship application query")
+        changes["application_filters"] = patch.application_filters
+    if isinstance(previous, ScholarshipQuerySpec) and previous.source == "applications" and patch.operation == "list":
+        changes["application_group"] = None
     if patch.clear_time_range:
         changes["time_range"] = None
     review_status = filters.get("review_status")
@@ -747,6 +823,9 @@ def apply_patch(previous: QuerySpec, patch: QueryPatch) -> QuerySpec:
         data["page"] = patch.page
     result = validate_query_spec(data)
     if patch.page is None and patch.reset_page and previous.page != 1:
+        if ("application_filters" in changes and result.application_filters.model_fields_set
+                != previous.application_filters.model_fields_set):
+            return result.model_copy(update={"page": 1})
         if filters != original_filters or any(getattr(result, field) != getattr(previous, field) for field in changes):
             return result.model_copy(update={"page": 1})
     return result
@@ -817,8 +896,15 @@ class MetricCard(_StrictModel):
     drilldown_patch: QueryPatch | None = None
 
 
+class ScholarshipTaskCount(_StrictModel):
+    task_id: str | None
+    task_title: str | None
+    record_count: int = Field(ge=1)
+
+
 class BreakdownRow(_StrictModel):
-    group_key: dict[str, str]
+    group_key: dict[str, str | None]
+    tasks: list[ScholarshipTaskCount] = Field(default_factory=list, exclude_if=lambda tasks: not tasks)
     label: str
     record_count: int = Field(ge=0)
     student_count: int = Field(ge=0)
@@ -888,17 +974,29 @@ class StudentSummaryItem(_StrictModel):
     major: str
     direction: str
     stage: str
-    matched_record_count: int = Field(ge=1)
+    matched_record_count: int = Field(ge=0)
+    applications: list[ScholarshipRecordItem] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     status_counts: dict[str, int] = Field(default_factory=dict)
     latest_status_date: str | None = Field(default=None, pattern=ISO_DATE_PATTERN)
-    source_ids: list[str] = Field(min_length=1)
+    source_ids: list[str]
+
+    @model_validator(mode="after")
+    def _match_sources(self) -> StudentSummaryItem:
+        if bool(self.source_ids) != bool(self.matched_record_count):
+            raise ValueError("student source references must agree with matched records")
+        return self
     links: EvidenceLinks
 
 
 class ScholarshipRecordItem(_StrictModel):
     item_kind: Literal["scholarship_record"] = "scholarship_record"
     application_id: str
+    title: str | None = None
+    task_id: str | None = None
+    task_title: str | None = None
+    total: float | None = None
     campaign_year: str
+    year: str = ""
     award_names: list[str] = Field(default_factory=list)
     student_id: str
     student_name: str
@@ -919,6 +1017,9 @@ class AchievementRecordItem(_StrictModel):
     archive_id: str | None
     student_id: str
     student_name: str
+    degree: str = ""
+    major: str = ""
+    year: str = ""
     title: str
     date_field: str
     review_status: VisibleReviewStatus
@@ -1010,6 +1111,7 @@ class ClarificationPrompt(_StrictModel):
     message: str
     suggestions: list[str] = Field(default_factory=list)
     student_candidates: list[DisambiguationCandidate] = Field(default_factory=list)
+    selection_query: QuerySpec | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ResultEnvelope(_StrictModel):
@@ -1050,6 +1152,7 @@ class ResultEnvelope(_StrictModel):
 
 
 class NaturalLanguageTurnInput(_StrictModel):
+    context_run_id: str | None = Field(default=None, min_length=1, max_length=36)
     mode: Literal["natural_language"] = "natural_language"
     message: str = Field(min_length=1, max_length=2000)
 
@@ -1094,7 +1197,166 @@ class ConversationSummary(_StrictModel):
     updated_at: str
 
 
+RunRef = Annotated[str, Field(pattern=r"^r[1-9][0-9]*$", max_length=10)]
+AnswerText = Annotated[str, Field(min_length=1, max_length=4000, pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")]
+FieldName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=100)]
+
+
+class TextBlock(_StrictModel):
+    type: Literal["Text", "Inference"]
+    text: AnswerText
+    runs: list[RunRef] = Field(default_factory=list, max_length=16)
+
+
+class FactBlock(_StrictModel):
+    type: Literal["Fact"]
+    run: RunRef
+    metric: MetricKey | Literal["record_count", "student_count"]
+    group_key: dict[str, str | None] | None = Field(default=None, min_length=1, max_length=12, exclude_if=lambda v: v is None)
+    compare_run: RunRef | None = None
+    operation: Literal["difference", "ratio"] | None = None
+
+    @model_validator(mode="after")
+    def _comparison(self) -> FactBlock:
+        grouped = self.metric in ("record_count", "student_count")
+        if grouped != (self.group_key is not None) or (grouped and self.compare_run):
+            raise ValueError("group metrics require one group_key and cannot compare runs")
+        if (self.compare_run is None) != (self.operation is None):
+            raise ValueError("compare_run and operation must be supplied together")
+        return self
+
+
+class LayoutNode(_StrictModel):
+    component: Literal["Column", "Row", "Grid", "Section", "Accordion", "Tabs"]
+    children: list[AnswerNode] = Field(min_length=1, max_length=64)
+    text: AnswerText | None = None
+
+
+class TextNode(_StrictModel):
+    component: Literal["Heading", "Text", "Followup"]
+    text: AnswerText
+
+
+class MetricNode(_StrictModel):
+    component: Literal["Metric"]
+    run: RunRef
+    metric: MetricKey
+
+
+class ChartNode(_StrictModel):
+    component: Literal["BarChart", "LineChart", "DonutChart"]
+    run: RunRef
+    measure: Literal["record_count", "student_count"] = "record_count"
+    dimension: FieldName | None = None
+
+
+_TableComponent = TypeVar("_TableComponent", bound=Literal["DataTable", "RecordSearch"], default=Literal["DataTable"])
+
+
+class TableNode(_StrictModel, Generic[_TableComponent]):
+    component: _TableComponent
+    run: RunRef
+    fields: list[FieldName] = Field(min_length=1, max_length=32)
+
+
+class SearchNode(TableNode[Literal["RecordSearch"]]):
+    filters: list[FieldName] = Field(default_factory=list, max_length=8)
+
+
+# The answer error formatter reads the literal directly from the unspecialized model.
+TableNode.model_fields["component"].annotation = Literal["DataTable"]
+
+
+class ResultNode(_StrictModel):
+    component: Literal["Evidence", "Portrait", "Drilldown", "Filters", "Pagination"]
+    run: RunRef
+    metric: MetricKey | None = None
+
+
+AnswerNode = Annotated[
+    LayoutNode | TextNode | MetricNode | ChartNode | TableNode | SearchNode | ResultNode,
+    Field(discriminator="component"),
+]
+LayoutNode.model_rebuild()
+
+
+class UIBlock(_StrictModel):
+    type: Literal["UI"]
+    node: AnswerNode
+
+
+class AgentAnswer(_StrictModel):
+    kind: Literal["answer", "clarification", "unsupported"] = "answer"
+    blocks: list[Annotated[TextBlock | FactBlock | UIBlock, Field(discriminator="type")]] = Field(
+        default_factory=list, max_length=64
+    )
+    surfaces: list[AnswerNode] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def _content(self) -> AgentAnswer:
+        if not self.blocks and not self.surfaces:
+            raise ValueError("answer must contain blocks or surfaces")
+        if self.kind != "answer" and not any(block.type == "Text" for block in self.blocks):
+            raise ValueError("clarification and unsupported require a Text block")
+        pending = [(block.node, 1) for block in self.blocks if isinstance(block, UIBlock)]
+        pending.extend((node, 1) for node in self.surfaces)
+        if len(pending) > 8:
+            raise ValueError("answer exceeds 8 UI roots")
+        size = sum(len(block.text) for block in self.blocks if isinstance(block, TextBlock))
+        count = 0
+        while pending:
+            node, depth = pending.pop()
+            count += 1
+            if depth > 8 or count > 64:
+                raise ValueError("surface depth exceeds 8 or node count exceeds 64")
+            if isinstance(node, LayoutNode):
+                pending.extend((child, depth + 1) for child in node.children)
+            if isinstance(node, (LayoutNode, TextNode)):
+                size += len(node.text or "")
+        if size > 12000:
+            raise ValueError("answer text exceeds 12000 characters")
+        return self
+
+
+class MetricClick(_StrictModel):
+    metric: MetricKey
+
+
+class GroupClick(_StrictModel):
+    group_key: dict[str, str | None] = Field(min_length=1, max_length=12)
+    measure: Literal["record_count", "student_count"]
+
+
+class RemoveFilter(_StrictModel):
+    remove_filter: FieldName
+
+
+class ClearTimeRange(_StrictModel):
+    clear_time_range: Literal[True]
+
+
+class PageChange(_StrictModel):
+    page: int = Field(ge=1, le=500)
+
+
+SurfaceAction = MetricClick | GroupClick | RemoveFilter | ClearTimeRange | PageChange
+
+
+class SurfaceUpdate(_StrictModel):
+    target: Literal["main", "detail"]
+    messages: list[dict[str, Any]]
+    answer: AgentAnswer
+    result: ResultEnvelope
+
+
+class ToolStep(_StrictModel):
+    tool: FieldName
+    status: Literal["running", "completed", "retry", "clarification", "failed"]
+
+
 class TurnTimelineItem(_StrictModel):
+    messages: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda messages: not messages)
+    steps: list[ToolStep] = Field(default_factory=list, exclude_if=lambda steps: not steps)
     id: str
     turn_index: int = Field(ge=1)
     input_mode: Literal["natural_language", "drilldown_patch", "structured_spec"]
@@ -1109,6 +1371,8 @@ class TurnTimelineItem(_StrictModel):
     clarification: ClarificationPrompt | None = None
     error_code: str | None = None
     assistant_message: str | None = None
+    answer: AgentAnswer | None = None
+    answer_error: str | None = None
     created_at: str
 
 
@@ -1116,17 +1380,12 @@ class ConversationDetail(_StrictModel):
     conversation: ConversationSummary
     active_query: QuerySpec | None = None
     turns: list[TurnTimelineItem] = Field(default_factory=list)
+    earlier_results: dict[str, list[ResultEnvelope]] = Field(default_factory=dict)
     latest_result: ResultEnvelope | None = None
     latest_results: list[ResultEnvelope] = Field(default_factory=lambda data: (
         [data["latest_result"]] if data["latest_result"] and data["latest_result"].query_run_id else []
     ))
 
-
-class VisualArtifact(_StrictModel):
-    kind: Literal["html_sandbox"] = "html_sandbox"
-    title: str = Field(default="", max_length=80)
-    html: str = Field(min_length=1, max_length=16384)
-    source_run_ids: list[str] = Field(min_length=1)
 
 
 class TurnResponse(_StrictModel):
@@ -1134,13 +1393,6 @@ class TurnResponse(_StrictModel):
     conversation_lock_version: int = Field(ge=0)
     turn: TurnTimelineItem
     result: ResultEnvelope
-    analysis: str | None = Field(default=None, description="Generated summary for the initial response only.")
-    analysis_notice: str | None = Field(
-        default=None, description="Initial-response notice when the analysis cannot be verified but the result cards are valid."
-    )
-    visual: VisualArtifact | None = Field(
-        default=None, description="Initial-response sandboxed HTML visualization grounded in results."
-    )
     results: list[ResultEnvelope] = Field(default_factory=lambda data: (
         [data["result"]] if data["result"].query_run_id else []
     ))
@@ -1154,18 +1406,9 @@ def export_schemas() -> dict[str, Any]:
         "turn_request_schema": TurnRequest.model_json_schema(by_alias=True),
         "turn_response_schema": TurnResponse.model_json_schema(by_alias=True),
         "conversation_detail_schema": ConversationDetail.model_json_schema(by_alias=True),
-        "planner_output_schema": PlannerOutputAdapter.json_schema(by_alias=True),
+        "agent_answer_schema": AgentAnswer.model_json_schema(by_alias=True),
         "metric_catalog": {k: v.model_dump(mode="json") for k, v in METRIC_CATALOG.items()},
     }
-
-
-class TeacherAgentError(Exception):
-    status_code = 422
-    code = "INVALID_QUERY"
-
-    def __init__(self, message, *, retry_after_seconds=None):
-        super().__init__(message)
-        self.retry_after_seconds = retry_after_seconds
 
 
 class ResourceNotFoundError(TeacherAgentError):
@@ -1188,32 +1431,13 @@ class IdempotencyConflictError(TeacherAgentError):
     code = "IDEMPOTENCY_CONFLICT"
 
 
-class PlannerUnavailableError(TeacherAgentError):
-    status_code = 503
-    code = "PLANNER_UNAVAILABLE"
-
-
-class PlannerConfigError(TeacherAgentError):
-    status_code = 503
-    code = "PLANNER_CONFIG_ERROR"
-
-
-class PlannerInvalidOutputError(TeacherAgentError):
-    status_code = 502
-    code = "INVALID_PLANNER_OUTPUT"
-
-
 class RetryableToolInputError(TeacherAgentError):
     code = "RETRYABLE_TOOL_INPUT"
 
 
-class AgentResultViewChangedError(ConcurrencyConflictError):
-    pass
-
-
 @dataclass(frozen=True, slots=True)
 class TurnBudget:
-    max_queries: int = 5
+    max_queries: int = 8
     max_tool_retries: int = 2
     max_turn_retries: int = 1
 

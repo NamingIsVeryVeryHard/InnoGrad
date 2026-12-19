@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import date, datetime
 import hashlib
 import json
 import re
-from urllib.parse import urlparse, urlsplit
-from typing import Any, Literal
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime
 from functools import partial
+from typing import Any, Literal
+from urllib.parse import urlparse, urlsplit
 
 from ..assessments import rules as assessment_rules
 
@@ -584,8 +584,8 @@ _TEXT_REQUIRED_KEYS: tuple[str, ...] = (
     "registration_status",
 )
 _REGISTERED_EXTRA_KEYS: tuple[str, ...] = ("registration_number", "registration_date")
-_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,49}$")
-_REGISTRATION_NUMBER_RE = re.compile(
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,49}$")
+REGISTRATION_NUMBER_RE = re.compile(
     r"^[\u4e00-\u9fffA-Za-z0-9][\u4e00-\u9fffA-Za-z0-9\-/._]{3,63}$"
 )
 _HOLDER_SPLIT_RE = re.compile(r"[\r\n,，、;；]+")
@@ -628,7 +628,7 @@ def _normalize_copyright_holders(value: object) -> list[str]:
 
 def _validate_version(value: object) -> str:
     cleaned = clean_required_text(value, "版本号", max_length=50)
-    if not _VERSION_RE.fullmatch(cleaned):
+    if not VERSION_RE.fullmatch(cleaned):
         raise ValueError("版本号格式无效，仅允许字母、数字及 . _ + -（如 V1.0）")
     return cleaned
 
@@ -639,7 +639,7 @@ def _normalize_registration_details(
     """Enforce conditional requirement: number and date are required iff registered."""
     if status == "registered":
         reg_number = clean_required_text(number_raw, "登记号", max_length=64)
-        if not _REGISTRATION_NUMBER_RE.fullmatch(reg_number):
+        if not REGISTRATION_NUMBER_RE.fullmatch(reg_number):
             raise ValueError("登记号格式无效，请填写 4 至 64 位有效登记号")
         reg_date = validate_iso_date(date_raw, "登记日期")
         return reg_number, reg_date
@@ -735,6 +735,10 @@ _RESEARCH_PROJECT_FIELDS = frozenset(
         "metadata_version",
         "title",
         *RESEARCH_PROJECT_REQUIRED_FIELDS,
+        "project_number",
+        "approving_institution",
+        "project_start_date",
+        "project_end_date",
         "role_description",
         "linked_artifacts",
         "period",
@@ -833,6 +837,24 @@ def canonicalize_research_project_form(
         "linked_artifacts": artifacts,
         "research_project_key": canonical_key,
     }
+    for key, label, limit in (
+        ("project_number", "项目编号", 100),
+        ("approving_institution", "批准机构", 200),
+    ):
+        value = clean_optional_text(data.get(key), label, limit)
+        if value:
+            result[key] = value
+    for key, label in (
+        ("project_start_date", "项目开始日期"),
+        ("project_end_date", "项目结束日期"),
+    ):
+        value = clean_optional_text(data.get(key), label, 10)
+        if value:
+            result[key] = validate_iso_date(value, label)
+    start = result.get("project_start_date")
+    end = result.get("project_end_date")
+    if start and end and end < start:
+        raise ValueError("项目结束日期不能早于项目开始日期")
     if period:
         result["period"] = period
     return result

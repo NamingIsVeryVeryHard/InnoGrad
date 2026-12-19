@@ -4,35 +4,53 @@ All generated accounts, documents and review results are marked as simulations.
 No external model is contacted; existing accounts and records are never replaced.
 """
 
-from datetime import date, datetime, time, timedelta, timezone
+import argparse
+import hashlib
+import io
+import json
+import os
+import secrets
+import zipfile
+from collections.abc import Iterator, Mapping
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from uuid import uuid5, NAMESPACE_URL
-from zoneinfo import ZoneInfo
-import argparse, hashlib, io, json, os, secrets, zipfile
+from typing import Literal, TypedDict, cast
+from uuid import NAMESPACE_URL, uuid5
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
+
 from sqlalchemy import select
-from .db import (
-    User,
-    Supervision,
-    StudentProfile,
-    Task,
-    Assignment,
-    Submission,
-    Version,
-    File,
-    Decision,
-    Archive,
-    AIJob,
-    GrowthEntry,
-    WarningAction,
-    FollowUp,
-    Audit,
-    connect,
-    now,
-)
+from sqlalchemy.orm import Session, sessionmaker
+
+from . import seed_rich
 from .access import password_hash
+from .db import (
+    AIJob,
+    Archive,
+    Assignment,
+    Audit,
+    Decision,
+    File,
+    FollowUp,
+    GrowthEntry,
+    PortraitSnapshot,
+    StudentProfile,
+    Submission,
+    Supervision,
+    Task,
+    User,
+    Version,
+    WarningAction,
+    connect,
+)
 from .growth.portraits import ensure_snapshot
 from .growth.warnings import warning_candidates
+from .seed_rich import Form
+from .submissions.forms import (
+    default_requirements_for_kind,
+    normalize_file_roles,
+    validate_submission_form,
+)
 
 BATCH = "innograd-synthetic-cohort-v1"
 STUDENTS = [
@@ -51,19 +69,19 @@ STUDENTS = [
 ]
 
 
-def ident(key):
+def ident(key: str) -> str:
     return str(uuid5(NAMESPACE_URL, BATCH + "/" + key))
 
 
-def stamp(day):
+def stamp(day: date) -> str:
     return (
         datetime.combine(day, time(10), tzinfo=ZoneInfo("Asia/Shanghai"))
-        .astimezone(timezone.utc)
+        .astimezone(UTC)
         .isoformat()
     )
 
 
-def docx_bytes(title, form):
+def docx_bytes(title: str, form: Mapping[str, object]) -> bytes:
     paragraphs = [
         title,
         "模拟数据 · 仅用于 InnoGrad 功能演示，不对应真实学生或真实成果。",
@@ -90,18 +108,80 @@ def docx_bytes(title, form):
     return output.getvalue()
 
 
-def seed_scenarios(factory, root, bundle, as_of):
+def default_papers(
+    i: int, year: int, direction: str, as_of: date
+) -> Iterator[tuple[date, Form]]:
+    for j in range(1 if year >= 2025 else 2):
+        paper_day = as_of - timedelta(
+            days=20 + j * 4 if year == 2026 else 95 - j * 35 - i
+        )
+        publication = (
+            "submitted"
+            if year == 2026
+            else "published"
+            if year == 2023 and j == 0
+            else "accepted"
+        )
+        paper_form: Form = {
+            "title": "[模拟] "
+            + direction
+            + ("：研究方法与实验验证" if j == 0 else "：系统原型与应用研究"),
+            "publication_status": publication,
+            "journal": "模拟教育智能研究会议（非真实刊物）",
+            "doi": "",
+            {
+                "submitted": "submission_date",
+                "accepted": "acceptance_date",
+                "published": "publication_date",
+            }[publication]: paper_day.isoformat(),
+            "contribution": f"本人负责{direction}研究中的方案设计、实验实现与结果分析；整理代码、数据说明及实验复核记录。",
+        }
+        yield paper_day, paper_form
+
+
+class _SeedInfo(TypedDict):
+    batch: str
+    credentials_file: str
+
+
+class LoadedCohort(_SeedInfo):
+    status: Literal["already_loaded"]
+
+
+class CreatedCohort(_SeedInfo):
+    status: Literal["created"]
+    students: int
+    files: int
+    manifest_file: str
+
+
+def seed_scenarios(
+    factory: sessionmaker[Session],
+    root: str | Path,
+    bundle: str | Path,
+    as_of: date,
+    rich: bool = False,
+) -> CreatedCohort | LoadedCohort:
     root = Path(root)
     bundle = Path(bundle)
     marker = ident("loaded")
     with factory() as session:
-        if session.get(Audit, marker):
+        loaded = session.get(Audit, marker)
+        if loaded:
+            if rich and loaded.action != "simulation.rich_cohort_loaded":
+                raise ValueError(
+                    "Default cohort already loaded. Use a fresh database for --rich."
+                )
             return {
                 "status": "already_loaded",
                 "batch": BATCH,
                 "credentials_file": str(bundle / "accounts.json"),
             }
-        for i in range(12):
+        if rich and as_of < date(2026, 9, 3):
+            raise ValueError(
+                "The 2026 cohort enrolls September 1 and archiving takes two days"
+            )
+        for i in range(len(STUDENTS)):
             if session.scalar(
                 select(User).where(User.username == f"sim_student_{i + 1:02}")
             ):
@@ -114,14 +194,17 @@ def seed_scenarios(factory, root, bundle, as_of):
         )
     bundle.mkdir(parents=True, mode=0o700)
     root.mkdir(parents=True, exist_ok=True)
-    written = []
-    accounts = []
+    written: list[Path] = []
+    accounts: list[Form] = []
+    students: list[Form] = []
     manifest = {
         "batch": BATCH,
         "simulation": True,
         "as_of": as_of.isoformat(),
-        "students": [],
+        "students": students,
     }
+    if rich:
+        manifest["rich"] = True
     try:
         with factory.begin() as session:
             manager = session.scalar(
@@ -143,24 +226,42 @@ def seed_scenarios(factory, root, bundle, as_of):
             session.add(sim_actor)
             session.flush()
 
-            def task(key, title, sid, period, deadline):
-                t = Task(
-                    id=ident("task/" + key),
-                    title="[模拟] " + title,
-                    period=period,
-                    deadline=stamp(deadline),
-                    reviewer_id=teacher.id,
-                    requirements={
-                        "version": "simulation-annual-v1",
-                        "required_fields": ["summary", "plan"],
-                        "attachment_required": True,
-                        "review_policy": "simulation",
-                        "simulation": True,
-                    },
-                    created_by=manager.id,
+            shared_tasks: dict[str, Task] = {}
+
+            def task(
+                key: str,
+                title: str,
+                sid: str,
+                period: str,
+                deadline: date,
+                kind: str = "annual",
+            ) -> Task:
+                task_key = (
+                    kind + "/" + title if kind in ("scholarship", "midterm") else key
                 )
-                session.add(t)
-                session.flush()
+                t = shared_tasks.get(task_key)
+                if t is None:
+                    t = Task(
+                        id=ident("task/" + task_key),
+                        title="[模拟] " + title,
+                        period=period,
+                        deadline=stamp(deadline),
+                        reviewer_id=teacher.id,
+                        requirements=default_requirements_for_kind(kind)
+                        if kind != "annual"
+                        else {
+                            **({"kind": kind} if rich else {}),
+                            "version": "simulation-annual-v1",
+                            "required_fields": ["summary", "plan"],
+                            "attachment_required": True,
+                            "review_policy": "simulation",
+                            "simulation": True,
+                        },
+                        created_by=manager.id,
+                    )
+                    session.add(t)
+                    session.flush()
+                    shared_tasks[task_key] = t
                 session.add(
                     Assignment(
                         id=ident("assignment/" + key), task_id=t.id, student_id=sid
@@ -169,21 +270,46 @@ def seed_scenarios(factory, root, bundle, as_of):
                 return t
 
             def material(
-                key,
-                student,
-                kind,
-                title,
-                form,
-                period,
-                day,
-                status="archived",
-                task_row=None,
-            ):
-                form = {
-                    "title": "[模拟] " + title,
-                    **form,
-                    "simulation_notice": "全部内容为模拟，不用于真实评价",
-                }
+                key: str,
+                student: User,
+                kind: str,
+                title: str,
+                form: Mapping[str, object],
+                period: str,
+                day: date,
+                status: str = "archived",
+                task_row: Task | None = None,
+                role: str | None = "other_proof",
+                reference: Version | None = None,
+            ) -> tuple[Submission, Version | None, File | None]:
+                file_id = ident("file/" + key)
+                ids = [file_id] if role else []
+                fields: Form = {"title": "[模拟] " + title, **form}
+                requirements: Form = (
+                    cast(Form, task_row.requirements)
+                    if task_row
+                    else {
+                        "version": "simulation-paper-v1",
+                        "review_policy": "simulation",
+                    }
+                )
+                roles: dict[str, str] = {}
+                if rich:
+                    if not task_row:
+                        requirements = default_requirements_for_kind(kind)
+                        fields["period"] = period
+                    if kind == "paper":
+                        role = {
+                            "submitted": "submission_proof",
+                            "accepted": "acceptance_proof",
+                            "published": "publication_proof",
+                        }[str(fields["publication_status"])]
+                    fields = validate_submission_form(kind, fields, ids, requirements)
+                    roles = normalize_file_roles(
+                        ids, {file_id: role} if role else {}, kind=kind
+                    )
+                else:
+                    fields["simulation_notice"] = "全部内容为模拟，不用于真实评价"
                 sub = Submission(
                     id=ident("submission/" + key),
                     student_id=student.id,
@@ -196,28 +322,38 @@ def seed_scenarios(factory, root, bundle, as_of):
                 )
                 session.add(sub)
                 session.flush()
-                data = docx_bytes(form["title"], form)
-                storage = ident("storage/" + key)
-                path = root / storage
-                if path.exists():
-                    raise ValueError("Synthetic file collision; no file overwritten")
-                path.write_bytes(data)
-                written.append(path)
-                f = File(
-                    id=ident("file/" + key),
-                    owner_id=student.id,
-                    submission_id=sub.id,
-                    name=form["title"] + ".docx",
-                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    storage_key=storage,
-                    sha256=hashlib.sha256(data).hexdigest(),
-                    size=len(data),
-                )
-                session.add(f)
-                session.flush()
-                sub.draft = {"form": form, "file_ids": [f.id], "reference_ids": []}
+                f = None
+                if ids:
+                    file_title = str(fields["title"])
+                    data = docx_bytes(file_title, fields)
+                    storage = ident("storage/" + key)
+                    path = root / storage
+                    if path.exists():
+                        raise ValueError(
+                            "Synthetic file collision; no file overwritten"
+                        )
+                    path.write_bytes(data)
+                    written.append(path)
+                    f = File(
+                        id=file_id,
+                        owner_id=student.id,
+                        submission_id=sub.id,
+                        name=file_title + ".docx",
+                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        storage_key=storage,
+                        sha256=hashlib.sha256(data).hexdigest(),
+                        size=len(data),
+                    )
+                    session.add(f)
+                    session.flush()
+                sub.draft = {
+                    "form": fields,
+                    "file_ids": ids,
+                    "reference_ids": [reference.submission_id] if reference else [],
+                    **({"file_roles": roles} if rich else {}),
+                }
                 if status == "draft":
-                    return sub, None, None
+                    return sub, None, f
                 v = Version(
                     id=ident("version/" + key),
                     submission_id=sub.id,
@@ -225,15 +361,23 @@ def seed_scenarios(factory, root, bundle, as_of):
                     created_at=stamp(day),
                     snapshot={
                         "simulation": True,
-                        "form": form,
-                        "file_ids": [f.id],
-                        "references": [],
-                        "requirements": task_row.requirements
-                        if task_row
-                        else {
-                            "version": "simulation-paper-v1",
-                            "review_policy": "simulation",
-                        },
+                        "form": fields,
+                        "file_ids": ids,
+                        **(
+                            {"file_roles": roles, "correction_id": None} if rich else {}
+                        ),
+                        "references": [
+                            {
+                                "submission_id": reference.submission_id,
+                                "kind": "paper",
+                                "version_id": reference.id,
+                                "recognition": "archived",
+                                "form": cast(Form, reference.snapshot)["form"],
+                            }
+                        ]
+                        if reference
+                        else [],
+                        "requirements": requirements,
                         "period": period,
                         "late": False,
                         "review_workflow": "simulation",
@@ -242,20 +386,24 @@ def seed_scenarios(factory, root, bundle, as_of):
                 session.add(v)
                 session.flush()
                 sub.current_version_id = v.id
-                if status in ("archived", "returned"):
+                if status in ("approved", "archived", "returned"):
                     d = Decision(
                         id=ident("decision/" + key),
                         version_id=v.id,
                         reviewer_id=sim_actor.id,
                         actor_type="simulation",
-                        outcome="approved" if status == "archived" else "returned",
+                        outcome="returned" if status == "returned" else "approved",
                         opinion="[模拟审核记录] 材料结构与引用记录完整，供界面演示。"
-                        if status == "archived"
+                        if status != "returned"
                         else "[模拟退回意见] 请补充实验条件、本人贡献说明与对应证据。",
                         created_at=stamp(day + timedelta(days=1)),
                     )
                     session.add(d)
                     session.flush()
+                    if kind in ("midterm", "scholarship"):
+                        session.add(
+                            seed_rich.assessment_review(kind, d, fields, requirements)
+                        )
                     if status == "archived":
                         a = Archive(
                             id=ident("archive/" + key),
@@ -266,7 +414,7 @@ def seed_scenarios(factory, root, bundle, as_of):
                         session.add(a)
                         session.flush()
                         sub.effective_archive_id = a.id
-                        snap = ensure_snapshot(session, a, sub)
+                        snap = cast(PortraitSnapshot, ensure_snapshot(session, a, sub))
                         snap.created_at = a.created_at
                 session.add(
                     Audit(
@@ -279,20 +427,20 @@ def seed_scenarios(factory, root, bundle, as_of):
                 return sub, v, f
 
             def growth(
-                key,
-                sid,
-                kind,
-                title,
-                body,
-                period,
-                day,
-                due=None,
-                status=None,
-                dimension=None,
-                version=None,
-                field=None,
-                quote=None,
-            ):
+                key: str,
+                sid: str,
+                kind: str,
+                title: str,
+                body: str,
+                period: str,
+                day: date,
+                due: date | None = None,
+                status: str | None = None,
+                dimension: str | None = None,
+                version: Version | None = None,
+                field: str | None = None,
+                quote: str | None = None,
+            ) -> GrowthEntry:
                 row = GrowthEntry(
                     id=ident("growth/" + key),
                     student_id=sid,
@@ -323,7 +471,7 @@ def seed_scenarios(factory, root, bundle, as_of):
                 student = User(
                     id=ident(prefix),
                     username=username,
-                    name=name + "（模拟）",
+                    name=name if rich else name + "（模拟）",
                     role="student",
                     password_hash=password_hash(password),
                 )
@@ -346,7 +494,11 @@ def seed_scenarios(factory, root, bundle, as_of):
                             id=ident(prefix + "/relation/" + actor.role),
                             student_id=student.id,
                             teacher_id=actor.id,
-                            valid_from=stamp(as_of - timedelta(days=400)),
+                            valid_from=stamp(
+                                date(year, 9, 1)
+                                if rich
+                                else as_of - timedelta(days=400)
+                            ),
                         )
                     )
                 accounts.append(
@@ -356,9 +508,12 @@ def seed_scenarios(factory, root, bundle, as_of):
                         "name": student.name,
                         "role": "student",
                         "scenario": scenario,
+                        **({"simulation": True} if rich else {}),
                     }
                 )
                 base_day = as_of - timedelta(days=35 if year == 2026 else 220 - i * 7)
+                if rich:
+                    base_day = max(base_day, date(year, 9, 1))
                 period = "2026—2027" if year == 2026 else "2025—2026"
                 annual = task(
                     prefix + "/baseline",
@@ -384,45 +539,29 @@ def seed_scenarios(factory, root, bundle, as_of):
                     base_day,
                     task_row=annual,
                 )
-                versions = [bv]
+                assert bv and bf
+                archived_paper: Version | None = None
                 files = [bf.id]
                 submissions = [baseline.id]
-                for j in range(1 if year >= 2025 else 2):
-                    paper_day = as_of - timedelta(
-                        days=20 + j * 4 if year == 2026 else 95 - j * 35 - i
-                    )
-                    publication = (
-                        "submitted"
-                        if year == 2026
-                        else "published"
-                        if year == 2023 and j == 0
-                        else "accepted"
-                    )
-                    paper_form = {
-                        "publication_status": publication,
-                        "journal": "模拟教育智能研究会议（非真实刊物）",
-                        "doi": "",
-                        {
-                            "submitted": "submission_date",
-                            "accepted": "acceptance_date",
-                            "published": "publication_date",
-                        }[publication]: paper_day.isoformat(),
-                        "contribution": f"本人负责{direction}研究中的方案设计、实验实现与结果分析；整理代码、数据说明及实验复核记录。",
-                    }
+                history = (
+                    seed_rich.archived_papers(i, name, year, as_of)
+                    if rich
+                    else default_papers(i, year, direction, as_of)
+                )
+                for j, (paper_day, paper_form) in enumerate(history):
                     sp, vp, fp = material(
                         prefix + f"/paper{j}",
                         student,
                         "paper",
-                        direction
-                        + (
-                            "：研究方法与实验验证" if j == 0 else "：系统原型与应用研究"
-                        ),
+                        "",
                         paper_form,
-                        "2026—2027",
+                        seed_rich.academic_period(paper_day) if rich else "2026—2027",
                         paper_day,
                     )
                     submissions.append(sp.id)
-                    versions.append(vp)
+                    if j == 0:
+                        archived_paper = vp
+                    assert fp
                     files.append(fp.id)
                 # Current-period report ensures current-year six-direction coverage for senior cohorts.
                 current_v = bv
@@ -445,7 +584,7 @@ def seed_scenarios(factory, root, bundle, as_of):
                         task_row=t,
                     )
                     submissions.append(ss.id)
-                    versions.append(vv)
+                    assert vv and ff
                     files.append(ff.id)
                     current_v = vv
                 for dim, field in [
@@ -470,7 +609,7 @@ def seed_scenarios(factory, root, bundle, as_of):
                         dimension=dim,
                         version=current_v,
                         field=field,
-                        quote=current_v.snapshot["form"][field],
+                        quote=form[field],
                     )
                 growth(
                     prefix + "/goal",
@@ -529,7 +668,7 @@ def seed_scenarios(factory, root, bundle, as_of):
                         else as_of - timedelta(days=7),
                     )
                     if scenario == "overdue":
-                        ss, _, _ = material(
+                        ss, _, draft_file = material(
                             prefix + "/private-draft",
                             student,
                             "annual",
@@ -544,6 +683,8 @@ def seed_scenarios(factory, root, bundle, as_of):
                             extra_task,
                         )
                         submissions.append(ss.id)
+                        if rich and draft_file:
+                            files.append(draft_file.id)
                 if scenario in (
                     "returned",
                     "returned_tracking",
@@ -571,11 +712,12 @@ def seed_scenarios(factory, root, bundle, as_of):
                         extra_task,
                     )
                     submissions.append(ss.id)
+                    assert vv and ff
                     files.append(ff.id)
                     if scenario == "agent_exception":
-                        pack = {
+                        pack: Form = {
                             "version_id": vv.id,
-                            "snapshot": vv.snapshot,
+                            "snapshot": cast(Form, vv.snapshot),
                             "files": [
                                 {
                                     "id": ff.id,
@@ -638,10 +780,15 @@ def seed_scenarios(factory, root, bundle, as_of):
                         due=as_of - timedelta(days=2),
                     )
                 session.flush()
-                warnings = warning_candidates(
-                    session,
-                    [student.id],
-                    datetime.combine(as_of, time(12), tzinfo=ZoneInfo("Asia/Shanghai")),
+                warnings = cast(
+                    list[dict[str, object]],
+                    warning_candidates(
+                        session,
+                        [student.id],
+                        datetime.combine(
+                            as_of, time(12), tzinfo=ZoneInfo("Asia/Shanghai")
+                        ),
+                    ),
                 )
                 for w in warnings:
                     if scenario in (
@@ -652,7 +799,7 @@ def seed_scenarios(factory, root, bundle, as_of):
                     ):
                         session.add(
                             WarningAction(
-                                id=ident(prefix + "/action/" + w["kind"]),
+                                id=ident(prefix + "/action/" + str(w["kind"])),
                                 warning_key=w["id"],
                                 student_id=student.id,
                                 actor_id=teacher.id,
@@ -670,6 +817,7 @@ def seed_scenarios(factory, root, bundle, as_of):
                             )
                         )
                 if scenario == "cleared":
+                    assert demo_entry
                     demo_entry.status = "done"
                     demo_entry.updated_at = stamp(as_of)
                     demo_entry.lock_version = 1
@@ -685,7 +833,46 @@ def seed_scenarios(factory, root, bundle, as_of):
                             status="done" if i == 0 else "open",
                         )
                     )
-                manifest["students"].append(
+                if rich:
+                    assert archived_paper
+                    paper_snapshot = cast(dict[str, Form], archived_paper.snapshot)
+                    for record in seed_rich.records(
+                        i, name, year, stage, as_of, paper_snapshot["form"]
+                    ):
+                        key = f"{prefix}/{record.kind}/{record.status}"
+                        task_row = None
+                        if record.task_title:
+                            task_row = task(
+                                key,
+                                record.task_title,
+                                student.id,
+                                "2026—2027",
+                                as_of + timedelta(days=14),
+                                record.kind,
+                            )
+                        if record.artifact:
+                            record.form["linked_artifacts"] = [
+                                {**record.artifact, "file_id": ident("file/" + key)}
+                            ]
+                        sub, _, attachment = material(
+                            key,
+                            student,
+                            record.kind,
+                            "",
+                            record.form,
+                            "2026—2027",
+                            record.day,
+                            record.status,
+                            task_row,
+                            record.role,
+                            reference=archived_paper
+                            if record.kind == "scholarship"
+                            else None,
+                        )
+                        submissions.append(sub.id)
+                        if attachment:
+                            files.append(attachment.id)
+                students.append(
                     {
                         "id": student.id,
                         "name": student.name,
@@ -705,7 +892,9 @@ def seed_scenarios(factory, root, bundle, as_of):
                 Audit(
                     id=marker,
                     actor_id=manager.id,
-                    action="simulation.cohort_loaded",
+                    action="simulation.rich_cohort_loaded"
+                    if rich
+                    else "simulation.cohort_loaded",
                     object_id=marker,
                 )
             )
@@ -739,7 +928,7 @@ def seed_scenarios(factory, root, bundle, as_of):
         raise
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--as-of",
@@ -747,6 +936,11 @@ def main():
         default=datetime.now(ZoneInfo("Asia/Shanghai")).date(),
     )
     parser.add_argument("--bundle", default="runtime/simulation-cohort-v1")
+    parser.add_argument(
+        "--rich",
+        action="store_true",
+        help="Generate all material types and review states",
+    )
     args = parser.parse_args()
     _, factory = connect()
     print(
@@ -756,6 +950,7 @@ def main():
                 os.getenv("FILE_ROOT", "runtime/files"),
                 args.bundle,
                 args.as_of,
+                rich=args.rich,
             ),
             ensure_ascii=False,
         )

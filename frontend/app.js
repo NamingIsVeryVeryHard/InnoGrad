@@ -10,14 +10,30 @@ import {
   renderAnnualOperations,
   renderAnnualReview,
 } from "./annual-review.js";
-import { fieldLabels, formatValue } from "./teacher-chat/field-labels.js";
+import {
+  fieldLabels,
+  formatValue,
+  reviewOpinion,
+} from "./teacher-chat/field-labels.js";
 let me = null,
   csrf = "",
   people = [],
   records = [],
   tasks = [],
   annualOperations = [],
-  selected = null;
+  reviewQueue = [],
+  notifications = [],
+  selected = null,
+  draftDirty = false,
+  renderedDetailKey = "",
+  lastPortraitPending = 0,
+  notifOpen = false,
+  refreshSeq = 0,
+  refreshAbort = null,
+  manualRefreshInFlight = false,
+  openSeq = 0,
+  openAbort = null,
+  pollTimer = null;
 const $ = (id) => document.getElementById(id);
 const states = {
   draft: "草稿",
@@ -26,17 +42,24 @@ const states = {
   approved: "已通过 · 等待归档",
   archived: "已归档",
 };
+const notificationOutcomeLabels = {
+  archived: "已通过并归档",
+  returned: "退回补正",
+  institution_required: "已转交机构复核",
+};
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
   if (text != null) n.textContent = text;
   if (cls) n.className = cls;
   return n;
 };
+let messageTimer = null;
 function message(text, error = false) {
   $("message").textContent = text;
   $("message").className = error ? "error" : "";
   $("message").style.display = "block";
-  setTimeout(() => ($("message").style.display = "none"), 6000);
+  if (messageTimer) clearTimeout(messageTimer);
+  messageTimer = setTimeout(() => ($("message").style.display = "none"), 6000);
 }
 const randomId = () => {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
@@ -61,6 +84,7 @@ async function api(path, options = {}) {
   options.signal?.throwIfAborted();
   if (!r.ok) {
     if (r.status === 401 && me && me === requestUser) {
+      stopPolling();
       me = null;
       csrf = "";
       publishSession();
@@ -87,24 +111,535 @@ async function guard(fn) {
   try {
     await fn();
   } catch (e) {
+    if (e?.name === "AbortError") return;
     message(e.message, true);
   }
 }
 function person(id) {
-  return people.find((p) => p.id === id)?.name || id;
+  return people.find((p) => p.id === id)?.name || "姓名未登记";
 }
-async function refresh() {
-  [people, records, tasks, annualOperations] = await Promise.all([
-    api("/people"),
-    api("/submissions"),
-    api("/me/tasks"),
-    me.role === "operator" ? api("/annual-review/operations") : [],
-  ]);
-  render();
-  if (selected) await openRecord(selected);
+function isOrdinarySubmission(r) {
+  return Boolean(
+    r && !r.annual_review && r.kind !== "annual" && !isAssessment(r.kind),
+  );
 }
-function render() {
-  $("identity").replaceChildren(
+function isOrdinaryStudentRecord(r) {
+  return Boolean(
+    me?.role === "student" &&
+    r &&
+    me.id === r.student_id &&
+    isOrdinarySubmission(r),
+  );
+}
+function recordTitle(r) {
+  if (!r) return "培养材料";
+  const form = r.draft?.form || r.versions?.at(-1)?.snapshot?.form || {};
+  const fallback = KIND_SHORT_TITLES[r.kind] || "培养材料";
+  return (
+    form.software_name ||
+    form.project_name ||
+    form.title ||
+    form.competition_name ||
+    form.activity_name ||
+    fallback
+  );
+}
+function currentVersionNumber(r) {
+  if (!r?.versions?.length) return 0;
+  const matched = r.versions.find((v) => v.id === r.current_version_id);
+  return matched?.number || r.versions.length;
+}
+function queueItemFor(submissionId) {
+  return reviewQueue.find((q) => q.submission_id === submissionId) || null;
+}
+function dedupeById(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+function studentPendingCorrections() {
+  if (me?.role !== "student") return [];
+  return dedupeById(
+    records.filter((r) => r.student_id === me.id && r.status === "returned"),
+  );
+}
+function studentArchivedAdvice() {
+  if (me?.role !== "student") return [];
+  return dedupeById(
+    records.filter(
+      (r) =>
+        r.student_id === me.id &&
+        r.status === "archived" &&
+        isOrdinarySubmission(r) &&
+        queueItemFor(r.id)?.student_action_required === true,
+    ),
+  );
+}
+function studentStatusText(r, q) {
+  if (!r) return "状态已更新";
+  if (r.annual_review) return recordStatusLabel(r, states);
+  if (r.status === "returned") return "待补正";
+  if (r.status === "approved") return "已通过 · 正在归档";
+  if (r.status === "archived") return "已归档";
+  if (r.status === "draft") return "草稿";
+  if (r.status === "pending_review") {
+    if (q?.institution_required && q.version_id === r.current_version_id)
+      return "等待机构复核";
+    const job = (r.ai_jobs || [])
+      .filter((j) => j.version_id === r.current_version_id)
+      .at(-1);
+    if (job?.status === "queued") return "排队审核中";
+    if (!job || job.status === "running") return "审核中";
+    return "待教师复核";
+  }
+  return recordStatusLabel(r, states);
+}
+function notificationState(n) {
+  const r = records.find((item) => item.id === n.submission_id);
+  const q = queueItemFor(n.submission_id);
+  if (!r) {
+    return {
+      stale: true,
+      badge: "历史通知",
+      currentText: "当前状态已更新",
+      actionText: "查看材料",
+    };
+  }
+  const curVer = currentVersionNumber(r);
+  const curStatus = studentStatusText(r, q);
+  if (
+    r.current_version_id &&
+    n.version_id &&
+    r.current_version_id !== n.version_id
+  ) {
+    return {
+      stale: true,
+      badge: "旧通知",
+      currentText: `已更新至 V${curVer} · 当前：${curStatus}`,
+      actionText: "查看最新",
+    };
+  }
+  const stillCurrent =
+    (n.outcome === "returned" && r.status === "returned") ||
+    (n.outcome === "archived" && r.status === "archived") ||
+    (n.outcome === "institution_required" &&
+      r.status === "pending_review" &&
+      (!q || q.institution_required !== false));
+  if (stillCurrent) {
+    return {
+      stale: false,
+      badge: "当前状态",
+      currentText: `当前：${curStatus}`,
+      actionText: n.outcome === "returned" ? "去补正" : "查看材料",
+    };
+  }
+  return {
+    stale: true,
+    badge: "旧通知",
+    currentText: `状态已变更 · 当前：${curStatus}`,
+    actionText: "查看最新",
+  };
+}
+function isEditingDetail() {
+  if (draftDirty) return true;
+  const detail = $("detail");
+  const active = document.activeElement;
+  return Boolean(
+    detail &&
+    active &&
+    detail.contains(active) &&
+    ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName),
+  );
+}
+function isEditingManager() {
+  const manager = $("manager");
+  const active = document.activeElement;
+  return Boolean(
+    manager && !manager.hidden && active && manager.contains(active),
+  );
+}
+function detailFingerprint(r, aiResult, portrait) {
+  const jobs = (r.ai_jobs || [])
+    .filter((j) => j.version_id === r.current_version_id)
+    .map((j) => `${j.id}:${j.status}`)
+    .join(",");
+  const aiKey = aiResult
+    ? `${aiResult.id}:${aiResult.status}:${aiResult.institution_required}:${aiResult.student_action_required}:${aiResult.error || ""}:${aiResult.result?.checks?.length || 0}`
+    : "none";
+  const portraitKey = portrait
+    ? `${portrait.pending_snapshot_count || 0}:${portrait.records?.length || 0}:${JSON.stringify(portrait.counts || {})}`
+    : "none";
+  return [
+    r.id,
+    r.status,
+    r.lock_version,
+    r.current_version_id || "",
+    r.versions?.length || 0,
+    r.decisions?.length || 0,
+    r.corrections?.length || 0,
+    r.effective_archive_id || "",
+    r.annual_review?.state || "",
+    jobs,
+    aiKey,
+    portraitKey,
+  ].join("|");
+}
+function hasActiveInFlightWork() {
+  if (!me) return false;
+  if (lastPortraitPending > 0) return true;
+  const scope =
+    me.role === "student"
+      ? records.filter((r) => r.student_id === me.id)
+      : records.filter((r) => r.id === selected);
+  return scope.some((r) => {
+    if (r.status === "approved") return true;
+    if (r.status !== "pending_review") return false;
+    const currentJob = (r.ai_jobs || [])
+      .filter((j) => j.version_id === r.current_version_id)
+      .at(-1);
+    if (currentJob && ["queued", "running"].includes(currentJob.status))
+      return true;
+    if (!currentJob && isOrdinarySubmission(r)) return true;
+    return false;
+  });
+}
+function stopPolling() {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+function schedulePolling() {
+  stopPolling();
+  if (!me || document.hidden) return;
+  const fast = hasActiveInFlightWork();
+  if (!fast && me.role !== "student") return;
+  pollTimer = setTimeout(
+    () => {
+      pollTimer = null;
+      void refresh({ silent: true });
+    },
+    fast ? 3000 : 15000,
+  );
+}
+document.addEventListener("visibilitychange", () => {
+  if (!me) return;
+  if (document.hidden) stopPolling();
+  else void refresh({ silent: true });
+});
+window.addEventListener("online", () => {
+  if (me) void refresh({ silent: true });
+});
+async function fetchNotifications({ signal } = {}) {
+  if (me?.role !== "student") return [];
+  try {
+    const list = await api("/review-notifications", { signal });
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    if (e?.name === "AbortError") throw e;
+    if (e?.status === 404) return [];
+    return notifications;
+  }
+}
+async function markNotificationRead(item) {
+  if (!item || item.read) return;
+  const res = await api(
+    "/review-notifications/" + encodeURIComponent(item.id) + "/read",
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+  );
+  if (res?.read) {
+    notifications = notifications.map((n) =>
+      n.id === item.id ? { ...n, read: true } : n,
+    );
+    renderNotifications();
+  }
+}
+function ensureStudentContainers() {
+  let attention = $("studentAttention");
+  if (!attention && $("stats")) {
+    attention = el("div");
+    attention.id = "studentAttention";
+    $("stats").insertAdjacentElement("afterend", attention);
+  }
+  let panel = $("reviewNotificationsPanel");
+  const header = document.querySelector("header");
+  if (!panel && header) {
+    panel = el("section", null, "notif-panel");
+    panel.id = "reviewNotificationsPanel";
+    panel.hidden = true;
+    panel.setAttribute("role", "region");
+    panel.setAttribute("aria-label", "审核消息通知");
+    header.insertAdjacentElement("afterend", panel);
+  }
+  return { attention, panel };
+}
+function renderNotifications() {
+  const { panel } = ensureStudentContainers();
+  const toggle = $("notifToggle");
+  const unread = notifications.filter((n) => !n.read).length;
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", String(notifOpen));
+    toggle.replaceChildren(document.createTextNode("消息通知"));
+    if (unread > 0) {
+      toggle.append(el("span", String(unread), "notif-badge"));
+    }
+  }
+  if (!panel) return;
+  if (me?.role !== "student" || !notifOpen) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const head = el("div", null, "notif-head");
+  head.append(
+    el("strong", unread ? `审核消息通知（${unread} 条未读）` : "审核消息通知"),
+  );
+  const headActions = el("div", null, "notif-head-actions");
+  const close = el("button", "收起", "secondary notif-small-btn");
+  close.type = "button";
+  close.onclick = () => {
+    notifOpen = false;
+    renderNotifications();
+  };
+  headActions.append(close);
+  head.append(headActions);
+  const list = el("div", null, "notif-list");
+  if (!notifications.length) {
+    list.append(el("p", "暂无审核消息。审核完成后会在这里通知你。", "muted"));
+  }
+  for (const n of notifications) {
+    const state = notificationState(n);
+    const matched = records.find((item) => item.id === n.submission_id);
+    const card = el(
+      "button",
+      null,
+      "notif-item" +
+        (n.read ? " is-read" : " is-unread") +
+        (state.stale ? " is-stale" : ""),
+    );
+    card.type = "button";
+    const top = el("div", null, "notif-item-top");
+    const titleWrap = el("span", null, "notif-title");
+    if (!n.read) titleWrap.append(el("span", "", "notif-dot"));
+    titleWrap.append(
+      document.createTextNode(
+        (n.title || recordTitle(matched)) +
+          (n.version_number ? ` · V${n.version_number}` : ""),
+      ),
+    );
+    const stateTag = el(
+      "span",
+      state.badge,
+      "notif-state-tag" + (state.stale ? " stale" : ""),
+    );
+    top.append(titleWrap, stateTag);
+    const outcomeText = notificationOutcomeLabels[n.outcome] || "审核状态更新";
+    const desc = el(
+      "p",
+      `V${n.version_number || 1} ${outcomeText} · ${new Date(n.created_at).toLocaleString("zh-CN")}`,
+      "notif-meta",
+    );
+    const foot = el("div", null, "notif-item-foot");
+    foot.append(
+      el("span", state.currentText, "notif-current"),
+      el("span", state.actionText + " →", "notif-action"),
+    );
+    card.append(top, desc, foot);
+    card.onclick = () =>
+      guard(async () => {
+        await markNotificationRead(n);
+        notifOpen = false;
+        renderNotifications();
+        draftDirty = false;
+        await openRecord(n.submission_id, { force: true });
+        $("detail")?.scrollIntoView({ block: "start" });
+      });
+    list.append(card);
+  }
+  panel.replaceChildren(head, list);
+}
+function renderStudentAttention() {
+  const { attention } = ensureStudentContainers();
+  if (!attention) return;
+  if (me?.role !== "student") {
+    attention.replaceChildren();
+    return;
+  }
+  const pending = studentPendingCorrections();
+  const advice = studentArchivedAdvice();
+  if (!pending.length && !advice.length) {
+    attention.replaceChildren();
+    return;
+  }
+  const wrap = el("div", null, "student-attention");
+  if (pending.length) {
+    const sec = el("section", null, "card attention-card attention-returned");
+    sec.dataset.section = "pending-corrections";
+    sec.append(
+      el("h2", `待补正（${pending.length}）`),
+      el(
+        "p",
+        "请按审核意见修改材料。重新提交成功后，待补正提醒会自动消失。",
+        "muted",
+      ),
+    );
+    const items = el("div", null, "attention-list");
+    for (const r of pending) {
+      const row = el("div", null, "attention-item");
+      const info = el("div");
+      const vNum = currentVersionNumber(r);
+      info.append(
+        el("strong", recordTitle(r)),
+        el(
+          "small",
+          `${KIND_SHORT_TITLES[r.kind] || "培养材料"}${vNum ? " · V" + vNum : ""} · 待补正`,
+        ),
+      );
+      const latestDecision = (r.decisions || []).at(-1);
+      if (latestDecision?.opinion) {
+        info.append(
+          el(
+            "p",
+            "补正意见：" + reviewOpinion(latestDecision),
+            "attention-note",
+          ),
+        );
+      }
+      const btn = el("button", "去补正");
+      btn.type = "button";
+      btn.onclick = () =>
+        guard(async () => {
+          draftDirty = false;
+          await openRecord(r.id, { force: true });
+          $("detail")?.scrollIntoView({ block: "start" });
+        });
+      row.append(info, btn);
+      items.append(row);
+    }
+    sec.append(items);
+    wrap.append(sec);
+  }
+  if (advice.length) {
+    const sec = el("section", null, "card attention-card attention-archived");
+    sec.dataset.section = "archived-advice";
+    sec.append(
+      el("h2", `已归档 · 建议补充（${advice.length}）`),
+      el(
+        "p",
+        "原归档认定继续有效，以下仅为可选的补充证明建议，与待补正分开展示。",
+        "muted",
+      ),
+    );
+    const items = el("div", null, "attention-list");
+    for (const r of advice) {
+      const row = el("div", null, "attention-item");
+      const info = el("div");
+      const vNum = currentVersionNumber(r);
+      info.append(
+        el("strong", recordTitle(r)),
+        el(
+          "small",
+          `${KIND_SHORT_TITLES[r.kind] || "培养材料"}${vNum ? " · V" + vNum : ""} · 已归档（原认定有效）`,
+        ),
+      );
+      const btn = el("button", "查看建议", "secondary");
+      btn.type = "button";
+      btn.onclick = () =>
+        guard(async () => {
+          draftDirty = false;
+          await openRecord(r.id, { force: true });
+          $("detail")?.scrollIntoView({ block: "start" });
+        });
+      row.append(info, btn);
+      items.append(row);
+    }
+    sec.append(items);
+    wrap.append(sec);
+  }
+  attention.replaceChildren(wrap);
+}
+async function loadSubmissions(signal) {
+  const rows = await api("/submissions", { signal });
+  if (me?.role !== "student") return rows;
+  for (let offset = 100; offset === rows.length; offset += 100) {
+    const next = await api(`/submissions?offset=${offset}&limit=100`, {
+      signal,
+    });
+    rows.push(...next);
+  }
+  return rows;
+}
+async function refresh({ silent = false } = {}) {
+  if (!me) return;
+  if (silent && manualRefreshInFlight) {
+    schedulePolling();
+    return;
+  }
+  const seq = ++refreshSeq;
+  if (!silent) {
+    manualRefreshInFlight = true;
+    refreshAbort?.abort();
+  }
+  const controller = new AbortController();
+  if (!silent) refreshAbort = controller;
+  const signal = controller.signal;
+  try {
+    const [nextPeople, nextRecords, nextTasks, nextOps, nextQueue, nextNotifs] =
+      await Promise.all([
+        api("/people", { signal }),
+        loadSubmissions(signal),
+        api("/me/tasks", { signal }),
+        me.role === "operator"
+          ? api("/annual-review/operations", { signal })
+          : [],
+        me.role === "student"
+          ? api("/review-queue", { signal }).catch((e) => {
+              if (e?.name === "AbortError") throw e;
+              return reviewQueue;
+            })
+          : [],
+        me.role === "student" ? fetchNotifications({ signal }) : [],
+      ]);
+    if (seq !== refreshSeq || !me) return;
+    people = nextPeople;
+    records = nextRecords;
+    tasks = nextTasks;
+    annualOperations = nextOps;
+    reviewQueue = nextQueue;
+    const readIds = new Set(
+      notifications.filter((n) => n.read).map((n) => n.id),
+    );
+    notifications = nextNotifs.map((n) =>
+      readIds.has(n.id) ? { ...n, read: true } : n,
+    );
+    render({ silent });
+    if (selected) {
+      if (silent && isEditingDetail()) {
+        /* Keep user's in-progress edits untouched during background refresh. */
+      } else {
+        await openRecord(selected, { silent });
+      }
+    }
+  } catch (e) {
+    if (e?.name === "AbortError" || silent) return;
+    throw e;
+  } finally {
+    if (!silent && refreshAbort === controller) {
+      manualRefreshInFlight = false;
+    }
+    schedulePolling();
+  }
+}
+function render({ silent = false } = {}) {
+  const identityNodes = [
     el(
       "span",
       me.name +
@@ -116,17 +651,31 @@ function render() {
           operator: "技术管理员",
         }[me.role],
     ),
-  );
+  ];
+  if (me.role === "student") {
+    const notifBtn = el("button", "消息通知", "secondary notif-toggle");
+    notifBtn.id = "notifToggle";
+    notifBtn.type = "button";
+    notifBtn.onclick = () => {
+      notifOpen = !notifOpen;
+      renderNotifications();
+    };
+    identityNodes.push(notifBtn);
+  }
   const logout = el("button", "退出", "secondary");
   logout.onclick = () =>
     guard(async () => {
+      stopPolling();
       await api("/auth/logout", { method: "POST" });
       me = null;
       csrf = "";
+      notifOpen = false;
       publishSession();
       location.reload();
     });
-  $("identity").append(logout);
+  identityNodes.push(logout);
+  $("identity").replaceChildren(...identityNodes);
+  renderNotifications();
   $("welcome").textContent =
     me.role === "student" ? "我的材料与进度" : "审核与培养工作台";
   $("newPaper").hidden = me.role !== "student";
@@ -143,47 +692,58 @@ function render() {
         ]
       : []),
   );
+  const statItems = [
+    ["材料记录", records.length],
+    [
+      "待复核",
+      records.filter((r) =>
+        r.annual_review
+          ? r.annual_review.can_decide
+          : r.status === "pending_review",
+      ).length,
+    ],
+    ["已归档", records.filter((r) => r.status === "archived").length],
+  ];
+  if (me.role === "student") {
+    statItems.splice(1, 0, ["待补正", studentPendingCorrections().length]);
+  }
   $("stats").replaceChildren(
-    ...[
-      ["材料记录", records.length],
-      [
-        "待复核",
-        records.filter((r) =>
-          r.annual_review
-            ? r.annual_review.can_decide
-            : r.status === "pending_review",
-        ).length,
-      ],
-      ["已归档", records.filter((r) => r.status === "archived").length],
-    ].map(([title, value]) => {
+    ...statItems.map(([title, value]) => {
       const n = el("div", null, "stat");
       n.append(el("span", title), el("strong", String(value)));
       return n;
     }),
   );
+  renderStudentAttention();
   $("records").replaceChildren(
     ...records.map((r) => {
-      const form = r.draft?.form || r.versions.at(-1)?.snapshot.form || {};
-      const fallback = KIND_SHORT_TITLES[r.kind] || "培养材料";
-      const title =
-        form.software_name ||
-        form.project_name ||
-        form.title ||
-        form.competition_name ||
-        form.activity_name ||
-        fallback;
+      const title = recordTitle(r);
+      const q = me.role === "student" ? queueItemFor(r.id) : null;
+      const statusText =
+        me.role === "student"
+          ? studentStatusText(r, q)
+          : recordStatusLabel(r, states);
+      const vNum = currentVersionNumber(r);
       const n = el(
         "button",
         title,
         "record" + (selected === r.id ? " active" : ""),
       );
+      n.dataset.recordId = r.id;
       n.append(
         el(
           "small",
-          recordStatusLabel(r, states) + " · " + person(r.student_id),
+          statusText +
+            (vNum ? " · V" + vNum : "") +
+            " · " +
+            person(r.student_id),
         ),
       );
-      n.onclick = () => guard(() => openRecord(r.id));
+      n.onclick = () =>
+        guard(async () => {
+          draftDirty = false;
+          await openRecord(r.id, { force: true });
+        });
       return n;
     }),
   );
@@ -200,7 +760,7 @@ function render() {
         b.onclick = () =>
           guard(async () => {
             const existing = records.find((r) => r.task_id === t.id);
-            if (existing) return openRecord(existing.id);
+            if (existing) return openRecord(existing.id, { force: true });
             if (isAssessment(t.requirements?.kind)) {
               location.assign("/prototype/#" + t.requirements.kind);
               return;
@@ -210,6 +770,7 @@ function render() {
               body: JSON.stringify({ kind: "annual", task_id: t.id }),
             });
             selected = r.id;
+            draftDirty = false;
             await refresh();
           });
         n.append(b);
@@ -218,32 +779,59 @@ function render() {
     }),
   );
   if (!tasks.length) $("tasks").append(el("p", "暂无年度任务", "muted"));
-  $("reviewerSelect").replaceChildren(
-    ...people
-      .filter((p) => p.role === "teacher")
-      .map((p) => {
-        const o = el("option", p.name);
-        o.value = p.id;
-        return o;
-      }),
-  );
-  $("studentOptions").replaceChildren(
-    ...people
-      .filter((p) => p.role === "student")
-      .map((p) => {
-        const l = el("label");
-        const c = el("input");
-        c.type = "checkbox";
-        c.name = "student_ids";
-        c.value = p.id;
-        l.append(c, document.createTextNode(p.name));
-        return l;
-      }),
-  );
+  if (!(silent && isEditingManager())) {
+    const prevReviewer = $("reviewerSelect").value;
+    const prevStudents = new Set(
+      Array.from(
+        $("studentOptions").querySelectorAll("input[name=student_ids]:checked"),
+      ).map((input) => input.value),
+    );
+    $("reviewerSelect").replaceChildren(
+      ...people
+        .filter((p) => p.role === "teacher")
+        .map((p) => {
+          const o = el("option", p.name);
+          o.value = p.id;
+          return o;
+        }),
+    );
+    if (prevReviewer) $("reviewerSelect").value = prevReviewer;
+    $("studentOptions").replaceChildren(
+      ...people
+        .filter((p) => p.role === "student")
+        .map((p) => {
+          const l = el("label");
+          const c = el("input");
+          c.type = "checkbox";
+          c.name = "student_ids";
+          c.value = p.id;
+          c.checked = prevStudents.has(p.id);
+          l.append(c, document.createTextNode(p.name));
+          return l;
+        }),
+    );
+  }
 }
-async function openRecord(id, fromChat = false) {
+async function openRecord(id, { silent = false, force = false } = {}) {
+  if (silent && selected === id && isEditingDetail()) return;
+  const seq = ++openSeq;
+  openAbort?.abort();
+  const controller = new AbortController();
+  openAbort = controller;
+  const signal = controller.signal;
+  const isStale = () => seq !== openSeq || selected !== id || !me;
   selected = id;
-  const r = await api("/submissions/" + id);
+  for (const item of $("records")?.querySelectorAll(".record") || []) {
+    item.classList.toggle("active", item.dataset.recordId === id);
+  }
+  let r;
+  try {
+    r = await api("/submissions/" + id, { signal });
+  } catch (e) {
+    if (e?.name === "AbortError" || silent) return;
+    throw e;
+  }
+  if (isStale()) return;
   const editable =
     me.id === r.student_id &&
     !r.annual_review &&
@@ -251,26 +839,59 @@ async function openRecord(id, fromChat = false) {
   const campusPage = isAssessment(r.kind)
     ? r.kind
     : editable && CAMPUS_ACHIEVEMENT_PAGES[r.kind];
-  if (campusPage) {
+  if (campusPage && !silent) {
     location.assign(
       `/prototype/?record=${encodeURIComponent(r.id)}#${campusPage}`,
     );
     return;
   }
-  const box = $("detail");
-  box.replaceChildren(
-    el("span", recordStatusLabel(r, states), "pill"),
+  const ordinaryStudent = isOrdinaryStudentRecord(r);
+  const vNum = currentVersionNumber(r);
+  const q = me.role === "student" ? queueItemFor(r.id) : null;
+  const statusLabel =
+    me.role === "student"
+      ? studentStatusText(r, q)
+      : recordStatusLabel(r, states);
+
+  // During silent auto-refresh, pre-check whether anything changed before tearing down DOM.
+  if (silent && !force) {
+    const currentJob = (r.ai_jobs || [])
+      .filter((j) => j.version_id === r.current_version_id)
+      .at(-1);
+    const [peekAi, peekPortrait] = await Promise.all([
+      currentJob && !r.annual_review
+        ? api("/ai-jobs/" + currentJob.id, { signal }).catch(() => null)
+        : null,
+      r.effective_archive_id
+        ? api("/students/" + r.student_id + "/portrait", { signal }).catch(
+            () => null,
+          )
+        : null,
+    ]);
+    if (isStale() || isEditingDetail()) return;
+    lastPortraitPending = peekPortrait?.pending_snapshot_count || 0;
+    const nextKey = detailFingerprint(r, peekAi, peekPortrait);
+    if (nextKey === renderedDetailKey) return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  const reviewMount = ordinaryStudent ? el("div") : null;
+  fragment.append(
+    el("span", statusLabel, "pill"),
     el(
       "h2",
       (KIND_SHORT_TITLES[r.kind] || "培养材料") + " · " + person(r.student_id),
     ),
     el(
       "p",
-      "当前版本 " + r.versions.length + " · 复核教师 " + person(r.reviewer_id),
+      (vNum ? "当前版本 V" + vNum : "尚未提交版本") +
+        " · 复核教师 " +
+        person(r.reviewer_id),
     ),
   );
+  if (reviewMount) fragment.append(reviewMount);
   if (r.annual_review) {
-    box.append(
+    fragment.append(
       renderAnnualReview(r, {
         student: me.id === r.student_id,
         primaryClass: "",
@@ -285,9 +906,25 @@ async function openRecord(id, fromChat = false) {
       }),
     );
   }
-  if (editable) {
+  if (editable && campusPage) {
+    const actions = el("div", null, "actions");
+    const openCampus = el("button", "前往校园端表单补正");
+    openCampus.type = "button";
+    openCampus.onclick = () =>
+      location.assign(
+        `/prototype/?record=${encodeURIComponent(r.id)}#${campusPage}`,
+      );
+    actions.append(openCampus);
+    fragment.append(actions);
+  } else if (editable) {
     const form = el("form");
     form.id = "draftForm";
+    form.addEventListener("input", () => {
+      draftDirty = true;
+    });
+    form.addEventListener("change", () => {
+      draftDirty = true;
+    });
     const data = r.draft || {};
     let savedValues = data.form || {};
     const fields =
@@ -376,6 +1013,7 @@ async function openRecord(id, fromChat = false) {
     upload.onchange = () =>
       guard(async () => {
         if (!upload.files.length) return;
+        draftDirty = true;
         const body = new FormData();
         body.append("file", upload.files[0]);
         const f = await api("/submissions/" + id + "/files", {
@@ -422,6 +1060,7 @@ async function openRecord(id, fromChat = false) {
       });
       lock = x.lock_version;
       savedValues = values;
+      draftDirty = false;
     };
     const actions = el("div", null, "actions");
     const saveButton = el("button", "保存草稿");
@@ -442,10 +1081,14 @@ async function openRecord(id, fromChat = false) {
             method: "POST",
             body: JSON.stringify({ expected_lock_version: lock }),
           });
+          draftDirty = false;
+          renderedDetailKey = "";
+          const submittedVer =
+            submitted.number || (r.versions?.length || 0) + 1;
           message(
-            submitted.annual_review || r.kind === "annual"
-              ? "提交成功，请查看审核进度"
-              : "提交成功，已进入审核流程",
+            isOrdinarySubmission(r)
+              ? `已提交 V${submittedVer}，正在自动审核，你可以随时离开此页面`
+              : "提交成功，请查看审核进度",
           );
           await refresh();
         } finally {
@@ -454,7 +1097,7 @@ async function openRecord(id, fromChat = false) {
       });
     actions.append(saveButton, submit);
     form.append(actions);
-    box.append(form);
+    fragment.append(form);
   }
   for (const v of [...r.versions].reverse()) {
     const part = el("div", null, "version");
@@ -467,30 +1110,17 @@ async function openRecord(id, fromChat = false) {
           new Date(v.created_at).toLocaleString("zh-CN"),
       ),
     );
-    if (
-      (fromChat && r.kind === "paper") ||
-      r.kind === "annual" ||
-      r.kind === "competition" ||
-      r.kind === "exchange"
-    ) {
-      const fields = el("dl");
-      const labels =
-        r.kind === "annual"
-          ? { ...fieldLabels, title: "报告标题", summary: "研究进展与总结" }
-          : fieldLabels;
-      for (const [field, value] of Object.entries(v.snapshot.form)) {
-        if (
-          (r.kind === "annual" || Object.hasOwn(labels, field)) &&
-          value != null &&
-          value !== ""
-        )
-          fields.append(
-            el("dt", Object.hasOwn(labels, field) ? labels[field] : field),
-            el("dd", formatValue(value)),
-          );
-      }
-      part.append(fields);
-    } else part.append(el("pre", JSON.stringify(v.snapshot.form, null, 2)));
+    const fields = el("dl");
+    for (const [field, value] of Object.entries(v.snapshot.form)) {
+      if (field === "external_article_key" || value == null || value === "")
+        continue;
+      const label =
+        field === "title" && r.kind !== "paper"
+          ? "材料标题"
+          : fieldLabels[field] || "其他信息";
+      fields.append(el("dt", label), el("dd", formatValue(value)));
+    }
+    part.append(fields);
     for (const fid of v.snapshot.file_ids) {
       if (!/^[A-Za-z0-9-]+$/.test(fid)) continue;
       const name = r.files?.find((file) => file.id === fid)?.name;
@@ -508,10 +1138,10 @@ async function openRecord(id, fromChat = false) {
           "p",
           { approved: "通过", returned: "退回补正" }[d.outcome] +
             "：" +
-            d.opinion,
+            reviewOpinion(d),
         ),
       );
-    box.append(part);
+    fragment.append(part);
   }
   if (
     !r.annual_review &&
@@ -521,7 +1151,7 @@ async function openRecord(id, fromChat = false) {
   ) {
     const opinion = el("textarea");
     opinion.placeholder = "填写审核依据或可执行的补正意见";
-    box.append(opinion);
+    fragment.append(opinion);
     const actions = el("div", null, "actions");
     for (const [outcome, label] of [
       ["returned", "退回补正"],
@@ -545,38 +1175,55 @@ async function openRecord(id, fromChat = false) {
         });
       actions.append(b);
     }
-    box.append(actions);
+    fragment.append(actions);
   }
-  await enhanceRecord({
+  const box = $("detail");
+  box.replaceChildren(fragment);
+  draftDirty = false;
+  const enhanced = await enhanceRecord({
     record: r,
     box,
+    reviewMount,
     me,
     people,
     api,
     refresh,
     message,
     guard,
+    signal,
+    isStale,
+    ordinaryStudent,
   });
-  if (!r.annual_review && r.status === "approved")
+  if (isStale() || !enhanced) return;
+  lastPortraitPending = enhanced.portrait?.pending_snapshot_count || 0;
+  renderedDetailKey = detailFingerprint(
+    r,
+    enhanced.aiResult,
+    enhanced.portrait,
+  );
+  if (!r.annual_review && r.status === "approved" && !ordinaryStudent)
     box.append(
       el(
         "p",
-        "审核已通过，等待后台归档 Worker 处理。启动 Worker 后刷新查看。",
+        "审核已通过，材料正在等待归档。归档服务启动后，请刷新页面查看进度。",
         "muted",
       ),
     );
+  schedulePolling();
 }
 window.addEventListener("innograd:open-submission", (event) => {
   const submissionId = event.detail?.submissionId;
   if (!/^[A-Za-z0-9-]+$/.test(submissionId || "")) return;
   guard(async () => {
-    await openRecord(submissionId, true);
+    draftDirty = false;
+    await openRecord(submissionId, { force: true });
     $("detail").scrollIntoView({ block: "start" });
   });
 });
 window.addEventListener("innograd:open-portrait", (event) => {
   const studentId = event.detail?.studentId;
-  if (typeof studentId !== "string" || !/^[A-Za-z0-9-]+$/.test(studentId)) return;
+  if (typeof studentId !== "string" || !/^[A-Za-z0-9-]+$/.test(studentId))
+    return;
   window.location.assign(`/prototype/?student=${studentId}#portraits`);
 });
 
@@ -596,7 +1243,26 @@ $("loginForm").onsubmit = (e) => {
     await refresh();
   });
 };
-$("refresh").onclick = () => guard(refresh);
+$("refresh").onclick = () => guard(() => refresh());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && notifOpen) {
+    notifOpen = false;
+    renderNotifications();
+  }
+});
+document.addEventListener("click", (e) => {
+  if (!notifOpen) return;
+  const panel = $("reviewNotificationsPanel");
+  const toggle = $("notifToggle");
+  if (
+    panel &&
+    !panel.contains(e.target) &&
+    (!toggle || !toggle.contains(e.target))
+  ) {
+    notifOpen = false;
+    renderNotifications();
+  }
+});
 const createStandalone = (kind) =>
   guard(async () => {
     const teacher = people.find((p) => p.role === "teacher");
@@ -606,6 +1272,8 @@ const createStandalone = (kind) =>
       body: JSON.stringify({ kind, reviewer_id: teacher.id }),
     });
     selected = r.id;
+    draftDirty = false;
+    renderedDetailKey = "";
     await refresh();
   });
 $("createPaper").onclick = () => createStandalone("paper");

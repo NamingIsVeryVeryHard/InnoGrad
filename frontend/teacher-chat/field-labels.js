@@ -1,13 +1,37 @@
 const fieldLabels = {
+  papers: "论文成果",
+  competitions: "竞赛成果",
+  grade_stage: "培养阶段",
+  research_application: "科研应用价值",
+  student_service: "学生工作及社会服务",
+  patent_preliminary: "初审专利",
+  patent_application_only: "仅申请专利",
+  software_count: "软著数量",
+  task: "任务",
+  task_id: "任务编号",
+  task_title: "任务名称",
+  period: "申报批次",
+  keyword: "关键词",
+  grade: "年级",
+  campaign_year: "申报批次",
+  submitted_at: "提交日期",
+  total: "核定总分",
   title: "论文标题",
   publication_status: "发表状态",
   submission_date: "投稿日期",
   acceptance_date: "录用日期",
   publication_date: "发表日期",
+  month: "月份",
   status_date: "状态日期",
   journal: "期刊 / 会议",
   doi: "DOI",
   article_url: "文章链接",
+  external_article: "论文公开信息",
+  external_article_key: "论文索引编号",
+  paper_record_count: "论文申报记录数",
+  published_paper_count: "已发表论文记录数",
+  accepted_paper_count: "已录用论文记录数",
+  submitted_paper_count: "已投稿论文记录数",
   authors: "作者列表",
   author_order: "本人作者顺序",
   author_identity: "本人身份",
@@ -39,13 +63,15 @@ const fieldLabels = {
   year: "年级",
   stage: "培养阶段",
   student_name: "学生",
+  record_count: "记录数",
+  student_count: "学生人数",
   student_id: "学生编号",
   student_number: "学号",
   submission_id: "提交编号",
   version_number: "提交版本",
   archived_at: "归档日期",
   latest_status_date: "最近状态日期",
-  matched_record_count: "符合条件的论文记录数",
+  matched_record_count: "符合条件的记录数",
   has_doi: "是否有 DOI",
   simulation: "模拟记录",
   verification: "核验状态",
@@ -60,6 +86,10 @@ const fieldLabels = {
   registration_number: "登记号",
   registration_date: "登记日期",
   project_name: "项目或课题名称",
+  project_number: "项目编号",
+  approving_institution: "批准机构",
+  project_start_date: "项目开始日期",
+  project_end_date: "项目结束日期",
   student_role: "学生本人角色",
   role_description: "角色补充说明",
   stage_deliverables: "本阶段完成的具体事项",
@@ -123,29 +153,53 @@ const enumLabels = {
   submitted_unarchived_version: "已提交，尚未归档",
 };
 
-export function labelFor(value) {
+const titleLabels = {
+  software_copyright: fieldLabels.software_name,
+  research_project: fieldLabels.project_name,
+  competition: fieldLabels.competition_name,
+  exchange: fieldLabels.activity_name,
+  scholarship: "申请标题",
+};
+
+export function labelFor(value, domain) {
+  if (value === "title" && domain)
+    return titleLabels[domain] ?? fieldLabels.title;
   if (Object.hasOwn(fieldLabels, value)) return fieldLabels[value];
   return Object.hasOwn(enumLabels, value)
     ? enumLabels[value]
     : String(value ?? "");
 }
 
-export function formatDate(value) {
+export function applicationFilterLabels(query) {
+  const labels = Object.entries(query?.application_filters ?? {}).map(
+    ([field, value]) => {
+      const missing = field === "task_id" ? "未关联任务" : "未填写";
+      return `${labelFor(field, "scholarship")}：${value === null ? missing : formatValue(value)}`;
+    },
+  );
+  if (query?.application_group)
+    labels.push(`分组：${labelFor(query.application_group, "scholarship")}`);
+  return labels;
+}
+
+const shanghaiDate = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+});
+
+export function calendarDate(value) {
   if (!value) return "";
-  const match = String(value).match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (match) {
-    const formatted = `${match[1]}年${Number(match[2])}月${Number(match[3])}日`;
-    return formatted;
-  }
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(value)) return value;
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  const formatted = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-  }).format(date);
-  return formatted;
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : shanghaiDate.format(date);
+}
+
+export function formatDate(value) {
+  return calendarDate(value).replace(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})$/,
+    (_, year, month, day) => `${year}年${Number(month)}月${Number(day)}日`,
+  );
 }
 
 export function formatValue(value) {
@@ -164,11 +218,90 @@ export function formatValue(value) {
           const selfTag = item.is_self ? "（本人）" : "";
           return `${prefix}${item.name}${selfTag}`;
         }
+        if (item && typeof item === "object" && "title" in item)
+          return item.title;
         return formatValue(item);
       })
       .join("、");
   }
+  if (typeof value === "object")
+    return Object.entries(value)
+      .map(
+        ([key, part]) =>
+          (fieldLabels[key] || "其他信息") + "：" + formatValue(part),
+      )
+      .join("、");
   return String(value);
 }
 
 export { enumLabels, fieldLabels };
+
+const reviewLabels = {
+  ...fieldLabels,
+  ATTACHMENT_READABILITY: "附件可读性",
+  MATERIAL_EVIDENCE: "证明材料",
+  FORM_COMPLETENESS: "必填信息",
+  paper_title: "论文标题",
+  authors_order: "作者顺序",
+  doi_and_article_url: "DOI 与文章链接",
+  publication_date_recorded: "发表日期",
+  doi_and_url: "DOI 与文章链接",
+  title_consistency: "论文标题",
+  author_order_and_identity: "作者顺序与身份",
+  journal_and_doi: "期刊与 DOI",
+  contribution_statement: "本人贡献声明",
+  external_article_metadata: "论文公开信息",
+  software_copyright_name: "软件全称",
+  is_self: "本人",
+};
+
+export function reviewText(text) {
+  return String(text || "").replace(
+    /https?:\/\/[^\s]+|[A-Za-z][A-Za-z0-9_]*/g,
+    (word) => {
+      if (Object.hasOwn(reviewLabels, word)) return reviewLabels[word];
+      return Object.hasOwn(enumLabels, word) ? enumLabels[word] : word;
+    },
+  );
+}
+
+export const reviewConclusions = {
+  compliant: "符合",
+  non_compliant: "不符合",
+  unable_to_determine: "无法判断",
+  not_applicable: "不适用",
+};
+
+export function reviewName(id) {
+  if (Object.hasOwn(reviewLabels, id)) return reviewLabels[id];
+  const field = String(id).replace(
+    /^(paper|software_copyright|research_project|exchange|competition)_/,
+    "",
+  );
+  return Object.hasOwn(reviewLabels, field) ? reviewLabels[field] : "材料核对";
+}
+
+export function reviewOpinion(decision) {
+  if (decision.actor_type !== "agent") return decision.opinion;
+  if (
+    decision.outcome === "approved" &&
+    decision.opinion.startsWith("Agent 审核通过")
+  )
+    return "材料检查完整，审核依据可查。";
+  const text = decision.opinion
+    .replace(/^Agent 材料审核退回补正[^\n]*\n/, "")
+    .replace(
+      /^(\[(?:不符合|无法判断|存在限制)\]) ([A-Za-z0-9_]+)/gm,
+      (_, label, rule) => label + " " + reviewName(rule),
+    )
+    .replaceAll("Agent 审核详情", "审核详情");
+  return reviewText(text);
+}
+
+export const jobLabels = {
+  queued: "排队中",
+  running: "审核中",
+  succeeded: "审核已完成",
+  failed: "审核失败",
+  cancelled: "已取消",
+};
