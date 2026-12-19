@@ -5,6 +5,38 @@
     "version": "0.3.0"
   },
   "paths": {
+    "/api/v1/audit-logs": {
+      "get": {
+        "summary": "Audit Logs",
+        "operationId": "audit_logs_api_v1_audit_logs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workspace/status": {
+      "get": {
+        "summary": "Status",
+        "operationId": "status_api_v1_workspace_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Health",
@@ -89,6 +121,226 @@
         }
       }
     },
+    "/api/v1/students": {
+      "get": {
+        "summary": "Students",
+        "operationId": "students_api_v1_students_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Student",
+        "operationId": "create_student_api_v1_students_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/students/{ident}/profile": {
+      "patch": {
+        "summary": "Edit Profile",
+        "operationId": "edit_profile_api_v1_students__ident__profile_patch",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/student-imports": {
+      "post": {
+        "summary": "Preview Import",
+        "operationId": "preview_import_api_v1_student_imports_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/student-imports/{ident}/commit": {
+      "post": {
+        "summary": "Commit Import",
+        "operationId": "commit_import_api_v1_student_imports__ident__commit_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules": {
+      "get": {
+        "summary": "Rules",
+        "operationId": "rules_api_v1_rules_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Publish Rule",
+        "operationId": "publish_rule_api_v1_rules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/people": {
       "get": {
         "summary": "People",
@@ -157,16 +409,78 @@
         }
       }
     },
-    "/api/v1/submissions": {
+    "/api/v1/students/{student_id}/growth": {
+      "get": {
+        "summary": "Growth",
+        "operationId": "growth_api_v1_students__student_id__growth_get",
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Student Id"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
-        "summary": "Create",
-        "operationId": "create_api_v1_submissions_post",
+        "summary": "Create Entry",
+        "operationId": "create_entry_api_v1_students__student_id__growth_post",
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Student Id"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateSubmission"
+                "$ref": "#/components/schemas/EntryInput"
               }
             }
           }
@@ -191,7 +505,534 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/growth/{ident}": {
+      "patch": {
+        "summary": "Complete",
+        "operationId": "complete_api_v1_growth__ident__patch",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/growth/{ident}/plan": {
+      "patch": {
+        "summary": "Revise Plan",
+        "operationId": "revise_plan_api_v1_growth__ident__plan_patch",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/growth-overview": {
+      "get": {
+        "summary": "Overview",
+        "operationId": "overview_api_v1_growth_overview_get",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/warnings": {
+      "get": {
+        "summary": "Warnings",
+        "operationId": "warnings_api_v1_warnings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/warnings/{ident}/actions": {
+      "post": {
+        "summary": "Warning Action",
+        "operationId": "warning_action_api_v1_warnings__ident__actions_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WarningInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts": {
+      "get": {
+        "summary": "Alerts",
+        "operationId": "alerts_api_v1_alerts_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
       },
+      "post": {
+        "summary": "Remind",
+        "operationId": "remind_api_v1_alerts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{ident}": {
+      "patch": {
+        "summary": "Follow",
+        "operationId": "follow_api_v1_alerts__ident__patch",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/students/{student_id}/portrait": {
+      "get": {
+        "summary": "Portrait",
+        "operationId": "portrait_api_v1_students__student_id__portrait_get",
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Student Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/students/{student_id}/portrait/guidance": {
+      "get": {
+        "summary": "Portrait Guidance",
+        "operationId": "portrait_guidance_api_v1_students__student_id__portrait_guidance_get",
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Student Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/students/{student_id}/portrait/compare": {
+      "get": {
+        "summary": "Portrait Compare",
+        "operationId": "portrait_compare_api_v1_students__student_id__portrait_compare_get",
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Student Id"
+            }
+          },
+          {
+            "name": "from_period",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "From Period"
+            }
+          },
+          {
+            "name": "to_period",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "To Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/review-queue": {
+      "get": {
+        "summary": "Queue",
+        "operationId": "queue_api_v1_review_queue_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/review-notifications": {
+      "get": {
+        "summary": "Review Notifications",
+        "operationId": "review_notifications_api_v1_review_notifications_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewNotificationItem"
+                  },
+                  "type": "array",
+                  "title": "Response Review Notifications Api V1 Review Notifications Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/review-notifications/{ident}/read": {
+      "post": {
+        "summary": "Read Review Notification",
+        "operationId": "read_review_notification_api_v1_review_notifications__ident__read_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EmptyInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": " Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Read Review Notification Api V1 Review Notifications  Ident  Read Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/submissions": {
       "get": {
         "summary": "Listing",
         "operationId": "listing_api_v1_submissions_get",
@@ -219,6 +1060,40 @@
         ],
         "responses": {
           "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create",
+        "operationId": "create_api_v1_submissions_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSubmission"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -336,6 +1211,16 @@
               "type": "string",
               "title": "Ident"
             }
+          },
+          {
+            "name": "use_agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Use Agent"
+            }
           }
         ],
         "requestBody": {
@@ -354,6 +1239,47 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/files/{ident}/analysis": {
+      "get": {
+        "summary": "Attachment Analysis",
+        "operationId": "attachment_analysis_api_v1_files__ident__analysis_get",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Attachment Analysis Api V1 Files  Ident  Analysis Get"
+                }
               }
             }
           },
@@ -427,13 +1353,154 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Submit"
+                "$ref": "#/components/schemas/SubmitVersion"
               }
             }
           }
         },
         "responses": {
           "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/submissions/{ident}/annual-review/supplement": {
+      "post": {
+        "summary": "Annual Supplement",
+        "operationId": "annual_supplement_api_v1_submissions__ident__annual_review_supplement_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Supplement"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/submissions/{ident}/annual-review/appeal": {
+      "post": {
+        "summary": "Annual Appeal",
+        "operationId": "annual_appeal_api_v1_submissions__ident__annual_review_appeal_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Appeal"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/submissions/{ident}/annual-review/decision": {
+      "post": {
+        "summary": "Annual Decision",
+        "operationId": "annual_decision_api_v1_submissions__ident__annual_review_decision_post",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnualDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -836,6 +1903,59 @@
         }
       }
     },
+    "/api/v1/annual-review/operations": {
+      "get": {
+        "summary": "Annual Operations",
+        "operationId": "annual_operations_api_v1_annual_review_operations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/annual-review/operations/{job_id}/retry": {
+      "post": {
+        "summary": "Annual Operations Retry",
+        "operationId": "annual_operations_retry_api_v1_annual_review_operations__job_id__retry_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ai/capabilities": {
       "get": {
         "summary": "Ai Capabilities",
@@ -919,7 +2039,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ai Status Api V1 Ai Jobs  Ident  Get"
+                }
               }
             }
           },
@@ -973,10 +2097,10 @@
         }
       }
     },
-    "/api/v1/students": {
+    "/api/v1/assessments/schema": {
       "get": {
-        "summary": "Students",
-        "operationId": "students_api_v1_students_get",
+        "summary": "Schema",
+        "operationId": "schema_api_v1_assessments_schema_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -987,22 +2111,25 @@
             }
           }
         }
-      },
-      "post": {
-        "summary": "Create Student",
-        "operationId": "create_student_api_v1_students_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentInput"
-              }
+      }
+    },
+    "/api/v1/submissions/{ident}/assessment": {
+      "get": {
+        "summary": "Assessment",
+        "operationId": "assessment_api_v1_submissions__ident__assessment_get",
+        "parameters": [
+          {
+            "name": "ident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ident"
             }
-          },
-          "required": true
-        },
+          }
+        ],
         "responses": {
-          "201": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -1021,12 +2148,10 @@
             }
           }
         }
-      }
-    },
-    "/api/v1/students/{ident}/profile": {
-      "patch": {
-        "summary": "Edit Profile",
-        "operationId": "edit_profile_api_v1_students__ident__profile_patch",
+      },
+      "post": {
+        "summary": "Confirm",
+        "operationId": "confirm_api_v1_submissions__ident__assessment_post",
         "parameters": [
           {
             "name": "ident",
@@ -1043,7 +2168,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ProfileInput"
+                "$ref": "#/components/schemas/ConfirmInput"
               }
             }
           }
@@ -1070,54 +2195,18 @@
         }
       }
     },
-    "/api/v1/student-imports": {
-      "post": {
-        "summary": "Preview Import",
-        "operationId": "preview_import_api_v1_student_imports_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImportInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/student-imports/{ident}/commit": {
-      "post": {
-        "summary": "Commit Import",
-        "operationId": "commit_import_api_v1_student_imports__ident__commit_post",
+    "/api/v1/assessment-tasks/{task_id}/results": {
+      "get": {
+        "summary": "Results",
+        "operationId": "results_api_v1_assessment_tasks__task_id__results_get",
         "parameters": [
           {
-            "name": "ident",
+            "name": "task_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "title": "Ident"
+              "title": "Task Id"
             }
           }
         ],
@@ -1143,131 +2232,21 @@
         }
       }
     },
-    "/api/v1/rules": {
+    "/api/v1/assessment-tasks/{task_id}/export": {
       "get": {
-        "summary": "Rules",
-        "operationId": "rules_api_v1_rules_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "summary": "Publish Rule",
-        "operationId": "publish_rule_api_v1_rules_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RuleInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/alerts": {
-      "get": {
-        "summary": "Alerts",
-        "operationId": "alerts_api_v1_alerts_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "summary": "Remind",
-        "operationId": "remind_api_v1_alerts_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReminderInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/alerts/{ident}": {
-      "patch": {
-        "summary": "Follow",
-        "operationId": "follow_api_v1_alerts__ident__patch",
+        "summary": "Export",
+        "operationId": "export_api_v1_assessment_tasks__task_id__export_get",
         "parameters": [
           {
-            "name": "ident",
+            "name": "task_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "title": "Ident"
+              "title": "Task Id"
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FollowInput"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1290,10 +2269,10 @@
         }
       }
     },
-    "/api/v1/audit-logs": {
+    "/api/v1/workbench/summary": {
       "get": {
-        "summary": "Audit Logs",
-        "operationId": "audit_logs_api_v1_audit_logs_get",
+        "summary": "Summary",
+        "operationId": "summary_api_v1_workbench_summary_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1306,50 +2285,18 @@
         }
       }
     },
-    "/api/v1/workspace/status": {
+    "/api/v1/workbench/duplicates": {
       "get": {
-        "summary": "Status",
-        "operationId": "status_api_v1_workspace_status_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/students/{student_id}/growth": {
-      "get": {
-        "summary": "Growth",
-        "operationId": "growth_api_v1_students__student_id__growth_get",
+        "summary": "Duplicates",
+        "operationId": "duplicates_api_v1_workbench_duplicates_get",
         "parameters": [
           {
-            "name": "student_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Student Id"
-            }
-          },
-          {
-            "name": "period",
+            "name": "submission_id",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Period"
+              "type": "string",
+              "title": "Submission Id"
             }
           }
         ],
@@ -1373,57 +2320,12 @@
             }
           }
         }
-      },
+      }
+    },
+    "/api/v1/submissions/{ident}/material-pipeline": {
       "post": {
-        "summary": "Create Entry",
-        "operationId": "create_entry_api_v1_students__student_id__growth_post",
-        "parameters": [
-          {
-            "name": "student_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Student Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EntryInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/growth/{ident}": {
-      "patch": {
-        "summary": "Complete",
-        "operationId": "complete_api_v1_growth__ident__patch",
+        "summary": "Material Pipeline",
+        "operationId": "material_pipeline_api_v1_submissions__ident__material_pipeline_post",
         "parameters": [
           {
             "name": "ident",
@@ -1440,218 +2342,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CompleteInput"
+                "$ref": "#/components/schemas/MaterialPipelineBody"
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/growth/{ident}/plan": {
-      "patch": {
-        "summary": "Revise Plan",
-        "operationId": "revise_plan_api_v1_growth__ident__plan_patch",
-        "parameters": [
-          {
-            "name": "ident",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Ident"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PlanInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/growth-overview": {
-      "get": {
-        "summary": "Overview",
-        "operationId": "overview_api_v1_growth_overview_get",
-        "parameters": [
-          {
-            "name": "period",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Period"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/warnings": {
-      "get": {
-        "summary": "Warnings",
-        "operationId": "warnings_api_v1_warnings_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/warnings/{ident}/actions": {
-      "post": {
-        "summary": "Warning Action",
-        "operationId": "warning_action_api_v1_warnings__ident__actions_post",
-        "parameters": [
-          {
-            "name": "ident",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Ident"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WarningInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/review-queue": {
-      "get": {
-        "summary": "Queue",
-        "operationId": "queue_api_v1_review_queue_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/students/{student_id}/portrait": {
-      "get": {
-        "summary": "Portrait",
-        "operationId": "portrait_api_v1_students__student_id__portrait_get",
-        "parameters": [
-          {
-            "name": "student_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Student Id"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1686,7 +2381,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Harness Api V1 Teacher Agent Harness Get"
+                }
               }
             }
           }
@@ -2481,6 +3180,101 @@
           }
         }
       }
+    },
+    "/api/v1/teacher-agent/runs/{run_id}/drilldown": {
+      "post": {
+        "tags": [
+          "teacher-agent"
+        ],
+        "summary": "Drilldown",
+        "operationId": "drilldown_api_v1_teacher_agent_runs__run_id__drilldown_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "main",
+                "detail",
+                "inline"
+              ],
+              "type": "string",
+              "default": "main",
+              "title": "Region"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricClick"
+                  },
+                  {
+                    "$ref": "#/components/schemas/GroupClick"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RemoveFilter"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ClearTimeRange"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PageChange"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SurfaceUpdate"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/components/schemas/ResultEnvelope"
+                      }
+                    }
+                  ],
+                  "title": "Response Drilldown Api V1 Teacher Agent Runs  Run Id  Drilldown Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2505,6 +3299,15 @@
             ],
             "title": "Operation",
             "default": "list"
+          },
+          "distinct_subject": {
+            "type": "string",
+            "enum": [
+              "achievement_record",
+              "student"
+            ],
+            "title": "Distinct Subject",
+            "default": "achievement_record"
           },
           "basis": {
             "type": "string",
@@ -2867,6 +3670,9 @@
                   "$ref": "#/components/schemas/TableNode"
                 },
                 {
+                  "$ref": "#/components/schemas/SearchNode"
+                },
+                {
                   "$ref": "#/components/schemas/ResultNode"
                 }
               ],
@@ -2880,14 +3686,18 @@
                   "DonutChart": "#/components/schemas/ChartNode",
                   "Drilldown": "#/components/schemas/ResultNode",
                   "Evidence": "#/components/schemas/ResultNode",
+                  "Filters": "#/components/schemas/ResultNode",
                   "Followup": "#/components/schemas/TextNode",
                   "Grid": "#/components/schemas/LayoutNode",
                   "Heading": "#/components/schemas/TextNode",
                   "LineChart": "#/components/schemas/ChartNode",
                   "Metric": "#/components/schemas/MetricNode",
+                  "Pagination": "#/components/schemas/ResultNode",
                   "Portrait": "#/components/schemas/ResultNode",
+                  "RecordSearch": "#/components/schemas/SearchNode",
                   "Row": "#/components/schemas/LayoutNode",
                   "Section": "#/components/schemas/LayoutNode",
+                  "Tabs": "#/components/schemas/LayoutNode",
                   "Text": "#/components/schemas/TextNode"
                 }
               }
@@ -2900,6 +3710,83 @@
         "additionalProperties": false,
         "type": "object",
         "title": "AgentAnswer"
+      },
+      "AnnualDecision": {
+        "properties": {
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "returned"
+            ],
+            "title": "Outcome"
+          },
+          "opinion": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Opinion"
+          },
+          "issue_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Issue Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_lock_version",
+          "version_id",
+          "outcome",
+          "opinion",
+          "issue_id"
+        ],
+        "title": "AnnualDecision"
+      },
+      "Appeal": {
+        "properties": {
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "issue_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Issue Id"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_lock_version",
+          "version_id",
+          "issue_id",
+          "note"
+        ],
+        "title": "Appeal"
       },
       "ApplicationStatusFilter": {
         "properties": {
@@ -3264,6 +4151,21 @@
         ],
         "title": "ClarificationPrompt"
       },
+      "ClearTimeRange": {
+        "properties": {
+          "clear_time_range": {
+            "type": "boolean",
+            "const": true,
+            "title": "Clear Time Range"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "clear_time_range"
+        ],
+        "title": "ClearTimeRange"
+      },
       "CompleteInput": {
         "properties": {
           "expected_lock_version": {
@@ -3287,6 +4189,57 @@
           "status"
         ],
         "title": "CompleteInput"
+      },
+      "ConfirmInput": {
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "returned"
+            ],
+            "title": "Outcome"
+          },
+          "scores": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Scores"
+          },
+          "dimensions": {
+            "items": {
+              "$ref": "#/components/schemas/DimensionInput"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Dimensions"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version_id",
+          "expected_lock_version",
+          "outcome",
+          "note"
+        ],
+        "title": "ConfirmInput"
       },
       "ConversationDetail": {
         "properties": {
@@ -3522,7 +4475,13 @@
             "type": "string",
             "enum": [
               "paper",
-              "annual"
+              "annual",
+              "software_copyright",
+              "research_project",
+              "competition",
+              "exchange",
+              "scholarship",
+              "midterm"
             ],
             "title": "Kind"
           },
@@ -3604,6 +4563,60 @@
           "value"
         ],
         "title": "DegreeFilter"
+      },
+      "DimensionInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "information": {
+            "type": "number",
+            "maximum": 40.0,
+            "minimum": 0.0,
+            "title": "Information"
+          },
+          "target": {
+            "type": "number",
+            "maximum": 60.0,
+            "minimum": 0.0,
+            "title": "Target"
+          },
+          "target_status": {
+            "type": "string",
+            "enum": [
+              "达标",
+              "部分达标",
+              "未达标",
+              "待核验",
+              "未体现",
+              "信息不足"
+            ],
+            "title": "Target Status",
+            "default": "待核验"
+          },
+          "basis": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Basis"
+          },
+          "suggestion": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Suggestion",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "information",
+          "target",
+          "basis"
+        ],
+        "title": "DimensionInput"
       },
       "DirectionFilter": {
         "properties": {
@@ -3695,6 +4708,39 @@
             "maxItems": 30,
             "title": "File Ids"
           },
+          "file_roles": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "paper_fulltext",
+                "submission_proof",
+                "author_order_proof",
+                "acceptance_proof",
+                "publication_proof",
+                "article_page",
+                "contribution_proof",
+                "copyright_certificate",
+                "registration_application",
+                "source_code_doc",
+                "development_proof",
+                "experiment_report",
+                "dataset_doc",
+                "code_artifact",
+                "prototype_doc",
+                "project_proof",
+                "award_certificate",
+                "publicity_proof",
+                "team_role_proof",
+                "attendance_proof",
+                "presentation_proof",
+                "poster_proof",
+                "practice_task_proof",
+                "other_proof"
+              ]
+            },
+            "type": "object",
+            "title": "File Roles"
+          },
           "reference_ids": {
             "items": {
               "type": "string"
@@ -3749,6 +4795,12 @@
           "patch"
         ],
         "title": "DrilldownPatchTurnInput"
+      },
+      "EmptyInput": {
+        "properties": {},
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EmptyInput"
       },
       "EntryInput": {
         "properties": {
@@ -4278,6 +5330,41 @@
         ],
         "title": "FollowInput"
       },
+      "GroupClick": {
+        "properties": {
+          "group_key": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "maxProperties": 12,
+            "minProperties": 1,
+            "title": "Group Key"
+          },
+          "measure": {
+            "type": "string",
+            "enum": [
+              "record_count",
+              "student_count"
+            ],
+            "title": "Measure"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group_key",
+          "measure"
+        ],
+        "title": "GroupClick"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -4376,7 +5463,8 @@
               "Row",
               "Grid",
               "Section",
-              "Accordion"
+              "Accordion",
+              "Tabs"
             ],
             "title": "Component"
           },
@@ -4399,6 +5487,9 @@
                   "$ref": "#/components/schemas/TableNode"
                 },
                 {
+                  "$ref": "#/components/schemas/SearchNode"
+                },
+                {
                   "$ref": "#/components/schemas/ResultNode"
                 }
               ],
@@ -4412,14 +5503,18 @@
                   "DonutChart": "#/components/schemas/ChartNode",
                   "Drilldown": "#/components/schemas/ResultNode",
                   "Evidence": "#/components/schemas/ResultNode",
+                  "Filters": "#/components/schemas/ResultNode",
                   "Followup": "#/components/schemas/TextNode",
                   "Grid": "#/components/schemas/LayoutNode",
                   "Heading": "#/components/schemas/TextNode",
                   "LineChart": "#/components/schemas/ChartNode",
                   "Metric": "#/components/schemas/MetricNode",
+                  "Pagination": "#/components/schemas/ResultNode",
                   "Portrait": "#/components/schemas/ResultNode",
+                  "RecordSearch": "#/components/schemas/SearchNode",
                   "Row": "#/components/schemas/LayoutNode",
                   "Section": "#/components/schemas/LayoutNode",
+                  "Tabs": "#/components/schemas/LayoutNode",
                   "Text": "#/components/schemas/TextNode"
                 }
               }
@@ -4517,6 +5612,147 @@
         ],
         "title": "MajorFilter"
       },
+      "MaterialPipelineBody": {
+        "properties": {
+          "file_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Ids"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "annual",
+                  "proposal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "period": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period"
+          },
+          "cutoff": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutoff"
+          },
+          "template": {
+            "type": "string",
+            "enum": [
+              "balanced",
+              "evidence-strict",
+              "early-stage",
+              "graduation-stage"
+            ],
+            "title": "Template",
+            "default": "balanced"
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/MaterialPlan"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Plans"
+          },
+          "practice_id": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Practice Id",
+            "default": ""
+          },
+          "force_ocr": {
+            "type": "boolean",
+            "title": "Force Ocr",
+            "default": false
+          },
+          "consent": {
+            "type": "boolean",
+            "title": "Consent",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MaterialPipelineBody"
+      },
+      "MaterialPlan": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "goal",
+              "delivery"
+            ],
+            "title": "Kind"
+          },
+          "due": {
+            "type": "string",
+            "format": "date",
+            "title": "Due"
+          },
+          "weight": {
+            "type": "number",
+            "maximum": 1000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Weight"
+          },
+          "creditKey": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Creditkey"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "due",
+          "weight",
+          "creditKey"
+        ],
+        "title": "MaterialPlan"
+      },
       "MetricCard": {
         "properties": {
           "key": {
@@ -4613,6 +5849,43 @@
         ],
         "title": "MetricCard",
         "description": "KPI card with ONE canonical drill-down action (`drilldown_patch`)."
+      },
+      "MetricClick": {
+        "properties": {
+          "metric": {
+            "type": "string",
+            "enum": [
+              "paper_record_count",
+              "paper_student_count",
+              "paper_published_record_count",
+              "paper_published_student_count",
+              "paper_accepted_record_count",
+              "paper_accepted_student_count",
+              "paper_submitted_record_count",
+              "paper_submitted_student_count",
+              "software_copyright_record_count",
+              "software_copyright_student_count",
+              "research_project_record_count",
+              "research_project_student_count",
+              "competition_record_count",
+              "competition_student_count",
+              "exchange_record_count",
+              "exchange_student_count",
+              "applicant_count",
+              "application_count",
+              "award_application_count",
+              "pending_review_count",
+              "correction_required_count"
+            ],
+            "title": "Metric"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "metric"
+        ],
+        "title": "MetricClick"
       },
       "MetricNode": {
         "properties": {
@@ -4727,6 +6000,22 @@
         ],
         "title": "OrganizerFilter"
       },
+      "PageChange": {
+        "properties": {
+          "page": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Page"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "page"
+        ],
+        "title": "PageChange"
+      },
       "Pagination": {
         "properties": {
           "page": {
@@ -4822,6 +6111,46 @@
               }
             ]
           },
+          "distinct_subject": {
+            "type": "string",
+            "enum": [
+              "paper_record",
+              "student",
+              "roster",
+              "unmatched_students"
+            ],
+            "title": "Distinct Subject",
+            "default": "paper_record"
+          },
+          "include": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "metrics",
+                "items",
+                "students",
+                "portrait",
+                "sources"
+              ]
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Include"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Page",
+            "default": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "default": 50
+          },
           "filters": {
             "items": {
               "oneOf": [
@@ -4896,6 +6225,7 @@
             "items": {
               "type": "string",
               "enum": [
+                "month",
                 "publication_status",
                 "review_status",
                 "degree",
@@ -4908,46 +6238,8 @@
             "maxItems": 2,
             "title": "Group By"
           },
-          "distinct_subject": {
-            "type": "string",
-            "enum": [
-              "paper_record",
-              "student"
-            ],
-            "title": "Distinct Subject",
-            "default": "paper_record"
-          },
-          "include": {
-            "items": {
-              "type": "string",
-              "enum": [
-                "metrics",
-                "items",
-                "students",
-                "portrait",
-                "sources"
-              ]
-            },
-            "type": "array",
-            "maxItems": 5,
-            "title": "Include"
-          },
           "sort": {
             "$ref": "#/components/schemas/PaperSort"
-          },
-          "page": {
-            "type": "integer",
-            "maximum": 500.0,
-            "minimum": 1.0,
-            "title": "Page",
-            "default": 1
-          },
-          "page_size": {
-            "type": "integer",
-            "maximum": 100.0,
-            "minimum": 1.0,
-            "title": "Page Size",
-            "default": 50
           }
         },
         "additionalProperties": false,
@@ -5865,6 +7157,7 @@
                     {
                       "type": "string",
                       "enum": [
+                        "month",
                         "publication_status",
                         "review_status",
                         "degree",
@@ -5900,7 +7193,9 @@
                 "type": "string",
                 "enum": [
                   "paper_record",
-                  "student"
+                  "student",
+                  "roster",
+                  "unmatched_students"
                 ]
               },
               {
@@ -5909,6 +7204,13 @@
                   "applicant",
                   "application",
                   "award_application"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "achievement_record",
+                  "student"
                 ]
               },
               {
@@ -6114,6 +7416,22 @@
         ],
         "title": "ReminderInput"
       },
+      "RemoveFilter": {
+        "properties": {
+          "remove_filter": {
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "Remove Filter"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "remove_filter"
+        ],
+        "title": "RemoveFilter"
+      },
       "RenameSession": {
         "properties": {
           "expected_lock_version": {
@@ -6308,7 +7626,9 @@
             "enum": [
               "Evidence",
               "Portrait",
-              "Drilldown"
+              "Drilldown",
+              "Filters",
+              "Pagination"
             ],
             "title": "Component"
           },
@@ -6454,6 +7774,59 @@
           "opinion"
         ],
         "title": "Review"
+      },
+      "ReviewNotificationItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "submission_id": {
+            "type": "string",
+            "title": "Submission Id"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "archived",
+              "returned",
+              "institution_required"
+            ],
+            "title": "Outcome"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "read": {
+            "type": "boolean",
+            "title": "Read"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "submission_id",
+          "version_id",
+          "version_number",
+          "title",
+          "outcome",
+          "created_at",
+          "read"
+        ],
+        "title": "ReviewNotificationItem"
       },
       "ReviewStatusFilter": {
         "properties": {
@@ -7299,6 +8672,50 @@
         ],
         "title": "ScholarshipTimeRange"
       },
+      "SearchNode": {
+        "properties": {
+          "component": {
+            "type": "string",
+            "const": "RecordSearch",
+            "title": "Component"
+          },
+          "run": {
+            "type": "string",
+            "maxLength": 10,
+            "pattern": "^r[1-9][0-9]*$",
+            "title": "Run"
+          },
+          "fields": {
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Fields"
+          },
+          "filters": {
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Filters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "component",
+          "run",
+          "fields"
+        ],
+        "title": "SearchNode"
+      },
       "SetSessionStatus": {
         "properties": {
           "expected_lock_version": {
@@ -7829,7 +9246,7 @@
           },
           "matched_record_count": {
             "type": "integer",
-            "minimum": 1.0,
+            "minimum": 0.0,
             "title": "Matched Record Count"
           },
           "applications": {
@@ -7863,7 +9280,6 @@
               "type": "string"
             },
             "type": "array",
-            "minItems": 1,
             "title": "Source Ids"
           },
           "links": {
@@ -7887,12 +9303,22 @@
         ],
         "title": "StudentSummaryItem"
       },
-      "Submit": {
+      "SubmitVersion": {
         "properties": {
           "expected_lock_version": {
             "type": "integer",
             "minimum": 0.0,
             "title": "Expected Lock Version"
+          },
+          "supplement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SupplementNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -7900,7 +9326,171 @@
         "required": [
           "expected_lock_version"
         ],
-        "title": "Submit"
+        "title": "SubmitVersion"
+      },
+      "Supplement": {
+        "properties": {
+          "issue_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Issue Id"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Note"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "page_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Number"
+          },
+          "paragraph_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paragraph Id"
+          },
+          "expected_lock_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Lock Version"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "issue_id",
+          "note",
+          "expected_lock_version",
+          "version_id"
+        ],
+        "title": "Supplement"
+      },
+      "SupplementNote": {
+        "properties": {
+          "issue_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Issue Id"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Note"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "page_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Number"
+          },
+          "paragraph_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paragraph Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "issue_id",
+          "note"
+        ],
+        "title": "SupplementNote"
+      },
+      "SurfaceUpdate": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "main",
+              "detail"
+            ],
+            "title": "Target"
+          },
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
+          "answer": {
+            "$ref": "#/components/schemas/AgentAnswer"
+          },
+          "result": {
+            "$ref": "#/components/schemas/ResultEnvelope"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "messages",
+          "answer",
+          "result"
+        ],
+        "title": "SurfaceUpdate"
       },
       "TableNode": {
         "properties": {
@@ -7972,6 +9562,30 @@
             "type": "string",
             "title": "Rule Id",
             "default": "annual-1"
+          },
+          "assessment_profile": {
+            "type": "string",
+            "enum": [
+              "balanced",
+              "evidence-strict",
+              "early-stage",
+              "graduation-stage"
+            ],
+            "title": "Assessment Profile",
+            "default": "balanced"
+          },
+          "required_credits": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 999.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Credits"
           }
         },
         "additionalProperties": false,
@@ -8204,6 +9818,14 @@
       },
       "TurnTimelineItem": {
         "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
           "steps": {
             "items": {
               "$ref": "#/components/schemas/ToolStep"
@@ -8393,6 +10015,9 @@
                 "$ref": "#/components/schemas/TableNode"
               },
               {
+                "$ref": "#/components/schemas/SearchNode"
+              },
+              {
                 "$ref": "#/components/schemas/ResultNode"
               }
             ],
@@ -8407,14 +10032,18 @@
                 "DonutChart": "#/components/schemas/ChartNode",
                 "Drilldown": "#/components/schemas/ResultNode",
                 "Evidence": "#/components/schemas/ResultNode",
+                "Filters": "#/components/schemas/ResultNode",
                 "Followup": "#/components/schemas/TextNode",
                 "Grid": "#/components/schemas/LayoutNode",
                 "Heading": "#/components/schemas/TextNode",
                 "LineChart": "#/components/schemas/ChartNode",
                 "Metric": "#/components/schemas/MetricNode",
+                "Pagination": "#/components/schemas/ResultNode",
                 "Portrait": "#/components/schemas/ResultNode",
+                "RecordSearch": "#/components/schemas/SearchNode",
                 "Row": "#/components/schemas/LayoutNode",
                 "Section": "#/components/schemas/LayoutNode",
+                "Tabs": "#/components/schemas/LayoutNode",
                 "Text": "#/components/schemas/TextNode"
               }
             }
@@ -8501,12 +10130,6 @@
       },
       "YearFilter": {
         "properties": {
-          "field": {
-            "type": "string",
-            "const": "year",
-            "title": "Field",
-            "default": "year"
-          },
           "operator": {
             "type": "string",
             "enum": [
@@ -8534,6 +10157,12 @@
             ],
             "title": "Value",
             "description": "仅限学生入学年级。成果发生日期只由 time_range 表达，两者独立。"
+          },
+          "field": {
+            "type": "string",
+            "const": "year",
+            "title": "Field",
+            "default": "year"
           }
         },
         "additionalProperties": false,

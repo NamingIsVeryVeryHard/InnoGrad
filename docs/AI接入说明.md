@@ -1,39 +1,16 @@
-# 校内 / 自部署 AI Agent 接入说明
+# AI 服务协议与审核配置
+
+主站部署、安装命令和故障排查见 [Agent 接入与联调](Agent接入与联调.md)。
 
 ## 当前能力
 
 正式提交会创建绑定冻结版本的初审任务。Worker 解析原件并执行规则检查。默认 `AI_MODE=rules` 在本机运行，页面显示“未调用语言模型”。启用模型后，Worker 才会向配置的服务发送审核请求。人工审核流程由复核教师决定。启用 `REVIEW_WORKFLOW=agent` 时，服务端可依据当前版本的有效报告决定普通材料是否通过，执行失败则转交机构处理。奖学金与中期考核由指定教师核定。
 
-初审直接提取 PDF 原生文本和 DOCX 段落。文字不足的 PDF 页、PNG 和 JPEG 由本机 RapidOCR 子进程识别。关闭 `OCR_ENABLED`（设为 `0`）、依赖缺失或识别质量不足时，详情会列出相应限制。显式材料整理接口另用 Tesseract 识别扫描页。
+配置 MinerU 后，PDF 和图片优先交给该服务解析。服务不可用时，系统尝试 PDF 原生文本和本地 RapidOCR。DOCX 按段落提取。设置 `OCR_ENABLED=0` 可关闭本地 RapidOCR。学生勾选 AI 辅助识别后，Pi 或 DSH 可根据原文提供待确认的建议。
 
 ## 教师助手接入运行引擎
 
-在 API 和 Worker 所在主机上部署同一个引擎。已验证 Linux、Node.js 24 和以下固定版本。选择一组命令执行。使用受限服务账号，模型网关须获准同时处理教师查询与审核材料。
-
-```sh
-AGENT_HOME="$HOME/.local/share/innograd-agent"
-npm install --prefix "$AGENT_HOME" @earendil-works/pi-coding-agent@1.10.0
-export AI_MODE=pi
-export PI_BIN="$AGENT_HOME/node_modules/.bin/pi"
-```
-
-```sh
-AGENT_HOME="$HOME/.local/share/innograd-agent"
-npm install --prefix "$AGENT_HOME" @deepseek-ai/dsh@0.3.0-rc.3
-export AI_MODE=dsh
-export DSH_BIN="$AGENT_HOME/node_modules/.bin/dsh"
-```
-
-在同一环境启动服务，或将所选程序绝对路径和模式写入 `backend/.env`。API 和 Worker 读取同一组配置。部署时选定，不开放会话内切换，也不自动换供应商。
-
-| 参数 | 用途 |
-| --- | --- |
-| `AI_BASE_URL` | 模型网关。OpenAI 兼容服务通常以 `/v1` 结尾。不要填写工作区或 Agent 地址 |
-| `AI_MODEL`、`AI_API_KEY` | 模型标识和服务端密钥 |
-| `AI_API` | 默认 `openai-completions`，也支持 `openai-responses`、`anthropic-messages`。未设置时可读取旧 `PI_API` |
-| `TEACHER_AGENT_MCP_URL` | 仅教师 API 需要。例如 `http://127.0.0.1:8000/api/v1/teacher-agent/mcp`。回调必须到达签发令牌的同一个进程，只支持一个 API 实例及一个 API Worker |
-
-按[运行说明](教师助手运行说明.md)启动工作台，以教师身份打开 Agent。右上角「更多」可查看历史、运行记录、当前引擎和本人偏好。浏览器只接收已验证的结果。连接和授权由服务端管理。
+Pi 通过 RPC 运行，DSH 使用 ACP。两者共享模型连接。教师的 MCP 回调须返回签发授权的同一 API 进程。参阅[安装与配置](Agent接入与联调.md)及[教师工具契约](教师助手运行说明.md)。
 
 ## 材料审核
 
@@ -126,13 +103,13 @@ Agent 响应必须为以下 JSON；Chat 模式则将同样 JSON 放在 `choices[
 - 普通材料的 Chat 和 `/review` 请求超时为 60 秒，连接超时为 10 秒。原生 InnoAgent 审核默认总时限为 360 秒，可通过 `AI_TIMEOUT_SECONDS` 设为 30 至 450 秒。超时后另给会话中止和清理预留时间。发送正文最多约 60000 字符，截断以局限说明显示。当前原生 PDF 解析最多 200 页。
 - 每个作业保存版本、输入摘要、规则/解析/提示词版本和模型标识；密钥不写入作业配置。
 - 运行中的任务使用 10 分钟租约和执行令牌；中断后最多领取 3 次。取消或旧执行者的迟到结果不会写回。
-- 模型异常/输出错误不会自动无限重试，可从界面“重新执行当前版本初审”创建新运行；过期租约恢复不等于外部调用精确执行一次。
+- 授权人员可在审核页为当前版本重试异常任务。租约恢复后，外部服务可能再次收到同一任务。
 - 初审的 RapidOCR 子进程最多处理 30 页，时间预算为 120 秒。跨 Worker 模型限流和正式质量评测仍待完成。
 
 ## 接入验收步骤
 
 1. 先使用合成/脱敏材料验证 DNS、TLS、认证、模型名和响应格式。
-2. 提交一份有原生文本的 PDF 或 DOCX，确认页面出现实际模型模式与任务成功结果。
+2. 提交一份有原生文本的 PDF 或 DOCX。核对学生端版本回执，再由授权人员在审核页核对任务结果。
 3. 核对证据位置及原文，记录模型输出和人工结论；输出合法不能代替语义质量评测。
 4. 验证超时、错误响应、包外证据和取消后的迟到输出；人工审批应始终可继续。
 5. 按开发计划 AI-06 组织独立样本评测，再决定是否启用真实业务辅助审核。

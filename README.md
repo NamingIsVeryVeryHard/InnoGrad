@@ -2,12 +2,15 @@
 
 **所属展示机构：上海智能教育研究院**  
 **当前代码版本：v0.3.0**  
-**文档更新：2026-11-02**  
+**文档更新：2026-12-19**
+
+[更新日志](CHANGELOG.md) · [架构与变更](docs/student-review/架构与变更.md) · [学生操作截图](docs/student-review/操作指南.md) · [Agent 接入与联调](docs/Agent接入与联调.md)
+
 **当前状态：可运行的本地开发与业务验证系统，尚未完成学校生产上线验收。**
 
 InnoGrad 用于把研究生的培养任务、年度报告、论文成果、证明材料、审核记录和成长画像连接起来。学生在系统中持续记录研究进展，Agent 按规则检查材料。审核通过后由后台自动归档并更新画像。普通材料中需要补充的内容交由学生处理，系统执行异常由授权教师或机构核验。
 
-目前已实现的核心业务范围是 **论文成果登记与年度培养报告**。开题、中期、毕业和学位申请等完整培养环节属于后续扩展范围。“全周期”是项目建设目标，不代表这些环节已全部实现。
+学生可申报论文、竞赛获奖、学术交流、软件著作权和科研项目。工作台还支持年度报告、中期考核和奖学金申请。教师可在对话中查询指导范围内的成果和成长画像。
 
 ## 1. 这份代码用来做什么
 
@@ -71,10 +74,10 @@ InnoGrad 用于把研究生的培养任务、年度报告、论文成果、证�
 
 `teacher` 和 `manager` 的展示名称都是“上海智能教育研究院”，界面角色标签分别为“导师”和“管理教师”。查看教师端时，应退出当前学生账号，再登录对应教师账号。
 
-密码不写入 README 或源代码。当前本机凭据文件为：
+密码不写入 README 或源代码。初始化后可在本地查看凭据。
 
-- 初始五个账号：[backend/runtime/demo-accounts.txt](backend/runtime/demo-accounts.txt)。
-- 批量模拟学生：[backend/runtime/simulation-cohort-v1/accounts.json](backend/runtime/simulation-cohort-v1/accounts.json)。
+- 初始五个账号：`backend/runtime/demo-accounts.txt`。
+- 批量模拟学生：`backend/runtime/simulation-cohort-v1/accounts.json`。
 
 这些文件在初始化或导入后才存在，并被 Git 忽略。新建学生账号的初始密码由服务器随机生成，只在创建响应中返回；应及时妥善记录。
 
@@ -87,7 +90,7 @@ InnoGrad 用于把研究生的培养任务、年度报告、论文成果、证�
 | 培养任务 | 任务发布、周期、截止时间、应交名单、责任教师、引用规则版本、进度跟踪 | 管理教师发布，导师和学生查看 |
 | 论文成果 | 投稿／录用／发表状态、对应日期、本人贡献、期刊／会议、可选 DOI、附件、进展更新 | 学生填报，授权教师查看 |
 | 软件著作权 | 软件全称、版本号、著作权人、开发工作、登记状态；仅已登记时条件必填登记号、登记日期与证明附件，支持获证后进展更新（Issue #25） | 学生填报，授权教师查看 |
-| 科研项目 | 项目／课题名称、本人角色、阶段完成事项、完成时间；支持按需关联实验报告、数据集、代码或原型且不设为必填（Issue #26） | 学生填报，授权教师查看 |
+| 科研项目 | 项目名称、本人角色、阶段成果和完成时间，可选填项目编号、批准机构和起止日期；支持按需关联实验报告、数据集、代码或原型且不设为必填（Issue #26） | 学生填报，授权教师查看 |
 | 年度报告 | 研究总结、下一阶段计划、成果引用（论文/软著/科研项目）、证明材料、保存与提交 | 学生 |
 | 版本管理 | 冻结提交、乐观锁、补正后重新提交、历史原件与意见 | 学生、授权教师 |
 | Agent 审核 | 持久化任务、解析适配器、报告校验、证据定位、取消和重试、当前版本检查 | 后台执行，用户查看结果 |
@@ -106,8 +109,8 @@ InnoGrad 用于把研究生的培养任务、年度报告、论文成果、证�
 
 ### 4.1 正常处理
 
-1. 管理教师发布年度任务，或学生直接创建论文申报。
-2. 学生填写表单、上传证明材料，先保存工作稿。
+1. 学生在主站新建论文、竞赛获奖、学术交流、软件著作权或科研项目申报。
+2. 在表单顶部上传证明，核对预填值和原文差异。解析期间可以继续填写或保存草稿。
 3. 正式提交时，后端校验资格、字段和附件，创建不可直接覆盖的提交版本。
 4. 系统显示提交版本和审核状态。学生可以关闭页面或继续申报其他成果，Worker 在后台解析原件并审核。
 5. 服务端校验报告、原文引用、附件覆盖、任务状态及版本是否仍有效。
@@ -121,15 +124,15 @@ InnoGrad 用于把研究生的培养任务、年度报告、论文成果、证�
 
 材料有误或证据不足时，学生可从工作台的待补正事项查看意见并修改。阅读消息或保存草稿后，待办仍会保留。重新提交成功后，系统关闭原待办，为新版本安排审核。审核执行失败或授权异常时，由授权教师或机构核验。
 
-已归档材料需要更正时，通过更正申请或论文进展更新重开工作稿。新版本正式归档前，旧有效档案不会被删除或覆盖。
+已归档材料需要更正时，通过更正申请或**更新成果进展**重开工作稿。新版本正式归档前，旧有效档案不会被删除或覆盖。
 
 过期、取消、被新任务替代或属于旧提交版本的结果，不应触发当前材料归档。系统已有相应检查和测试，但仍需补齐审查报告所列的业务规则与生产可靠性工作。
 
-### 4.3 当前 Agent 的实际状态
+### 4.3 教师助手和普通材料审核
 
-**本机当前选择了 Agent 工作流，但 Agent 服务地址和密钥仍待配置。**
+教师助手通过 Pi RPC 或 DSH ACP 调用只读 MCP 工具。教师可以在回答里切换页签、展开图表明细、查看材料依据。重开对话时，系统复核指导范围。
 
-因此，材料可以保存、提交、查询，已有档案和画像也可以展示；尚不能宣称真实模型已完成新材料的智能审核。页面会显示“待配置”。模拟数据中的预置异常报告明确标注为模拟，不是对真实模型调用结果的伪装。
+普通材料审核使用独立任务，审核依据为正式提交版本。学生看到提交回执、补正意见和站内通知。授权教师或管理人员可处理异常。配置步骤见 [Agent 接入与联调](docs/Agent接入与联调.md)。
 
 ## 5. 成长画像与预警的口径
 
@@ -185,7 +188,7 @@ InnoGrad 用于把研究生的培养任务、年度报告、论文成果、证�
 | `sim_student_10` | 程亦舟（模拟） | 入学训练，以及缺少实践材料的状态 |
 | `sim_student_12` | 唐若溪（模拟） | 保留待处理的计划逾期案例，可继续演示 |
 
-完整名单、账号位置和演示步骤见 [模拟学生数据与演示指南](docs/模拟学生数据与演示指南.md)。
+如需覆盖五类成果、奖学金、中期考核和不同审核状态，在独立演示库使用 `--rich`。完整名单、账号位置和演示步骤见 [模拟学生数据与演示指南](docs/模拟学生数据与演示指南.md)。
 
 生成器是显式执行的开发工具，不会随 API 启动自动运行。按第 9.3 节激活 Python 环境，然后在 `backend` 目录执行：
 
@@ -272,11 +275,9 @@ bash code/start.sh
 
 ### 9.1 环境要求
 
-- Python：项目声明最低为 3.11；现有锁定依赖在 **Python 3.14 / macOS** 上验证过。
-- Node.js 20.19 或更高的 20.x 版本，或 22.12 及以上版本。启动脚本使用 npm 安装和构建前端。
-- 一个可用的浏览器。
-
-其他系统或 Python 版本需要自行确认锁定依赖的兼容性。首次下载依赖需要网络。
+- Python 3.11 或 3.12。使用 `code/start.sh --setup` 时安装 Python 3.12。
+- 使用 uv 运行后端开发检查。前端使用 npm 和仓库锁文件。Pi 与 DSH 的联调环境使用 Node.js 24。
+- 浏览器用于访问主站。首次安装依赖需要网络。
 
 ### 9.2 首次启动服务
 
@@ -337,7 +338,7 @@ python -m app.worker
 
 ## 10. Agent 与环境配置
 
-本机配置文件是 `backend/.env`。未显式设置环境变量时，代码默认使用 `AI_MODE=rules` 与 `REVIEW_WORKFLOW=manual`；本工作区当前已设置为 Agent 工作流、服务待配置。参考模板为 [backend/.env.example](backend/.env.example)。已有 `.env` 时不要直接覆盖，其中可能包含当前配置或密钥。
+API 和 Worker 读取 `backend/.env`。默认配置为 `AI_MODE=rules` 和 `REVIEW_WORKFLOW=manual`。参阅[配置模板](backend/.env.example)和[接入步骤](docs/Agent接入与联调.md)。
 
 | 配置项 | 用途 |
 | --- | --- |
@@ -346,7 +347,7 @@ python -m app.worker
 | `AI_API` | 共享模型协议，默认为 `openai-completions` |
 | `AI_MODE=agent` | 连接实现项目 `/review` 协议的独立 Agent 服务 |
 | `AI_MODE=chat` | 使用兼容 Chat Completions 的模型服务 |
-| `AI_MODE=rules` | 仅执行本地解析及规则检查，不调用语言模型 |
+| `AI_MODE=rules` | 执行规则检查，不调用语言模型。远程文件解析另由 MinerU 配置控制 |
 | `AI_BASE_URL` | 管理员配置的服务基础地址，不从学生材料读取 |
 | `AI_MODEL` | `chat`、`pi` 或 `dsh` 模式使用的模型名称 |
 | `AI_API_KEY` | 服务密钥，按实际服务要求配置 |
@@ -376,7 +377,7 @@ AI_API_KEY=your-local-secret
 
 以上地址和密钥都是占位示例。独立 Agent 需实现 `POST /review`，返回契约要求的检查项和证据引用。协议、返回结构及失败处理见 [AI 接入说明](docs/AI接入说明.md)。
 
-更改配置后重启 API 和 Worker，再在界面检查服务状态并启动／重试审核。`rules` 模式不能当作真实 Agent 语义审核；Agent 工作流也不会因规则结果而伪造模型通过结论。
+更改配置后重启 API 和 Worker。正式提交会创建审核任务。授权人员可以重试当前版本的异常任务。`rules` 模式不能当作真实 Agent 语义审核；Agent 工作流也不会因规则结果而伪造模型通过结论。
 
 本地启动默认只监听本机 HTTP。正式 HTTPS 部署、网络边界、认证与存储需要按上线方案单独配置。若使用自定义数据库，执行迁移和备份时必须确保进程使用同一连接配置；当前 Alembic 连接读取进程环境，不应假定它会自动加载 `.env`。
 
@@ -402,8 +403,8 @@ AI_API_KEY=your-local-secret
 在 `backend` 目录执行，目标目录必须不存在：
 
 ```bash
-../.venv/bin/python -m app.backup create --destination runtime/backups/manual-check
-../.venv/bin/python -m app.backup restore --bundle runtime/backups/manual-check --destination runtime/restore-check
+uv run --locked python -m app.backup create --destination runtime/backups/manual-check
+uv run --locked python -m app.backup restore --bundle runtime/backups/manual-check --destination runtime/restore-check
 ```
 
 再次备份时使用新的目录名。备份工具保存数据库和数据库引用的附件，并校验哈希。恢复命令只写入新的隔离目录，不会替换正在运行的数据库。
@@ -420,31 +421,38 @@ AI_API_KEY=your-local-secret
 
 ## 12. 测试、数据库迁移与接口文档
 
-后端测试与迁移检查，在 `backend` 目录执行：
+在 `backend/` 运行格式、Lint、类型检查和行为测试。新模块与已迁移模块按严格模式检查。历史代码与 Git 基线比较。首次跨越规范引入点的 CI 以引入检查脚本前的 `43d01d5` 为基线。
 
-```bash
-../.venv/bin/python -m pytest -q
-../.venv/bin/alembic check
+```sh
+uv run --locked python verify_local.py --python
 ```
 
-前端测试，在仓库根目录执行：
+在 `frontend/` 构建并验证主站。浏览器测试需要可用的 Chromium。
 
-```bash
-node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/achievements-ui.test.cjs
+```sh
+npm run build
+node --test prototype/tests/model.test.cjs prototype/tests/achievements-ui.test.cjs
+node --test prototype/tests/attachment-analysis.browser.cjs
+npm run test:teacher-browser
 ```
 
-> 软件著作权、科研项目、竞赛获奖与学术交流已接入原有校园风格工作台，支持申报、审核、归档及成长画像。
+升级已有业务库前，备份数据库和文件目录。确认终端的 `DATABASE_URL` 指向目标数据库，再从 `backend/` 执行迁移。
 
-数据库模型改变后，应编写和评审迁移，再执行：
-
-```bash
-# 工作目录：backend
-../.venv/bin/alembic upgrade head
+```sh
+uv run --locked alembic upgrade head
+uv run --locked alembic check
 ```
 
-升级已有业务库前先备份。不要用重新初始化账号或删除数据库代替迁移。
+从 `backend/` 重新生成接口快照。
 
-截至 2026-11-02 最近一轮完整验证：**62 项后端测试、8 项前端测试通过**。测试覆盖权限、提交版本、补正、更正、归档、AI 状态、模拟数据、画像、预警及培养层次等已有能力；它们不代表未实现功能或真实模型效果已通过验收。测试使用临时数据库和合成材料，并隔离本地模型配置。当前仍有一项 Starlette/httpx 依赖弃用提示。
+```sh
+PYTHON_DOTENV_DISABLED=1 DATABASE_URL=sqlite:// uv run --locked python - <<'PY'
+import json
+from pathlib import Path
+from app.main import app
+Path("../docs/openapi.json").write_text(json.dumps(app.openapi(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+```
 
 接口快照位于 [docs/openapi.json](docs/openapi.json)。开发时同时查看运行中服务的 [API 文档](http://127.0.0.1:8000/docs)，新增接口后应更新快照及对应测试。
 
@@ -471,11 +479,11 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 
 1. **自动通过的业务规则完整性**：原文引用和文件覆盖不能替代完整的必查规则清单，需要按材料类型、培养层次逐项验收。
 2. **归档事件失败隔离**：持续失败的最早事件可能阻塞后续归档，需要事件重试上限、退避和失败隔离机制。
-3. **真实 Agent 接入及评测**：服务尚待配置；协议模拟测试不等于真实语义审核质量验证。
+3. **真实 Agent 接入及评测**：已用模拟材料接入真实模型。各业务类别的判断准确率仍需独立评测。
 4. **预警再次触发与完整事件历史**：相同来源再次触发时可能沿用旧关闭状态，需独立的预警事件与发生批次。
 5. **查询与刷新性能**：群体画像反复查询、审核队列和前端全量刷新需要批量化、分页及规模测试。
 6. **生产能力**：学校统一认证、多重角色、登录限流、生产数据库、对象存储、分布式队列和恢复演练尚未完成。
-7. **完整培养业务**：开题、中期、毕业、学位申请，以及专利、竞赛、项目等成果类型尚未形成完整独立流程。
+7. **完整培养业务**：开题、毕业、学位申请与独立专利申报仍需完善。年度报告、奖学金和培养任务的成果自动引用见 #65、#66、#67。
 8. **更多输出与通知**：当前主要是 JSON 数据与清单导出；完整附件 ZIP、正式排版报告、邮件／短信通知等仍待完善。
 
 配置校内 MinerU 后，PDF、PNG 和 JPEG 优先送 MinerU 解析，并保留原件页码。服务不可用或个别页面无正文时，使用 PDF 原生文本及本机 RapidOCR；DOCX 直接提取段落。识别置信度低时，详情页会提示核对原件。独立 PDF 材料整理在 RapidOCR 无结果时仍可使用原有 Tesseract。上传时的文件格式检查不覆盖内容安全扫描。
@@ -490,10 +498,7 @@ node --test frontend/prototype/tests/model.test.cjs frontend/prototype/tests/ach
 | [业务验收与待修项](docs/业务验收与待修项.md) | 查看双入口、八类材料、67 项 HTTP 操作、真实 Agent 的复验结果、首次失败及未验范围 |
 | [软著与科研项目成果提交设计](docs/软著与科研项目成果提交设计.md) | 软著（#25）与科研项目（#26）字段契约、接口流转及等保三级符合性边界 |
 | [软著与科研项目代码评审报告](docs/software/code_review_software_project.md) | 基于 CodeQualitySkill v2.0.0 的静态扫描、覆盖率与 S6 修复评审记录 |
-| [当前进度审查](docs/进度审查与完善建议-20261102.md) | 了解已完成范围、真实缺口和优先级 |
-| [技术设计](output/技术架构设计/研究生全周期智能审核与管理系统技术设计文档.md) | 理解总体架构、领域模型与目标设计 |
-| [开发计划](output/技术架构设计/研究生全周期智能审核与管理系统开发计划.md) | 查看工作包、依赖和验收安排 |
-| [试点业务设计](output/全周期智能审核试点设计/全周期智能审核年度考核与论文成果试点设计.md) | 理解论文与年度考核的业务契约 |
+| [2026 年 11 月进度审查](docs/进度审查与完善建议-20261102.md) | 了解已完成范围、真实缺口和优先级 |
 | [AI 接入说明](docs/AI接入说明.md) | 对接 Agent／模型协议 |
 | [在 DSH 中查询教师指导范围内的成果](docs/在DSH中接入教师论文查询.md) | 配置教师 MCP 连接，按学生查询成果、画像和原件 |
 | [Agent 审核调整](docs/InnoGrad品牌与Agent审核.md) | 了解自动归档与异常分流逻辑 |
