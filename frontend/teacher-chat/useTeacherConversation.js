@@ -12,6 +12,26 @@ export const runNotices = {
   cancelled: "查询已停止，可重新提问。",
   interrupted: "查询已中断，请重新提问。",
 };
+export function queryError({ status, message }) {
+  if (status === 401) return "登录已失效，请重新登录。";
+  if (status === 403) return "当前账号无权查看，请确认登录身份。";
+  if (status === 404) return "对话不可访问或查询结果已失效，请新建对话。";
+  if (message === "本轮已停止") return "本轮已停止，可重新提问。";
+  if (message === "当前对话正在处理另一轮查询")
+    return "正在处理上一个问题，请稍后再试。";
+  if (status === 409) return "对话已更新，请核对后重新发送。";
+  if (status === 422) return "请检查问题或筛选条件后重试。";
+  if (!status) return "网络连接中断。请刷新页面，确认操作是否成功。";
+  return "暂时无法完成查询，请稍后重试。";
+}
+
+export function answerFailure(message) {
+  if (message?.includes("请新建对话")) return "会话已失效，请新建对话。";
+  if (message?.includes("历史查询"))
+    return "无法读取这次查询的历史结果，请重新提问。";
+  return runNotices.failed;
+}
+
 const emptyHistory = { conversation: null, turns: [], cards: new Map() };
 
 function uniqueResults(results, legacy) {
@@ -92,7 +112,7 @@ export function useTeacherConversation(session, open) {
         const notice = await work(scope, request, signal);
         if (!signal.aborted) setStatus(notice || "");
       } catch (error) {
-        if (!signal.aborted) setStatus(error.message || "请求失败，请重试。");
+        if (!signal.aborted) setStatus(queryError(error));
       } finally {
         if (scope.controller === controller) {
           scope.controller = null;

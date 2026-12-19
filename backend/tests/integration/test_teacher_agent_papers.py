@@ -1,13 +1,15 @@
 from datetime import date
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from app.db import Archive, Base, Decision, File, PortraitSnapshot, Submission, User, Version, connect
+from app.db import Archive, AttachmentAnalysis, Base, Decision, File, PortraitSnapshot, Submission, User, Version, connect
 from app.access import relation
 from app.seed import seed
 from app.seed_scenarios import ident, seed_scenarios
-from app.teacher_agent.contract import ForbiddenRoleError, PaperQuerySpec, ResourceNotFoundError, apply_patch
+from app.teacher_agent.contract import ForbiddenRoleError, PaperQuerySpec, PaperRecordItem, ResourceNotFoundError, apply_patch
 from app.teacher_agent.queries import materialize
 
 
@@ -129,6 +131,58 @@ def test_controlled_filters_and_status_dates(session):
         exact = run(session, time_range={"from": expected_date, "to": expected_date, "field": field},
                     filters=[predicate("student_id", student.id)])
         assert [row.version_id for row in exact.items] == [item.version_id]
+
+
+@pytest.mark.parametrize("field", ["publication_date", "status_date"])
+def test_archived_publication_period_and_month_drilldowns(session: Session, field: str) -> None:
+    sub, first, second, attachment = latest_revision(session)
+    assert sub and first
+    filters = [predicate("student_id", sub.student_id), predicate("publication_status", "published")]
+    spec = PaperQuerySpec.model_validate({
+        "filters": filters, "time_range": {**YEAR, "field": field}, "group_by": ["month"],
+    })
+    snapshot = cast(dict[str, Any], first.snapshot)
+    file_id = snapshot["file_ids"][0]
+    published: dict[str, Any] = {
+        **snapshot, "form": {**snapshot["form"], "publication_date": None},
+        "file_ids": [file_id], "file_roles": {file_id: "paper_fulltext"},
+    }
+    first.snapshot = published
+    second.snapshot = {**published, "file_ids": [attachment.id], "file_roles": {attachment.id: "paper_fulltext"}}
+    session.flush()
+    assert not run(session, spec).items
+    for fid in (file_id, attachment.id):
+        session.merge(AttachmentAnalysis(file_id=fid, status="ready", blocks=[
+            {"page_number": 1, "text": "Pak J Med Sci July - August 2026 Vol. 39 No. 4"}]))
+    session.flush()
+    result = run(session, spec)
+    item, = result.items
+    assert isinstance(item, PaperRecordItem)
+    assert item.publication_date is item.status_date is None
+    assert len(result.sources) == 1
+    assert result.summary and result.summary.notice
+    assert sum(row.record_count for row in result.summary.breakdown) == 0
+    assert "月份" in result.summary.notice
+    patch = result.summary.metrics[0].drilldown_patch
+    assert patch and len(run(session, apply_patch(spec, patch)).items) == 1
+    assert not run(session, basis="submitted_latest", filters=filters, time_range=spec.time_range).items
+    for start, end, expected in [("07-01", "08-31", 1), ("07-02", "08-31", 0),
+                                 ("07-01", "08-30", 0), ("09-01", "12-31", 0)]:
+        period = {"field": field, "from": f"2026-{start}", "to": f"2026-{end}"}
+        assert len(run(session, filters=filters, time_range=period).items) == expected
+
+    attachment.submission_id = ident("submission/s01/paper1")
+    first.snapshot = {**published, "file_ids": [attachment.id], "file_roles": {attachment.id: "paper_fulltext"}}
+    session.flush()
+    assert not run(session, spec).items
+
+    first.snapshot = {**published, "form": {**published["form"], "publication_date": "2026-07"}}
+    session.flush()
+    summary = run(session, spec).summary
+    assert summary
+    july, = [row for row in summary.breakdown if row.record_count]
+    assert july.group_key == {"month": "2026-07"}
+    assert july.drilldown_patch and len(run(session, apply_patch(spec, july.drilldown_patch)).items) == 1
 
 
 @pytest.mark.parametrize("sort_field", ["status_date", "student_name", "year", "archived_at"])

@@ -26,7 +26,6 @@ __all__ = ["env"]
 
 WorkflowEnv = tuple[FastAPI, dict[str, Client], dict[str, str]]
 Finding = Literal["non_compliant", "unable_to_determine"]
-FINDINGS: tuple[Finding, ...] = ("non_compliant", "unable_to_determine")
 FINDING_EXPLANATION = "原件未说明申报人的贡献"
 FINDING_SUGGESTION = "请补充本人贡献及其证明材料"
 
@@ -124,6 +123,10 @@ def finding_report(
     return result
 
 
+def conflict_report(pack: ReviewPack, config: object, root: object) -> ReviewReport:
+    return finding_report(pack, config, root, "non_compliant")
+
+
 def uncertain_report(pack: ReviewPack, config: object, root: object) -> ReviewReport:
     return finding_report(pack, config, root, "unable_to_determine")
 
@@ -180,7 +183,7 @@ def test_only_owner_can_read_and_returned_todo_survives_read(
     student = clients["student1"]
     ident, _, _, first = prepare(env, monkeypatch)
     assert notifications(student) == []
-    assert run_ai(app.state.sessions, processor=uncertain_report)
+    assert run_ai(app.state.sessions, processor=conflict_report)
     (notice,) = notifications(student)
     assert_notice(notice, ident, first["version_id"], 1, "returned")
     read_url = f"{NOTIFICATIONS}/{notice['id']}/read"
@@ -232,19 +235,15 @@ def test_pass_auto_archives_and_updates_portrait_once(
             assert s.scalar(select(func.count()).select_from(model)) == 1
 
 
-@pytest.mark.parametrize("finding", FINDINGS)
 def test_material_findings_return_submission_and_student_can_resubmit(
-    env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch, finding: Finding
+    env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app, clients, _ = env
     student = clients["student1"]
     ident, fid, _, first = prepare(env, monkeypatch)
     url = f"/api/v1/submissions/{ident}"
 
-    def process(pack: ReviewPack, config: object, root: object) -> ReviewReport:
-        return finding_report(pack, config, root, finding)
-
-    assert run_ai(app.state.sessions, processor=process)
+    assert run_ai(app.state.sessions, processor=conflict_report)
     drain(app.state.sessions)
     job = student.get(f"/api/v1/ai-jobs/{first['ai_job_id']}").json()
     assert job["status"] == "succeeded"
@@ -254,7 +253,7 @@ def test_material_findings_return_submission_and_student_can_resubmit(
     assert job["institution_required"] is False
     assert job["historical_only"] is False
     check = job["result"]["checks"][-1]
-    assert check["conclusion"] == finding
+    assert check["conclusion"] == "non_compliant"
     assert check["explanation"] == FINDING_EXPLANATION
     assert check["suggestion"] == FINDING_SUGGESTION
 
@@ -332,7 +331,7 @@ def test_archived_material_findings_leave_archive_until_student_opens_update(
     )
     assert rerun.status_code == 202, rerun.text
 
-    assert run_ai(app.state.sessions, processor=uncertain_report)
+    assert run_ai(app.state.sessions, processor=conflict_report)
     drain(app.state.sessions)
     job = student.get(f"/api/v1/ai-jobs/{rerun.json()['id']}").json()
     assert job["status"] == "succeeded"
@@ -359,7 +358,16 @@ def test_archived_material_findings_leave_archive_until_student_opens_update(
 
 @pytest.mark.parametrize(
     "case",
-    ["unverifiable_report", "parse_limit", "failed", "interrupted", "empty", "all_na"],
+    [
+        "unverifiable_report",
+        "parse_limit",
+        "failed",
+        "interrupted",
+        "empty",
+        "all_na",
+        "uncertain",
+        "partial_ocr",
+    ],
 )
 def test_technical_exceptions_keep_institution_review_available(
     env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch, case: str
@@ -371,6 +379,13 @@ def test_technical_exceptions_keep_institution_review_available(
         r = report(pack, config, root)
         if case == "failed":
             raise RuntimeError("model unavailable")
+        if case == "uncertain":
+            return uncertain_report(pack, config, root)
+        if case == "partial_ocr":
+            r["limitations"] = ["空白尾页"]
+            r["checks"][0].update(
+                conclusion="unable_to_determine", limitations=["空白尾页"]
+            )
         if case == "unverifiable_report":
             r["checks"][-1]["evidence"] = []
         if case == "parse_limit":
@@ -580,3 +595,256 @@ def test_decision_failure_rolls_back_job_completion(env, monkeypatch):
     assert (
         c["student1"].get("/api/v1/submissions/" + ident).json()["status"] == "archived"
     )
+
+
+def _unreadable_attachment_report(
+    pack: ReviewPack,
+    config: object,
+    root: object,
+    *,
+    limitation: str,
+    explanation: str = FINDING_EXPLANATION,
+    suggestion: str = FINDING_SUGGESTION,
+    extra_report_limitations: list[str] | None = None,
+    semantic_evidence: list[dict[str, object]] | None = None,
+) -> ReviewReport:
+    result = report(pack, config, root)
+    result["blocks"] = []
+    result["checks"][0].update(
+        conclusion="unable_to_determine",
+        explanation="附件需进一步人工核对",
+        limitations=[limitation],
+    )
+    result["checks"][-1].update(
+        conclusion="unable_to_determine",
+        explanation=explanation,
+        suggestion=suggestion,
+        evidence=list(semantic_evidence or []),
+    )
+    result["limitations"] = [limitation, *(extra_report_limitations or [])]
+    return result
+
+
+def test_pdf_parse_failure_requires_institution_review_via_real_analyze(
+    env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.submissions import review as review_module
+
+    app, clients, _ = env
+    student = clients["student1"]
+    ident, _, _, first = prepare(env, monkeypatch)
+    explanation = "附件 PDF 损坏无法提取正文，无法核验论文标题与作者贡献"
+    suggestion = "请重新导出并上传可正常打开的论文原件 PDF"
+
+    def fake_model(
+        _config: object, _instruction: object, payload: dict[str, object]
+    ) -> dict[str, object]:
+        assert payload["blocks"] == []
+        assert payload["limitations"] == ["proof.pdf: 解析失败，需人工核对"]
+        return {
+            "checks": [
+                {
+                    "rule_id": "PAPER_ORIGINAL_VERIFICATION",
+                    "conclusion": "unable_to_determine",
+                    "severity": "blocking",
+                    "explanation": explanation,
+                    "evidence": [],
+                    "suggestion": suggestion,
+                    "limitations": [],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(review_module, "request_submission_review", fake_model)
+    assert run_ai(app.state.sessions, app.state.test_file_root)
+    drain(app.state.sessions)
+
+    job = student.get(f"/api/v1/ai-jobs/{first['ai_job_id']}").json()
+    assert job["status"] == "succeeded"
+    assert job["material_review"]["state"] == "exception"
+    assert job["student_action_required"] is False
+    assert job["institution_required"] is True
+    checks = {check["rule_id"]: check for check in job["result"]["checks"]}
+    assert checks["ATTACHMENT_READABILITY"]["conclusion"] == "unable_to_determine"
+    assert checks["ATTACHMENT_READABILITY"]["limitations"] == [
+        "proof.pdf: 解析失败，需人工核对"
+    ]
+    assert checks["PAPER_ORIGINAL_VERIFICATION"]["explanation"] == explanation
+    assert checks["PAPER_ORIGINAL_VERIFICATION"]["suggestion"] == suggestion
+    assert job["result"]["limitations"] == ["proof.pdf: 解析失败，需人工核对"]
+
+    detail = student.get(f"/api/v1/submissions/{ident}").json()
+    assert detail["status"] == "pending_review"
+    assert detail["effective_archive_id"] is None
+    assert detail["decisions"] == []
+    queue = clients["manager"].get("/api/v1/review-queue").json()
+    assert any(
+        row["submission_id"] == ident and row["institution_required"] for row in queue
+    )
+    (notice,) = notifications(student)
+    assert_notice(notice, ident, first["version_id"], 1, "institution_required")
+
+
+@pytest.mark.parametrize(
+    ("limitation", "explanation", "suggestion"),
+    [
+        (
+            "scan.pdf: 第 1 页OCR未识别到足够文字，可能是空白页、手写或模糊页面，请核对原件",
+            "附件扫描件模糊无法提取正文，无法核验论文信息",
+            "请上传清晰扫描件或原始 PDF",
+        ),
+        (
+            "proof.pdf: 未提取到可用正文，需人工核对",
+            "附件缺少论文原件正文，无法核验发表状态与贡献",
+            "请补充完整论文原件或录用证明",
+        ),
+    ],
+)
+def test_unreadable_attachment_routes_to_institution_review(
+    env: WorkflowEnv,
+    monkeypatch: pytest.MonkeyPatch,
+    limitation: str,
+    explanation: str,
+    suggestion: str,
+) -> None:
+    app, clients, _ = env
+    student = clients["student1"]
+    ident, _, _, first = prepare(env, monkeypatch)
+
+    def process(pack: ReviewPack, config: object, root: object) -> ReviewReport:
+        return _unreadable_attachment_report(
+            pack,
+            config,
+            root,
+            limitation=limitation,
+            explanation=explanation,
+            suggestion=suggestion,
+        )
+
+    assert run_ai(app.state.sessions, processor=process)
+    drain(app.state.sessions)
+
+    job = student.get(f"/api/v1/ai-jobs/{first['ai_job_id']}").json()
+    assert job["material_review"]["state"] == "exception"
+    assert job["student_action_required"] is False
+    assert job["institution_required"] is True
+    assert job["result"]["checks"][-1]["explanation"] == explanation
+    assert job["result"]["checks"][-1]["suggestion"] == suggestion
+    detail = student.get(f"/api/v1/submissions/{ident}").json()
+    assert detail["status"] == "pending_review"
+    assert detail["decisions"] == []
+
+
+@pytest.mark.parametrize("case", ["invalid_citation", "revoked_auth", "report_limit"])
+def test_unreadable_attachment_with_explicit_exception_stays_institution_required(
+    env: WorkflowEnv, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    app, clients, ids = env
+    student = clients["student1"]
+    ident, _, _, first = prepare(env, monkeypatch)
+
+    if case == "revoked_auth":
+        with app.state.sessions.begin() as session:
+            rel = session.scalar(
+                select(Supervision).where(
+                    Supervision.teacher_id == ids["teacher"],
+                    Supervision.student_id == ids["student1"],
+                )
+            )
+            assert rel is not None
+            rel.valid_to = "2000-01-01T00:00:00+00:00"
+
+    def process(pack: ReviewPack, config: object, root: object) -> ReviewReport:
+        fid = pack["snapshot"]["file_ids"][0]
+        return _unreadable_attachment_report(
+            pack,
+            config,
+            root,
+            limitation="proof.pdf: 解析失败，需人工核对",
+            extra_report_limitations=(
+                ["全文已分批送审，跨批次结论需人工核验"]
+                if case == "report_limit"
+                else None
+            ),
+            semantic_evidence=(
+                [
+                    {
+                        "file_id": fid,
+                        "page_number": 1,
+                        "paragraph_id": None,
+                        "quote": "fabricated quote not in attachment",
+                    }
+                ]
+                if case == "invalid_citation"
+                else None
+            ),
+        )
+
+    assert run_ai(app.state.sessions, processor=process)
+    drain(app.state.sessions)
+
+    job = student.get(f"/api/v1/ai-jobs/{first['ai_job_id']}").json()
+    assert job["material_review"]["state"] == "exception"
+    assert job["institution_required"] is True
+    assert job["student_action_required"] is False
+    assert job["student_action"] is None
+    detail = student.get(f"/api/v1/submissions/{ident}").json()
+    assert detail["status"] == "pending_review"
+    assert detail["decisions"] == []
+    assert (
+        clients["manager"].get("/api/v1/review-queue").json()[0]["institution_required"]
+    )
+    (notice,) = notifications(student)
+    assert_notice(notice, ident, first["version_id"], 1, "institution_required")
+
+
+def test_assessment_manual_unreadable_attachment_never_routes_to_student_action() -> (
+    None
+):
+    from types import SimpleNamespace
+
+    from app.submissions.queries import ordinary_review_fields
+    from app.submissions.review import assess
+
+    job = SimpleNamespace(
+        id="job-assessment-1",
+        status="succeeded",
+        config={"mode": "agent"},
+        input_pack={
+            "snapshot": {
+                "file_ids": ["f1"],
+                "form": {},
+                "requirements": {
+                    "kind": "scholarship",
+                    "review_policy": "assessment_manual",
+                },
+            }
+        },
+        result={
+            "checks": [
+                {
+                    "rule_id": "ATTACHMENT_READABILITY",
+                    "conclusion": "unable_to_determine",
+                    "severity": "info",
+                    "explanation": "附件需进一步人工核对",
+                    "evidence": [],
+                    "limitations": ["proof.pdf: 解析失败，需人工核对"],
+                },
+                {
+                    "rule_id": "FORM_COMPLETENESS",
+                    "conclusion": "compliant",
+                    "severity": "info",
+                    "explanation": "ok",
+                    "evidence": [],
+                    "limitations": [],
+                },
+            ],
+            "blocks": [],
+            "limitations": ["proof.pdf: 解析失败，需人工核对"],
+        },
+    )
+    assert assess(job)[0] == "exception"
+    fields = ordinary_review_fields(job, status="pending_review", kind="scholarship")
+    assert fields["institution_required"] is True
+    assert fields["student_action_required"] is False
+    assert fields["student_action"] is None

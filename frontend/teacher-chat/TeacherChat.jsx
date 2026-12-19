@@ -1,3 +1,5 @@
+import { RecordDrawer } from "./RecordDrawer.tsx";
+import { drillResult, resultEnvelope } from "./query.ts";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AssistantRuntimeProvider,
@@ -14,18 +16,20 @@ import {
   titleFromQuery,
 } from "./ResultBlocks.jsx";
 import {
+  answerFailure,
   runIdsFor,
   runNotices,
   useTeacherConversation,
 } from "./useTeacherConversation.js";
 import TeacherAnswer, { Sources } from "./TeacherAnswer.jsx";
+import { assistantText } from "./field-labels.js";
 import AssistantPanel, {
   AssistantMenu,
   conversationTitle,
 } from "./AssistantPanel.jsx";
 import TurnRuntime, { previewResults } from "./TurnRuntime.jsx";
 
-function openTarget(type, id) {
+function navigateToRecord(type, id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9-]+$/.test(id)) return;
   if (type === "submission") {
     window.dispatchEvent(
@@ -50,7 +54,10 @@ function threadMessages(turns, cards) {
         (turn.input_mode === "drilldown_patch" ||
         turn.input_mode === "structured_spec"
           ? titleFromQuery(query, "查看筛选结果")
-          : turn.user_message);
+          : turn.user_message?.replace(
+              /（选定 student_id=[\w-]+）$/,
+              "（已选择学生）",
+            ));
     return [
       { id: `${id}-question`, role: "user", content: text || "" },
       {
@@ -77,6 +84,10 @@ function Turn({
   replay,
   api,
 }) {
+  const [target, setTarget] = useState(null);
+  function openTarget(type, id, versionId) {
+    setTarget({ type, id, versionId });
+  }
   const [view, setView] = useState(null);
   const [notice, setNotice] = useState("");
   const activeRequest = useRef(null);
@@ -84,26 +95,44 @@ function Turn({
 
   useLayoutEffect(() => {
     previousViews.current = [];
+    setTarget(null);
     setView(null);
     setNotice("");
     return () => activeRequest.current?.abort();
   }, [turn.id, turn.access_revoked, api]);
   const runIds = useMemo(() => runIdsFor(turn), [turn]);
-  const results = useMemo(
-    () =>
-      (cards ?? []).filter(
-        (result) =>
-          runIds.includes(result.query_run_id) &&
-          (!result.turn_id || result.turn_id === turn.id),
-      ),
-    [cards, runIds, turn.id],
-  );
+  const results = useMemo(() => {
+    const rows = [];
+    for (const result of cards ?? []) {
+      if (
+        !runIds.includes(result.query_run_id) ||
+        (result.turn_id && result.turn_id !== turn.id)
+      )
+        continue;
+      if (result.status === "ok") {
+        const parsed = resultEnvelope.safeParse(result);
+        if (!parsed.success) return null;
+        rows.push(parsed.data);
+      } else {
+        rows.push(result);
+      }
+    }
+    return rows;
+  }, [cards, runIds, turn.id]);
   if (turn.access_revoked) {
     return (
       <article className="teacher-turn" data-turn-id={turn.id}>
         <div className="bubble assistant">
           查询范围已变更，本轮内容不可查看。
         </div>
+      </article>
+    );
+  }
+
+  if (!results) {
+    return (
+      <article className="teacher-turn" data-turn-id={turn.id}>
+        <p role="status">查询结果格式有误，请重新查询。</p>
       </article>
     );
   }
@@ -118,8 +147,11 @@ function Turn({
     native || preview || answer || turn.assistant_message || turn.clarification;
   const failedWithoutResult =
     turn.status === "failed" && !hasReply && !results.length && !canReplay;
-  const answerError =
-    turn.answer_error || (failedWithoutResult ? runNotices.failed : "");
+  const answerError = turn.answer_error
+    ? answerFailure(turn.answer_error)
+    : failedWithoutResult
+      ? runNotices.failed
+      : "";
   function back() {
     activeRequest.current?.abort();
     setNotice("");
@@ -144,13 +176,12 @@ function Turn({
     const region =
       view?.detail?.result.query_run_id === runId ? "detail" : "main";
     try {
-      const update = await api(
-        `/teacher-agent/runs/${encodeURIComponent(runId)}/drilldown?region=${region}`,
-        {
-          method: "POST",
-          body: JSON.stringify(action),
-          signal: controller.signal,
-        },
+      const update = await drillResult(
+        api,
+        runId,
+        action,
+        region,
+        controller.signal,
       );
       if (controller.signal.aborted) return;
       previousViews.current.push({ view, key, trigger });
@@ -211,6 +242,14 @@ function Turn({
         }
       }}
     >
+      {target && (
+        <RecordDrawer
+          initial={target}
+          api={api}
+          onClose={() => setTarget(null)}
+          onNavigate={navigateToRecord}
+        />
+      )}
       {turn.input_mode !== "drilldown_patch" && (
         <MessageByIndexProvider index={index - 1}>
           <MessagePrimitive.Root className="bubble user">
@@ -235,7 +274,9 @@ function Turn({
           {!native && turn.fromHistory && results.length > 0 && (
             <small className="history-note">历史查询 · 提问时的结果</small>
           )}
-          {turn.assistant_message ? <p>{turn.assistant_message}</p> : null}
+          {turn.assistant_message ? (
+            <p>{assistantText(turn.assistant_message)}</p>
+          ) : null}
           {turn.fromHistory &&
             !hasReply &&
             !answerError &&
@@ -431,7 +472,7 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
                 : undefined
             }
           >
-            <strong>{managing || "InnoGrad Agent"}</strong>
+            <strong>{managing || "InnoGrad 智能助手"}</strong>
           </div>
           <button
             type="button"

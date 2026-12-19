@@ -1,18 +1,29 @@
-import React from "react";
-import { groupAction, metricAction } from "./answer.js";
 import {
-  applicationFilterLabels,
+  FilterChips,
+  titleFromQuery,
+  publicationFilter,
+} from "./QueryControls.tsx";
+export { FilterChips, titleFromQuery, Pagination } from "./QueryControls.tsx";
+import React from "react";
+import {
+  materialField,
+  submissionLabel as submissionText,
+} from "../submission-display.js";
+import {
+  MetricStrip,
+  Breakdown,
+  publicationBreakdown,
+  publicationDates,
+} from "./Metrics.tsx";
+import { metricAction } from "./answer.js";
+import {
   calendarDate,
   formatDate,
   formatValue,
+  assistantText,
   labelFor,
 } from "./field-labels.js";
 
-const publicationDates = {
-  submitted: "submission_date",
-  accepted: "acceptance_date",
-  published: "publication_date",
-};
 const resourcePaths = {
   submission: /^\/api\/v1\/submissions\/([A-Za-z0-9-]+)$/,
   portrait: /^\/api\/v1\/students\/([A-Za-z0-9-]+)\/portrait$/,
@@ -31,57 +42,11 @@ function appliedQuery(result, query) {
   return result?.applied_query ?? query ?? result?.resolved_query;
 }
 
-function filterValue(filter) {
-  if (filter.field !== "year") return formatValue(filter.value);
-  const values = Array.isArray(filter.value) ? filter.value : [filter.value];
-  return values
-    .map((value) => `${String(value).replace(/[级年]$/, "")}级`)
-    .join("、");
-}
-
-function rangeText(range) {
-  if (!range?.from || !range.to) return "";
-  if (
-    /^\d{4}-01-01$/.test(range.from) &&
-    range.to === `${range.from.slice(0, 4)}-12-31`
-  ) {
-    return `${range.from.slice(0, 4)}年`;
-  }
-  if (range.from === range.to) return formatDate(range.from);
-  return `${formatDate(range.from)}至${formatDate(range.to)}`;
-}
-
-export function titleFromQuery(query, fallback = "查询结果") {
-  const filters = query?.filters ?? [];
-  const period = rangeText(query?.time_range);
-  const parts = period ? [period] : [];
-  for (const filter of filters) {
-    if (
-      ["year", "degree", "publication_status", "review_status"].includes(
-        filter.field,
-      )
-    ) {
-      parts.push(filterValue(filter));
-    }
-    if (filter.field === "student_name")
-      parts.push(
-        `${filterValue(filter)}的${query.domain === "paper" ? "论文" : labelFor(query.domain) || "查询结果"}`,
-      );
-  }
-  if (query?.domain === "scholarship")
-    parts.push(
-      query.distinct_subject === "applicant" ? "申请学生" : "奖学金申请",
-      ...applicationFilterLabels(query),
-    );
-  if (query?.distinct_subject === "student" && query.operation === "list")
-    parts.push("学生名单");
-  return parts.join(" · ") || fallback;
-}
-
 export function SafeLink({
   type,
   url,
   expectedId,
+  versionId,
   children,
   onOpen,
   className = "agent-link",
@@ -104,7 +69,7 @@ export function SafeLink({
     <button
       type="button"
       className={className}
-      onClick={() => onOpen?.(type, id)}
+      onClick={() => onOpen?.(type, id, versionId)}
     >
       {children}
     </button>
@@ -131,10 +96,8 @@ export function submissionLabels(items) {
   const labels = new Map();
   for (const ids of groups.values()) {
     if (ids.size < 2) continue;
-    const suffixes = new Set([...ids].map((id) => id.slice(-6)));
-    for (const id of ids) {
-      labels.set(id, suffixes.size === ids.size ? id.slice(-6) : id);
-    }
+    let index = 0;
+    for (const id of ids) labels.set(id, `同题申报 ${++index}`);
   }
   return labels;
 }
@@ -153,80 +116,19 @@ export function RecordLink({ item, field, children, onOpen, submissionLabel }) {
       type={student ? "portrait" : "submission"}
       url={student ? links.portrait_url : links.submission_url}
       expectedId={id}
+      versionId={
+        student ? undefined : (item.version_id ?? item.source_ids?.[0])
+      }
       className="record-link"
       fallback={children}
       onOpen={onOpen}
     >
       {children}
       {submissionLabel && (
-        <small className="submission-label">编号 {submissionLabel}</small>
+        <small className="submission-label">{submissionLabel}</small>
       )}
     </SafeLink>
   );
-}
-
-export function FilterChips({ query, basis, names, onDrilldown }) {
-  const filters = query?.filters ?? [];
-  const period = rangeText(query?.time_range);
-  const applicationLabels = applicationFilterLabels(query);
-  if (!filters.length && !applicationLabels.length && !period && !basis)
-    return null;
-  return (
-    <div className="filter-chips" aria-label="当前筛选条件">
-      {period ? (
-        <button
-          type="button"
-          className="filter-chip"
-          onClick={() => onDrilldown({ clear_time_range: true })}
-        >
-          {period} <span aria-hidden="true">×</span>
-        </button>
-      ) : null}
-      {filters.map((filter) => {
-        const field = filter.field;
-        const selected = Array.isArray(filter.value)
-          ? filter.value
-          : [filter.value];
-        const label =
-          field === "student_id" ? "学生" : labelFor(field, query.domain);
-        const value =
-          field === "student_id"
-            ? selected.map((id) => names.get(id) || "指定学生").join("、")
-            : filterValue(filter);
-        const text = [
-          "year",
-          "degree",
-          "publication_status",
-          "review_status",
-        ].includes(field)
-          ? value
-          : `${label}：${value}`;
-        return (
-          <button
-            key={field}
-            type="button"
-            className="filter-chip"
-            onClick={() => onDrilldown({ remove_filter: field })}
-          >
-            {text} <span aria-hidden="true">×</span>
-          </button>
-        );
-      })}
-      {applicationLabels.map((label) => (
-        <span className="filter-chip" key={label}>
-          {label}
-        </span>
-      ))}
-      {basis ? <span className="basis-chip">{formatValue(basis)}</span> : null}
-    </div>
-  );
-}
-
-export function publicationFilter(query) {
-  return query?.filters?.find(
-    ({ field, operator }) =>
-      field === "publication_status" && operator === "eq",
-  )?.value;
 }
 
 export function CountLink({ action, people, label, drill, children }) {
@@ -248,128 +150,34 @@ export function CountLink({ action, people, label, drill, children }) {
   );
 }
 
-export function MetricStrip({ metrics = [], status, onDrilldown }) {
-  const visible = metrics.filter(({ value }) => value > 0);
-  const cards = visible.filter(({ key, value }) => {
-    if (!status || !["paper_record_count", "paper_student_count"].includes(key))
-      return true;
-    const specific = key.replace("paper_", `paper_${status}_`);
-    return !visible.some(
-      (metric) => metric.key === specific && metric.value === value,
+function MaterialFields({ fields, item, onOpen, domain }) {
+  const visible = fields.flatMap(([key, value]) => {
+    const field = materialField(
+      key,
+      value,
+      item.kind ?? domain ?? item.item_kind,
     );
-  });
-  if (!visible.length) return null;
-  return (
-    <div className="kpi-strip">
-      {cards.map((item) => (
-        <button
-          key={item.key ?? item.label}
-          type="button"
-          className="kpi"
-          disabled={!item.drilldown_patch}
-          title={
-            item.drilldown_patch &&
-            (item.unit === "人" ? "查看学生名单" : "查看记录明细")
-          }
-          onClick={() => onDrilldown(metricAction(item))}
-        >
-          <strong>
-            {item.value}
-            <small>{item.unit}</small>
-          </strong>
-          <span>{item.label}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function publicationBreakdown(result, query) {
-  if (result.summary?.breakdown?.length) return result.summary.breakdown;
-  if (query?.domain !== "paper" || query.operation !== "list") return [];
-
-  const metrics = new Map(
-    (result.summary?.metrics ?? []).map((metric) => [metric.key, metric]),
-  );
-  return Object.keys(publicationDates).flatMap((status) => {
-    const recordMetric = metrics.get(`paper_${status}_record_count`);
-    const studentMetric = metrics.get(`paper_${status}_student_count`);
-    if (!recordMetric?.value || !studentMetric?.value) return [];
+    if (!field) return [];
+    const [label, display] = field;
     return [
-      {
-        label: status,
-        record_count: recordMetric.value,
-        student_count: studentMetric.value,
-        recordAction: metricAction(recordMetric),
-        studentAction: metricAction(studentMetric),
-      },
+      [
+        key,
+        label,
+        key.endsWith("_date") || key.endsWith("_at")
+          ? formatDate(value)
+          : display,
+      ],
     ];
   });
-}
-
-function Breakdown({ rows, onDrilldown, unit }) {
-  const visible = rows
-    .filter((row) => row.record_count > 0)
-    .map((row) => ({
-      ...row,
-      displayLabel: (row.label ?? "").split(" / ").map(formatValue).join(" / "),
-    }));
-  if (!visible.length) return null;
-  return (
-    <div className="breakdown">
-      <div className="breakdown-bar" aria-hidden="true">
-        {visible.map((row) => (
-          <span
-            key={row.label}
-            className="breakdown-segment"
-            style={{ flex: `${row.record_count} 1 0` }}
-            title={`${row.displayLabel} ${row.record_count}${unit}`}
-          />
-        ))}
-      </div>
-      <div className="breakdown-pills" aria-label="查询结果分布">
-        {visible.map((row) => {
-          const records = row.recordAction ?? groupAction(row, "record_count");
-          const students =
-            row.studentAction ?? groupAction(row, "student_count");
-          return (
-            <span className="breakdown-pill group-counts" key={row.label}>
-              <button
-                type="button"
-                disabled={!records}
-                onClick={() => onDrilldown(records)}
-              >
-                {row.displayLabel} {row.record_count}
-                {unit}
-              </button>
-              {" · "}
-              <button
-                type="button"
-                disabled={!students}
-                aria-label={`${row.displayLabel} ${row.student_count}人，查看学生名单`}
-                onClick={() => onDrilldown(students)}
-              >
-                {row.student_count}人
-              </button>
-            </span>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function MaterialFields({ fields, item, onOpen }) {
-  const visible = fields.filter(([, value]) => value != null && value !== "");
   if (!visible.length) return null;
   return (
     <dl className="paper-fields">
-      {visible.map(([key, value]) => (
+      {visible.map(([key, label, value]) => (
         <div key={key}>
-          <dt>{labelFor(key)}</dt>
+          <dt>{label}</dt>
           <dd>
             <RecordLink item={item} field={key} onOpen={onOpen}>
-              {formatValue(value)}
+              {value}
             </RecordLink>
           </dd>
         </div>
@@ -380,6 +188,7 @@ function MaterialFields({ fields, item, onOpen }) {
 
 function PaperItem({
   item,
+  domain,
   submissionLabel,
   evidence,
   onOpen,
@@ -400,6 +209,7 @@ function PaperItem({
     : (item.fields?.[dateField] ?? item.status_date ?? item[dateField]);
   const dateLabel = labelFor(
     isStudent ? "latest_status_date" : (dateField ?? "status_date"),
+    item.kind ?? domain,
   );
   const statusCounts = Object.entries(item.status_counts ?? {})
     .filter(([, count]) => count > 0)
@@ -410,7 +220,7 @@ function PaperItem({
   const fields = isStudent
     ? ["student_number", "year", "degree", "major", "direction", "stage"]
     : scholarship
-      ? ["task_id", "task_title", "campaign_year", "total"]
+      ? ["task_title", "award_names", "campaign_year", "total"]
       : [
           "submission_date",
           "acceptance_date",
@@ -425,7 +235,6 @@ function PaperItem({
   const details = achievement
     ? Object.entries(item.fields)
     : fields.map((field) => [field, item[field]]);
-  if (submissionLabel) details.push(["submission_id", item.submission_id]);
   return (
     <article className="paper-item">
       <div className="paper-student">
@@ -463,7 +272,7 @@ function PaperItem({
         </h5>
         {item.version_number != null ? (
           <span className="paper-meta">
-            提交版本 <span>V{item.version_number}</span>
+            {submissionText(item.version_number)}
           </span>
         ) : null}
       </div>
@@ -499,6 +308,7 @@ function PaperItem({
             <SourceFields source={evidence} onOpen={onOpen} />
           ) : null}
           <MaterialFields
+            domain={domain}
             fields={details.filter(
               ([key]) =>
                 !evidence?.field_pointers?.some((field) => field.field === key),
@@ -551,15 +361,17 @@ export function PaperTable({
               : "论文标题"}
         </span>
         <span className="paper-status">
-          {achievement || scholarship || domain !== "paper"
-            ? "审核状态"
-            : "发表状态"}
+          {scholarship
+            ? "申请状态"
+            : achievement || domain !== "paper"
+              ? "审核状态"
+              : "发表状态"}
         </span>
         <span className="paper-date">
           {scholarship && !grouped
             ? "提交日期"
             : achievement
-              ? labelFor(items[0].date_field)
+              ? labelFor(items[0].date_field, domain)
               : grouped
                 ? "最近状态日期"
                 : "状态日期"}
@@ -567,6 +379,7 @@ export function PaperTable({
       </div>
       {items.map((item, index) => (
         <PaperItem
+          domain={domain}
           scholarship={scholarship}
           recordLabel={recordLabel}
           key={
@@ -614,16 +427,18 @@ export function Portrait({ portrait, sources, onOpen }) {
         <p>指导教师：{portrait.teachers.map(({ name }) => name).join("、")}</p>
       ) : null}
       <p>
-        论文 {portrait.counts?.paper_records ?? 0} 条 · 年度报告{" "}
-        {portrait.counts?.annual_records ?? 0} 条
+        论文 {portrait.counts?.paper_records ?? 0} 条
+        {portrait.counts?.patent_records != null &&
+          ` · 专利 ${portrait.counts.patent_records} 项`}{" "}
+        · 年度报告 {portrait.counts?.annual_records ?? 0} 条
       </p>
       {portrait.ability_assessment ? (
         <p>能力评价：{portrait.ability_assessment}</p>
       ) : null}
       {portrait.pending_snapshot_count > 0 ? (
-        <p>待生成画像快照 {portrait.pending_snapshot_count} 条</p>
+        <p>还有 {portrait.pending_snapshot_count} 条记录等待更新到画像。</p>
       ) : null}
-      {portrait.notice ? <p>{portrait.notice}</p> : null}
+      {portrait.notice ? <p>{assistantText(portrait.notice)}</p> : null}
       <PaperTable items={records} onOpen={onOpen} />
     </div>
   );
@@ -697,7 +512,7 @@ function Evidence({ sources, notice, onOpen, inline = false }) {
               {source.title || labelFor(source.kind) || "材料依据"}
             </RecordLink>
             {source.version_number
-              ? ` · 提交版本 V${source.version_number}`
+              ? ` · ${submissionText(source.version_number)}`
               : ""}
           </strong>
           <SourceFields source={source} onOpen={onOpen} />
@@ -723,7 +538,8 @@ function SourceCounts({ summary, domain, onDrilldown }) {
   const totals = summary.metrics?.filter(
     (metric) => keys.includes(metric.key) && !metric.group_key,
   );
-  if (!totals?.length) return summary.headline && <p>{summary.headline}</p>;
+  if (!totals?.length)
+    return summary.headline && <p>{assistantText(summary.headline)}</p>;
   return (
     <div className="source-counts">
       {totals.map((metric) => (
@@ -802,6 +618,7 @@ export function ResultCard({
       .map((item) => [item.student_id, item.student_name]),
   );
   const achievement = [
+    "patent",
     "software_copyright",
     "research_project",
     "competition",
@@ -809,7 +626,9 @@ export function ResultCard({
   ].includes(specification?.domain);
   const scholarship = specification?.domain === "scholarship";
   const heading = scholarship
-    ? "奖学金申请"
+    ? specification.distinct_subject === "applicant"
+      ? "奖学金申请学生名单"
+      : "奖学金申请"
     : achievement
       ? formatValue(specification.domain)
       : portrait
@@ -838,6 +657,7 @@ export function ResultCard({
           </h4>
           <FilterChips
             query={specification}
+            items={items}
             basis={specification?.basis ?? summary.basis}
             names={names}
             onDrilldown={onDrilldown}
@@ -867,7 +687,7 @@ export function ResultCard({
         )
       ) : (
         <>
-          {summary.headline ? <p>{summary.headline}</p> : null}
+          {summary.headline ? <p>{assistantText(summary.headline)}</p> : null}
           <MetricStrip
             metrics={summary.metrics}
             status={publicationFilter(specification)}
@@ -878,7 +698,11 @@ export function ResultCard({
             unit={scholarship ? "份" : "条"}
             onDrilldown={onDrilldown}
           />
-          <Evidence sources={sources} notice={summary.notice} onOpen={onOpen} />
+          <Evidence
+            sources={sources}
+            notice={assistantText(summary.notice)}
+            onOpen={onOpen}
+          />
         </>
       )}
       {!portrait || specification?.operation !== "portrait" ? (
@@ -893,7 +717,7 @@ export function ResultCard({
         <Evidence
           inline={!!sourceNumber}
           sources={extraSources}
-          notice={summary.notice}
+          notice={assistantText(summary.notice)}
           onOpen={onOpen}
         />
       )}
@@ -921,16 +745,16 @@ export function Clarification({
   if (hideMessage && !suggestions.length && !candidates.length) return null;
   return (
     <div className="clarification">
-      {!hideMessage && <p>{prompt.message}</p>}
+      {!hideMessage && <p>{assistantText(prompt.message)}</p>}
       {suggestions.length || candidates.length ? (
         <div className="action-chips">
           {suggestions.map((suggestion) => (
             <button
               type="button"
               key={suggestion}
-              onClick={() => onAction(suggestion)}
+              onClick={() => onAction(suggestion, assistantText(suggestion))}
             >
-              {suggestion}
+              {assistantText(suggestion)}
             </button>
           ))}
           {candidates.map((candidate) => {
@@ -969,27 +793,6 @@ export function Clarification({
           })}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-export function Pagination({ result, onDrilldown }) {
-  const { page, has_more } = result.pagination ?? {};
-  const pages = [];
-  if (page > 1) pages.push(["上一页", page - 1]);
-  if (has_more && page < 500) pages.push(["下一页", page + 1]);
-  if (!pages.length) return null;
-  return (
-    <div className="follow-ups">
-      {pages.map(([label, target]) => (
-        <button
-          type="button"
-          key={label}
-          onClick={() => onDrilldown(result.query_run_id, { page: target })}
-        >
-          {label}
-        </button>
-      ))}
     </div>
   );
 }

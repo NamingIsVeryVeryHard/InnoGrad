@@ -111,7 +111,8 @@ def run_dsh(
     if not binary:
         raise PlannerConfigError("找不到 DSH 可执行文件")
     command = [os.path.abspath(binary), "sdk-minimal", "--patch", Path(__file__).with_suffix(".yml")]
-    with TemporaryDirectory(prefix="innograd-dsh-") as home:
+    with TemporaryDirectory(prefix="innograd-dsh-") as directory:
+        home = os.path.realpath(directory)
         env = {
             "PATH": os.environ.get("PATH", os.defpath), "HOME": home, "DSH_HOME": str(session_dir or f"{home}/dsh"),
             "TMPDIR": home, "NODE_OPTIONS": "--max-old-space-size=512", "NO_COLOR": "1",

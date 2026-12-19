@@ -9,12 +9,14 @@ let assessmentUi;
 let annualReviewUi;
 let growthUi;
 let reviewFields;
+let submissionDisplay;
 
 before(async () => {
   achievementsUi = await import("../achievements-ui.js");
   assessmentUi = await import("../assessment-ui.js");
   annualReviewUi = await import("../../annual-review.js");
   growthUi = await import("../growth-ui.js");
+  submissionDisplay = await import("../../submission-display.js");
   reviewFields = await import("../../teacher-chat/field-labels.js");
 });
 
@@ -34,6 +36,8 @@ function setup(
   const context = vm.createContext({
     ...growthUi,
     ...reviewFields,
+    ...submissionDisplay,
+    reviewText: submissionDisplay.checkText,
     ...achievementsUi,
     ...assessmentUi,
     ...annualReviewUi,
@@ -142,7 +146,7 @@ test("summary previews preserve the material label for every supported kind", ()
     const html = run(
       `recordTable([normalizePreview({kind: '${kind}', id: 'r1', student_id: 's1', form: {}, status: 'returned'})], true)`,
     );
-    assert.ok(html.includes(label + " · 工作稿"), kind);
+    assert.ok(html.includes(label + " · 草稿"), kind);
   }
 });
 test("student draft edits use owner draft and preserve effective archive metadata", () => {
@@ -243,6 +247,7 @@ test("all workspace renderers support empty real data and logged-in identities",
       "tasks",
       "reviews",
       "papers",
+      "patents",
       "software",
       "projects",
       "competitions",

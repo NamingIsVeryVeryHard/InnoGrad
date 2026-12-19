@@ -1194,7 +1194,7 @@ dialog::backdrop {
 .warning-last-note {
   background: #f5f8fe;
   color: #7d90ad;
-  border-left: 3px solid #9db7e4;
+  border: 1px solid #ccd9ee;
   border-radius: 4px;
 }
 .warning-item-title .badge {
@@ -2503,7 +2503,6 @@ dialog::backdrop {
   margin-top: 2px;
   padding: 7px 9px;
   border: 1px solid #f5d08a;
-  border-left: 3px solid #d97706;
   border-radius: 6px;
   background: #fffbeb;
   color: #78350f;
@@ -2578,4 +2577,718 @@ dialog::backdrop {
 }
 .analysis-return-btn {
   font-weight: 600;
+}
+
+/* Task & submission achievement reference options */
+.ref-task-config {
+  border: 1px solid #d9e1ec;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #f8fafc;
+}
+.ref-task-config legend {
+  font-weight: 600;
+  padding: 0 6px;
+  color: var(--ink);
+}
+.ref-task-help {
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+.ref-task-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.ref-panel {
+  border: 1px solid #d9e1ec;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #f8fafc;
+  margin-top: 8px;
+}
+.ref-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ref-panel-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.ref-panel-scope {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #526074;
+}
+.ref-panel-hint {
+  margin: 8px 0 6px;
+  font-size: 12px;
+}
+.ref-panel-status {
+  font-size: 12px;
+  color: #334155;
+  margin-bottom: 10px;
+}
+.ref-groups {
+  display: grid;
+  gap: 10px;
+}
+.ref-group {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff;
+}
+.ref-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ref-group-head h4 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+.ref-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.ref-badge.is-matched {
+  background: #e6f4ea;
+  color: #166534;
+}
+.ref-badge.is-pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+.ref-badge.is-missing {
+  background: #f1f5f9;
+  color: #475569;
+}
+.ref-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.ref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+.ref-row.is-correction {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+}
+.ref-row-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.ref-row-check input[type="checkbox"] {
+  width: auto;
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.ref-row-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ref-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ref-row-meta {
+  font-size: 11px;
+  color: #64748b;
+}
+.ref-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ref-correct-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.ref-missing-note {
+  margin: 0;
+  font-size: 12px;
+  color: #64748b;
+}
+.ref-corrections {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #e2e8f0;
+}
+.ref-corrections-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #92400e;
+}
+.ref-source-preview {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+}
+.ref-source-preview.is-error {
+  border-left-color: #b45309;
+}
+.ref-source-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ref-source-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px 12px;
+  margin: 0 0 8px;
+}
+.ref-source-facts dt {
+  font-size: 11px;
+  color: #64748b;
+}
+.ref-source-facts dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ref-source-files {
+  font-size: 12px;
+  color: #475569;
+  overflow-wrap: anywhere;
+}
+.ref-frozen-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+.ref-frozen-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ref-frozen-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.ref-frozen-kind {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #334155;
+}
+@media (max-width: 700px) {
+  .ref-task-dates {
+    grid-template-columns: 1fr;
+  }
+  .ref-row,
+  .ref-frozen-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* Assessment batch confirmation, evidence and appeals */
+dialog:has(.assessment-results-view) {
+  max-width: min(1140px, calc(100vw - 48px));
+}
+.assessment-results-view .badge,
+.assessment-detail-view .badge {
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 5px;
+  background: #e6f6f1;
+  color: #0f6b5c;
+  border: 1px solid #bce4d8;
+}
+.assessment-results-view .badge.amber,
+.assessment-detail-view .badge.amber {
+  background: #fef3e2;
+  color: #9a4a06;
+  border-color: #f4d3a1;
+}
+.assessment-results-view .badge.red,
+.assessment-detail-view .badge.red {
+  background: #fdecec;
+  color: #9f1d35;
+  border-color: #f4c2cb;
+}
+.assessment-results-view .badge.blue,
+.assessment-detail-view .badge.blue {
+  background: #ebf2ff;
+  color: #1f4ea8;
+  border-color: #c5d9fc;
+}
+.assessment-results-view .badge.gray,
+.assessment-detail-view .badge.gray {
+  background: #eef2f7;
+  color: #475569;
+  border-color: #d5dde8;
+}
+.assessment-results-view .callout.amber,
+.assessment-detail-view .callout.amber {
+  background: #fff8eb;
+  color: #854d0e;
+  border-color: #f3d9a4;
+}
+.assessment-results-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0 0 8px;
+  color: #334155;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.assessment-results-summary strong {
+  margin-left: 4px;
+  color: #0f554b;
+  font-size: 18px;
+}
+.assessment-batch-status,
+#assessment-freeze-risk {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #475569;
+  overflow-wrap: anywhere;
+}
+.assessment-results-view .actions {
+  margin-top: 14px;
+}
+.assessment-results-view .assessment-reasons-list {
+  margin-bottom: 6px;
+}
+#assessment-freeze-risk {
+  margin: 0;
+  color: #87420a;
+}
+.assessment-batch-notice {
+  overflow-wrap: anywhere;
+}
+.assessment-batch-bar [role="status"]:empty {
+  display: none;
+}
+.assessment-batch-bar {
+  border: 1px solid #d9e1ec;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  margin-bottom: 14px;
+  display: grid;
+  gap: 10px;
+}
+.assessment-batch-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.assessment-batch-quick {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.assessment-batch-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+#assessment-review-deadline {
+  margin-bottom: 14px;
+}
+#assessment-review-deadline [role="status"]:empty,
+.form-grid label[hidden]:has([name="review_deadline"]) {
+  display: none;
+}
+#assessment-review-deadline [role="status"] {
+  flex-basis: 100%;
+  color: #9f1d35;
+}
+.assessment-batch-controls label {
+  flex: 1 1 320px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+}
+.assessment-batch-controls input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.assessment-batch-notice ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.assessment-check-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  margin: -6px;
+  cursor: pointer;
+}
+.assessment-check-target input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  cursor: pointer;
+}
+.assessment-confirm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  cursor: pointer;
+  color: #334155;
+}
+.assessment-confirm-check input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.assessment-results-table table {
+  width: 100%;
+}
+.assessment-results-table th,
+.assessment-results-table td {
+  padding: 10px 10px;
+  vertical-align: top;
+}
+.assessment-results-table td[data-label="批量选择"],
+.assessment-results-table td[data-label="排名"],
+.assessment-results-table td[data-label="操作"] {
+  white-space: nowrap;
+}
+.assessment-results-table td[data-label="计分依据与处理"] {
+  min-width: 180px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.assessment-score-table table {
+  width: 100%;
+}
+.assessment-score-table td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.assessment-score-table td:nth-child(2),
+.assessment-score-table td:nth-child(3) {
+  white-space: nowrap;
+}
+.assessment-person-cell {
+  display: grid;
+  gap: 2px;
+}
+.assessment-person-no {
+  font-size: 12px;
+  color: #526074;
+  font-variant-numeric: tabular-nums;
+}
+.assessment-person-name {
+  font-weight: 600;
+  color: #1e293b;
+}
+.assessment-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.assessment-reasons-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: #854d0e;
+}
+.assessment-review-reasons ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.assessment-student-score {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  margin: 12px 0;
+  color: #526074;
+}
+.assessment-student-score strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #1e293b;
+}
+.assessment-student-score p {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.assessment-basis {
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+}
+.assessment-basis > summary {
+  padding: 12px;
+  border-radius: 8px;
+  color: #1e40af;
+  background: #eff6ff;
+  font-weight: 600;
+  cursor: pointer;
+}
+.assessment-basis > summary:hover {
+  background: #dbeafe;
+}
+.assessment-evidence {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  margin: 12px 0;
+  display: grid;
+  gap: 8px;
+}
+.assessment-evidence h4 {
+  margin: 0;
+  font-size: 14px;
+}
+.assessment-evidence-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fff;
+}
+.assessment-evidence-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 4px;
+}
+.assessment-evidence-item blockquote {
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.assessment-appeal-section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid #e2e8f0;
+}
+.assessment-appeal-list {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+.assessment-appeal-card {
+  border: 1px solid #d9e1ec;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  overflow-wrap: anywhere;
+}
+.assessment-appeal-card.is-pending {
+  border-color: #f4c2cb;
+  background: #fef6f7;
+}
+.assessment-appeal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-bottom: 6px;
+}
+.assessment-appeal-form {
+  margin-top: 12px;
+  display: grid;
+  gap: 10px;
+}
+.assessment-appeal-form [data-appeal-score-fields][hidden] {
+  display: none;
+}
+.assessment-resolve-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 8px 12px;
+  border: 1px solid #d9e1ec;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+.assessment-resolve-modes label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0;
+  cursor: pointer;
+}
+.assessment-resolve-modes input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+@media (max-width: 700px) {
+  dialog:has(.assessment-results-view),
+  dialog:has(.assessment-detail-view) {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+  }
+  dialog:has(.assessment-results-view) .dialog-body,
+  dialog:has(.assessment-detail-view) .dialog-body {
+    padding: 14px;
+  }
+  .assessment-batch-quick {
+    margin-left: 0;
+  }
+  .assessment-results-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+  }
+  .assessment-results-table td[data-label="计分依据与处理"] {
+    min-width: 0;
+  }
+  .assessment-batch-controls label {
+    flex: 1 1 100%;
+  }
+  .assessment-batch-controls button[type="submit"] {
+    width: 100%;
+  }
+  .table-wrap.assessment-results-table,
+  .table-wrap.assessment-score-table {
+    overflow-x: visible;
+    border: 0;
+    background: transparent;
+  }
+  .assessment-results-table table,
+  .assessment-results-table tbody,
+  .assessment-score-table table,
+  .assessment-score-table tbody {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .assessment-results-table thead,
+  .assessment-score-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .assessment-results-table tr,
+  .assessment-score-table tr {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+    border: 1px solid #d9e1ec;
+    border-radius: 10px;
+    background: #fff;
+  }
+  .assessment-results-table tr:last-child,
+  .assessment-score-table tr:last-child {
+    margin-bottom: 0;
+  }
+  .assessment-results-table td,
+  .assessment-score-table td {
+    display: grid;
+    grid-template-columns: minmax(76px, 92px) minmax(0, 1fr);
+    gap: 4px 10px;
+    align-items: start;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .assessment-results-table td::before,
+  .assessment-score-table td::before {
+    content: attr(data-label);
+    grid-column: 1;
+    font-size: 12px;
+    font-weight: 600;
+    color: #526074;
+    line-height: 1.5;
+  }
+  .assessment-results-table td > *,
+  .assessment-score-table td > * {
+    grid-column: 2;
+  }
+  .assessment-results-table td[data-label="批量选择"] {
+    align-items: center;
+  }
+  .assessment-results-table td[data-label="批量选择"] .assessment-check-target {
+    justify-content: flex-start;
+    margin: 0;
+  }
+  .assessment-results-table td[data-label="操作"] {
+    padding-top: 6px;
+    border-top: 1px solid #edf0f5;
+    align-items: center;
+  }
+  .assessment-results-table td[data-label="操作"] .btn {
+    width: 100%;
+    min-height: 40px;
+  }
+  .assessment-appeal-card {
+    padding: 10px 12px;
+  }
+  .assessment-appeal-card .assessment-score-table tr {
+    padding: 10px;
+    background: #fff;
+  }
 }

@@ -77,7 +77,7 @@ def test_teacher_discovers_tools_and_follows_2026_papers_to_original(cohort, env
     discovery = rpc(cohort, "tools/list").json()["result"]["tools"]
     assert {tool["name"] for tool in discovery} == {
         "query_papers", "summarize_papers", "list_papers", "list_students", "get_student_portrait", "list_software_copyrights",
-        "list_research_projects", "list_competitions", "list_academic_exchanges",
+        "list_patents", "list_research_projects", "list_competitions", "list_academic_exchanges",
         "summarize_scholarships", "list_scholarships",
     }
 

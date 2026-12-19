@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { formatValue } from "./field-labels.js";
+import { groupValue } from "./field-labels.js";
 
 const run = z.string().regex(/^r[1-9]\d{0,8}$/);
 const field = z
@@ -133,7 +133,9 @@ export function tableRows({ items, summary }, fields) {
     return groups.map((row) => ({
       ...row.group_key,
       group_key: row.group_key,
-      groupLabel: Object.values(row.group_key).map(formatValue).join(" / "),
+      groupLabel: Object.keys(row.group_key)
+        .map((key) => groupValue(row, key))
+        .join(" / "),
       record_count: row.record_count,
       student_count: row.student_count,
       drilldown_patch: row.drilldown_patch,
@@ -245,9 +247,7 @@ export function bindAnswer(raw, runIds, results) {
       );
       check(matches.length === 1 && Number.isSafeInteger(matches[0][b.metric]));
       const people = b.metric === "student_count";
-      const label = keys
-        .map((key) => formatValue(b.group_key[key]))
-        .join(" / ");
+      const label = keys.map((key) => groupValue(matches[0], key)).join(" / ");
       b.card = {
         label: label + (people ? "人数" : "记录数"),
         value: matches[0][b.metric],

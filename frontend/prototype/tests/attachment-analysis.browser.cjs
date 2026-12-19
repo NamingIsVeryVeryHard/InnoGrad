@@ -139,6 +139,23 @@ function paperFile(name, title, fields) {
 
 for (const spec of [
   {
+    kind: "patent",
+    section: "patents",
+    action: "new-patent",
+    document: "专利证书",
+    role: "patent_certificate",
+    fields: {
+      title: ["专利名称", "一种水质监测装置"],
+      patent_type: ["专利类型", "实用新型"],
+      application_number: ["申请号", "CN202620000001.0"],
+      applicant: ["申请人", "合成大学"],
+      inventors: ["发明人", "演示学生一"],
+      application_date: ["申请日", "2026-01-10"],
+      grant_number: ["专利号", "ZL202620000001.0"],
+      grant_date: ["授权日", "2026-04-06"],
+    },
+  },
+  {
     kind: "competition",
     section: "competitions",
     action: "new-competition",
@@ -149,6 +166,7 @@ for (const spec of [
       organizer: ["主办单位", "数学学会"],
       award_level: ["获奖等级", "一等奖"],
       award_date: ["获奖日期", "2026-04-06"],
+      team_members: ["团队成员", "演示学生一"],
     },
   },
   {
@@ -162,6 +180,7 @@ for (const spec of [
       location_or_organizer: ["活动地点", "上海"],
       activity_date: ["活动日期", "2026-04-06"],
       end_date: ["结束日期", "2026-04-07"],
+      presentation_title: ["报告题目", "材料分析方法"],
     },
   },
   {
@@ -239,6 +258,12 @@ for (const spec of [
       const first = await upload(
         docxFile(spec.document + ".docx", spec.document, fields),
       );
+      if (spec.kind === "exchange") {
+        await expect(form.locator("[name=activity_name]")).toHaveValue(
+          "材料学论坛",
+        );
+        await form.locator("[name=participation_mode][value=talk]").check();
+      }
       const role = form.locator(`select[data-role="${first.id}"]`);
       await expect(role).toHaveValue(spec.role);
       const input = (key) => form.locator(`[name="${key}"]`);
@@ -328,6 +353,14 @@ for (const [device, viewport] of Object.entries({
       }
       await expect(consent).not.toBeChecked();
       await expect(title).toBeEditable();
+      await page.locator("#dialog").evaluate(async (dialog) => {
+        const closed = new Promise((resolve) =>
+          dialog.addEventListener("close", resolve, { once: true }),
+        );
+        dialog.close();
+        dialog.showModal();
+        await closed;
+      });
       if (process.env.INNOGRAD_UPLOAD_SHOTS) {
         await page.screenshot({
           path: path.join(process.env.INNOGRAD_UPLOAD_SHOTS, device + ".png"),
@@ -464,7 +497,9 @@ test(
     await bulk.click();
     await expect(input("title")).toHaveValue("");
     await expect(input("doi")).toHaveValue(doi);
-    await candidate("title").getByRole("button", { name: "定位字段" }).click();
+    await candidate("title")
+      .getByRole("button", { name: "定位填写位置" })
+      .click();
     await expect(input("title")).toBeFocused();
     await input("title").fill(newTitle);
     await capture(page, "06-resolution", input("title"));
@@ -483,7 +518,7 @@ test(
     await expect(input("author_order")).toHaveValue("2");
     await input("author_identity").selectOption("other_author");
     await input("publication_status").selectOption("published");
-    await input("publication_date").fill("2026-04-06");
+    await input("publication_date").fill("");
     await input("contribution").fill("设计跨域迁移实验并分析结果");
     await page.locator("#attached select").selectOption("paper_fulltext");
     await capture(page, "07-author", input("author_order"));
@@ -507,6 +542,7 @@ test(
     await expect(input("doi")).toHaveValue(doi);
     await expect(input("authors")).toHaveValue(authors);
     await expect(input("author_order")).toHaveValue("2");
+    await expect(input("publication_date")).toHaveValue("");
     await expect(page.locator("#attached")).toContainText("论文全文.docx");
     await expect(page.locator("#attached")).not.toContainText("录用通知.docx");
     await capture(page, "08-reopened", input("title"));

@@ -1,8 +1,15 @@
 import {
   CAMPUS_ACHIEVEMENT_PAGES,
   KIND_SHORT_TITLES,
+  PATENT_FILE_ROLES,
 } from "./prototype/achievements-labels.js";
-import { memberNames, updateTeamMembers } from "./prototype/achievements-ui.js";
+import {
+  bindPatentForm,
+  extractPatentForm,
+  renderPatentFields,
+  memberNames,
+  updateTeamMembers,
+} from "./prototype/achievements-ui.js";
 import { isAssessment } from "./prototype/assessment-ui.js";
 import { enhanceRecord } from "./workflow.js";
 import {
@@ -10,11 +17,13 @@ import {
   renderAnnualOperations,
   renderAnnualReview,
 } from "./annual-review.js";
+import { enumLabels, reviewOpinion } from "./teacher-chat/field-labels.js";
 import {
-  fieldLabels,
-  formatValue,
-  reviewOpinion,
-} from "./teacher-chat/field-labels.js";
+  checkText,
+  displayLabel,
+  materialField,
+  submissionLabel,
+} from "./submission-display.js";
 let me = null,
   csrf = "",
   people = [],
@@ -91,9 +100,11 @@ async function api(path, options = {}) {
       location.reload();
     }
     const error = new Error(
-      typeof data.detail === "string"
-        ? data.detail
-        : JSON.stringify(data.detail),
+      typeof data.detail === "string" && /\p{Script=Han}/u.test(data.detail)
+        ? checkText(data.detail)
+        : r.status === 422
+          ? "请检查必填项和填写格式后重试。"
+          : "操作失败，请稍后重试。",
     );
     error.status = r.status;
     throw error;
@@ -112,7 +123,10 @@ async function guard(fn) {
     await fn();
   } catch (e) {
     if (e?.name === "AbortError") return;
-    message(e.message, true);
+    message(
+      /\p{Script=Han}/u.test(e?.message) ? e.message : "操作失败，请稍后重试。",
+      true,
+    );
   }
 }
 function person(id) {
@@ -134,7 +148,7 @@ function isOrdinaryStudentRecord(r) {
 function recordTitle(r) {
   if (!r) return "培养材料";
   const form = r.draft?.form || r.versions?.at(-1)?.snapshot?.form || {};
-  const fallback = KIND_SHORT_TITLES[r.kind] || "培养材料";
+  const fallback = displayLabel(KIND_SHORT_TITLES, r.kind, "培养材料");
   return (
     form.software_name ||
     form.project_name ||
@@ -220,7 +234,7 @@ function notificationState(n) {
     return {
       stale: true,
       badge: "旧通知",
-      currentText: `已更新至 V${curVer} · 当前：${curStatus}`,
+      currentText: `已更新至 ${submissionLabel(curVer)} · 当前：${curStatus}`,
       actionText: "查看最新",
     };
   }
@@ -432,7 +446,7 @@ function renderNotifications() {
     titleWrap.append(
       document.createTextNode(
         (n.title || recordTitle(matched)) +
-          (n.version_number ? ` · V${n.version_number}` : ""),
+          (n.version_number ? ` · ${submissionLabel(n.version_number)}` : ""),
       ),
     );
     const stateTag = el(
@@ -441,10 +455,14 @@ function renderNotifications() {
       "notif-state-tag" + (state.stale ? " stale" : ""),
     );
     top.append(titleWrap, stateTag);
-    const outcomeText = notificationOutcomeLabels[n.outcome] || "审核状态更新";
+    const outcomeText = displayLabel(
+      notificationOutcomeLabels,
+      n.outcome,
+      "审核状态更新",
+    );
     const desc = el(
       "p",
-      `V${n.version_number || 1} ${outcomeText} · ${new Date(n.created_at).toLocaleString("zh-CN")}`,
+      `${outcomeText} · ${new Date(n.created_at).toLocaleString("zh-CN")}`,
       "notif-meta",
     );
     const foot = el("div", null, "notif-item-foot");
@@ -500,7 +518,7 @@ function renderStudentAttention() {
         el("strong", recordTitle(r)),
         el(
           "small",
-          `${KIND_SHORT_TITLES[r.kind] || "培养材料"}${vNum ? " · V" + vNum : ""} · 待补正`,
+          `${displayLabel(KIND_SHORT_TITLES, r.kind, "培养材料")}${vNum ? " · " + submissionLabel(vNum) : ""} · 待补正`,
         ),
       );
       const latestDecision = (r.decisions || []).at(-1);
@@ -532,11 +550,7 @@ function renderStudentAttention() {
     sec.dataset.section = "archived-advice";
     sec.append(
       el("h2", `已归档 · 建议补充（${advice.length}）`),
-      el(
-        "p",
-        "原归档认定继续有效，以下仅为可选的补充证明建议，与待补正分开展示。",
-        "muted",
-      ),
+      el("p", "原归档认定继续有效。你可以按建议补充证明。", "muted"),
     );
     const items = el("div", null, "attention-list");
     for (const r of advice) {
@@ -547,7 +561,7 @@ function renderStudentAttention() {
         el("strong", recordTitle(r)),
         el(
           "small",
-          `${KIND_SHORT_TITLES[r.kind] || "培养材料"}${vNum ? " · V" + vNum : ""} · 已归档（原认定有效）`,
+          `${displayLabel(KIND_SHORT_TITLES, r.kind, "培养材料")}${vNum ? " · " + submissionLabel(vNum) : ""} · 已归档（原认定有效）`,
         ),
       );
       const btn = el("button", "查看建议", "secondary");
@@ -644,12 +658,16 @@ function render({ silent = false } = {}) {
       "span",
       me.name +
         " · " +
-        {
-          student: "学生",
-          teacher: "导师",
-          manager: "管理教师",
-          operator: "技术管理员",
-        }[me.role],
+        displayLabel(
+          {
+            student: "学生",
+            teacher: "导师",
+            manager: "管理教师",
+            operator: "技术管理员",
+          },
+          me.role,
+          "用户",
+        ),
     ),
   ];
   if (me.role === "student") {
@@ -734,7 +752,7 @@ function render({ silent = false } = {}) {
         el(
           "small",
           statusText +
-            (vNum ? " · V" + vNum : "") +
+            (vNum ? " · " + submissionLabel(vNum) : "") +
             " · " +
             person(r.student_id),
         ),
@@ -756,11 +774,17 @@ function render({ silent = false } = {}) {
         el("p", t.period + " · " + new Date(t.deadline).toLocaleString()),
       );
       if (me.role === "student") {
-        const b = el("button", "填写报告", "secondary");
+        const published = t.publication_status === "published";
+        const b = el(
+          "button",
+          published ? "查看结果" : "填写报告",
+          "secondary",
+        );
         b.onclick = () =>
           guard(async () => {
             const existing = records.find((r) => r.task_id === t.id);
-            if (existing) return openRecord(existing.id, { force: true });
+            if (existing && !published)
+              return openRecord(existing.id, { force: true });
             if (isAssessment(t.requirements?.kind)) {
               location.assign("/prototype/#" + t.requirements.kind);
               return;
@@ -812,6 +836,45 @@ function render({ silent = false } = {}) {
     );
   }
 }
+function parseReferenceOptions(payload, fallbackIds) {
+  const rawEligible = Array.isArray(payload?.eligible) ? payload.eligible : [];
+  const eligible = [];
+  const seen = new Set();
+  for (const row of rawEligible) {
+    if (!row || typeof row.submission_id !== "string" || !row.submission_id)
+      continue;
+    if (seen.has(row.submission_id)) continue;
+    seen.add(row.submission_id);
+    eligible.push({
+      submission_id: row.submission_id,
+      kind: typeof row.kind === "string" ? row.kind : "",
+      title: typeof row.title === "string" ? row.title.trim() : "",
+      version_id: typeof row.version_id === "string" ? row.version_id : "",
+      version_number:
+        typeof row.version_number === "number" &&
+        Number.isFinite(row.version_number)
+          ? row.version_number
+          : null,
+      date: typeof row.date === "string" ? row.date : "",
+    });
+  }
+  const rawSelected = Array.isArray(payload?.selected_ids)
+    ? payload.selected_ids
+    : fallbackIds;
+  const selectedIds = new Set(
+    rawSelected.filter((sid) => typeof sid === "string" && sid.length > 0),
+  );
+  const correctionsCount = Array.isArray(payload?.corrections)
+    ? payload.corrections.length
+    : 0;
+  return {
+    start: typeof payload?.start === "string" ? payload.start : "",
+    end: typeof payload?.end === "string" ? payload.end : "",
+    eligible,
+    selectedIds,
+    correctionsCount,
+  };
+}
 async function openRecord(id, { silent = false, force = false } = {}) {
   if (silent && selected === id && isEditingDetail()) return;
   const seq = ++openSeq;
@@ -838,7 +901,7 @@ async function openRecord(id, { silent = false, force = false } = {}) {
     ["draft", "returned"].includes(r.status);
   const campusPage = isAssessment(r.kind)
     ? r.kind
-    : editable && CAMPUS_ACHIEVEMENT_PAGES[r.kind];
+    : editable && displayLabel(CAMPUS_ACHIEVEMENT_PAGES, r.kind, null);
   if (campusPage && !silent) {
     location.assign(
       `/prototype/?record=${encodeURIComponent(r.id)}#${campusPage}`,
@@ -876,15 +939,18 @@ async function openRecord(id, { silent = false, force = false } = {}) {
 
   const fragment = document.createDocumentFragment();
   const reviewMount = ordinaryStudent ? el("div") : null;
+  let loadReferenceOptions = null;
   fragment.append(
     el("span", statusLabel, "pill"),
     el(
       "h2",
-      (KIND_SHORT_TITLES[r.kind] || "培养材料") + " · " + person(r.student_id),
+      displayLabel(KIND_SHORT_TITLES, r.kind, "培养材料") +
+        " · " +
+        person(r.student_id),
     ),
     el(
       "p",
-      (vNum ? "当前版本 V" + vNum : "尚未提交版本") +
+      (vNum ? submissionLabel(vNum) : "尚未提交") +
         " · 复核教师 " +
         person(r.reviewer_id),
     ),
@@ -927,17 +993,32 @@ async function openRecord(id, { silent = false, force = false } = {}) {
     });
     const data = r.draft || {};
     let savedValues = data.form || {};
+    let savedReferenceIds = Array.isArray(data.reference_ids)
+      ? [...data.reference_ids]
+      : [];
+    const isAnnual = r.kind === "annual";
+    const isPatent = r.kind === "patent";
+    if (isPatent) {
+      form.innerHTML = renderPatentFields();
+      bindPatentForm(form, savedValues);
+    }
+    let referenceLoaded = false;
+    let referenceLoading = isAnnual;
+    let referenceLoadSeq = 0;
+    const referenceUncheckedIds = new Set();
+    let refList = null;
     const fields =
       r.kind === "paper"
         ? [
             ["title", "论文标题"],
             [
               "publication_status",
-              "论文状态：submitted / accepted / published",
+              "论文状态",
+              ["submitted", "accepted", "published"],
             ],
-            ["submission_date", "投稿日期 YYYY-MM-DD"],
-            ["acceptance_date", "录用日期 YYYY-MM-DD"],
-            ["publication_date", "发表日期 YYYY-MM-DD"],
+            ["submission_date", "投稿日期（已投稿时必填，例如 2026-05-18）"],
+            ["acceptance_date", "录用日期（已录用时必填，例如 2026-05-18）"],
+            ["publication_date", "具体发表日（选填，例如 2026-05-18）"],
             ["contribution", "本人贡献"],
           ]
         : r.kind === "competition"
@@ -945,7 +1026,7 @@ async function openRecord(id, { silent = false, force = false } = {}) {
               ["competition_name", "竞赛名称"],
               ["organizer", "主办方"],
               ["award_level", "奖项"],
-              ["award_date", "获奖日期 YYYY-MM-DD"],
+              ["award_date", "获奖日期（例如 2026-05-18）"],
               ["team_members", "团队成员（每行或逗号分隔）"],
               ["my_role", "本人角色"],
               ["publicity_url", "公示链接（与附件至少填一项）"],
@@ -954,22 +1035,25 @@ async function openRecord(id, { silent = false, force = false } = {}) {
           : r.kind === "exchange"
             ? [
                 ["activity_name", "会议或实践项目名称"],
-                ["activity_date", "活动日期 YYYY-MM-DD"],
-                ["end_date", "结束日期（选填 YYYY-MM-DD）"],
+                ["activity_date", "活动日期（例如 2026-05-18）"],
+                ["end_date", "结束日期（选填，例如 2026-05-18）"],
                 [
                   "participation_mode",
-                  "参与方式：attend / talk / poster / practice_task",
+                  "参与方式",
+                  ["attend", "talk", "poster", "practice_task"],
                 ],
                 ["location_or_organizer", "主办单位 / 地点（选填）"],
-                ["presentation_title", "报告或海报题目（talk / poster 必填）"],
                 [
-                  "practice_task_description",
-                  "承担的具体实践任务（practice_task 必填）",
+                  "presentation_title",
+                  "报告或海报题目（作报告或展示海报时必填）",
                 ],
+                ["practice_task_description", "具体任务（承担实践任务时必填）"],
                 ["reference_url", "活动链接（选填）"],
                 ["participation_summary", "参与说明（选填）"],
               ]
-            : [["summary", "本学年进展与总结"]];
+            : isPatent
+              ? []
+              : [["summary", "本学年进展与总结"]];
     const textareaFields = new Set([
       "contribution",
       "summary",
@@ -978,58 +1062,261 @@ async function openRecord(id, { silent = false, force = false } = {}) {
       "practice_task_description",
       "participation_summary",
     ]);
-    for (const [name, label] of fields) {
+    for (const [name, label, choices] of fields) {
       const l = el("label", label);
-      const input = el(textareaFields.has(name) ? "textarea" : "input");
+      const input = el(
+        choices ? "select" : textareaFields.has(name) ? "textarea" : "input",
+      );
       input.name = name;
       const rawValue =
         name === "competition_name" || name === "activity_name"
           ? savedValues[name] || savedValues.title
           : savedValues[name];
+      if (choices) {
+        input.append(new Option("请选择", ""));
+        if (rawValue && !choices.includes(rawValue))
+          input.append(new Option("原选项待确认，请重新选择", rawValue));
+        for (const code of choices)
+          input.append(new Option(enumLabels[code], code));
+      }
       input.value =
         name === "team_members" ? memberNames(rawValue) : rawValue || "";
       l.append(input);
       form.append(l);
     }
     const attached = [...(data.file_ids || [])];
+    const fileRoles = { ...data.file_roles };
+    const fileNames = new Map(
+      (r.files || []).map((file) => [file.id, file.name]),
+    );
     const fileList = el("div");
     const showFiles = () =>
       fileList.replaceChildren(
-        ...attached.map((fid) => {
-          const a = el("a", "已关联附件 " + fid.slice(0, 8));
+        ...attached.map((fid, index) => {
+          const a = el(
+            "a",
+            "已关联附件 · " + (fileNames.get(fid) || `附件 ${index + 1}`),
+          );
           a.href = "/api/v1/files/" + fid + "/download";
           a.target = "_blank";
           const p = el("p");
           p.append(a);
+          if (isPatent) {
+            const role = el("select");
+            role.setAttribute(
+              "aria-label",
+              (fileNames.get(fid) || "附件") + " 的材料类型",
+            );
+            for (const [code, label] of Object.entries(PATENT_FILE_ROLES))
+              role.append(new Option(label, code));
+            fileRoles[fid] ||= "other_proof";
+            role.value = fileRoles[fid];
+            role.onchange = () => {
+              fileRoles[fid] = role.value;
+            };
+            const remove = el("button", "移除关联", "secondary");
+            remove.type = "button";
+            remove.onclick = () => {
+              attached.splice(index, 1);
+              delete fileRoles[fid];
+              draftDirty = true;
+              showFiles();
+            };
+            p.append(role, remove);
+          }
           return p;
         }),
       );
     showFiles();
     form.append(fileList);
-    const l = el("label", "上传 PDF、DOCX、JPG、PNG 证明材料");
+    const l = el(
+      "label",
+      isPatent
+        ? "专利证明材料（至少一份，支持 PDF、DOCX、JPG、PNG）"
+        : "上传 PDF、DOCX、JPG、PNG 证明材料",
+    );
     const upload = el("input");
     upload.type = "file";
     upload.accept = ".pdf,.docx,.jpg,.jpeg,.png";
     upload.onchange = () =>
       guard(async () => {
         if (!upload.files.length) return;
-        draftDirty = true;
-        const body = new FormData();
-        body.append("file", upload.files[0]);
-        const f = await api("/submissions/" + id + "/files", {
-          method: "POST",
-          body,
-        });
-        attached.push(f.id);
-        showFiles();
-        message("上传完成，请保存工作稿");
+        upload.disabled = saveButton.disabled = submit.disabled = true;
+        try {
+          draftDirty = true;
+          const body = new FormData();
+          body.append("file", upload.files[0]);
+          const f = await api("/submissions/" + id + "/files", {
+            method: "POST",
+            body,
+          });
+          attached.push(f.id);
+          fileNames.set(f.id, f.name || body.get("file").name);
+          showFiles();
+          message("上传完成，请保存草稿");
+        } finally {
+          upload.disabled = saveButton.disabled = submit.disabled = false;
+        }
       });
     l.append(upload);
     form.append(l);
+    if (isAnnual) {
+      const refSection = el("div", null, "version");
+      refSection.dataset.section = "annual-references";
+      const refHead = el("div", null, "actions");
+      refHead.append(el("h3", "自动引用的已归档成果（可取消勾选）"));
+      const refRefreshBtn = el("button", "正在加载…", "secondary");
+      refRefreshBtn.type = "button";
+      refRefreshBtn.disabled = true;
+      refRefreshBtn.dataset.refRefresh = "1";
+      refHead.append(refRefreshBtn);
+      const refHint = el("p", "正在加载可引用成果…", "muted");
+      refList = el("div");
+      refList.addEventListener("change", (event) => {
+        const input = event.target?.closest?.('input[name="reference_ids"]');
+        if (!input || !refList.contains(input)) return;
+        if (input.checked) referenceUncheckedIds.delete(input.value);
+        else referenceUncheckedIds.add(input.value);
+      });
+      refSection.append(refHead, refHint, refList);
+      form.append(refSection);
+      loadReferenceOptions = async ({ isRefresh = false } = {}) => {
+        const loadSeq = ++referenceLoadSeq;
+        referenceLoading = true;
+        refRefreshBtn.disabled = true;
+        refRefreshBtn.textContent = isRefresh ? "正在刷新…" : "正在加载…";
+        if (!referenceLoaded) {
+          refHint.textContent = "正在加载可引用成果…";
+        }
+        try {
+          const payload = await api(
+            "/submissions/" + encodeURIComponent(id) + "/reference-options",
+            { signal },
+          );
+          if (isStale() || loadSeq !== referenceLoadSeq) return;
+          const parsed = parseReferenceOptions(payload, savedReferenceIds);
+          let effectiveSelected;
+          if (!referenceLoaded) {
+            effectiveSelected = parsed.selectedIds;
+          } else {
+            const currentChecked = new Set(
+              Array.from(
+                refList.querySelectorAll('input[name="reference_ids"]:checked'),
+                (input) => input.value,
+              ),
+            );
+            effectiveSelected = new Set();
+            for (const item of parsed.eligible) {
+              if (referenceUncheckedIds.has(item.submission_id)) continue;
+              if (
+                currentChecked.has(item.submission_id) ||
+                parsed.selectedIds.has(item.submission_id)
+              ) {
+                effectiveSelected.add(item.submission_id);
+              }
+            }
+          }
+          const rangeText =
+            parsed.start && parsed.end
+              ? `统计范围：${parsed.start} 至 ${parsed.end}`
+              : parsed.start
+                ? `统计起始：${parsed.start}`
+                : parsed.end
+                  ? `统计截止：${parsed.end}`
+                  : "";
+          const hintParts = [];
+          if (rangeText) hintParts.push(rangeText);
+          if (parsed.correctionsCount > 0)
+            hintParts.push(
+              `另有 ${parsed.correctionsCount} 项待补正材料未纳入自动引用`,
+            );
+          if (!parsed.eligible.length) {
+            refHint.textContent = hintParts.length
+              ? `当前暂无可引用的已归档成果（${hintParts.join("；")}）`
+              : "当前暂无可引用的已归档成果";
+            refList.replaceChildren();
+          } else {
+            refHint.textContent =
+              hintParts.join(" · ") ||
+              "以下已归档成果已按周期自动匹配，可按需取消勾选";
+            refList.replaceChildren(
+              ...parsed.eligible.map((item) => {
+                const rowLabel = el("label");
+                const checkbox = el("input");
+                checkbox.type = "checkbox";
+                checkbox.name = "reference_ids";
+                checkbox.value = item.submission_id;
+                checkbox.checked = effectiveSelected.has(item.submission_id);
+                const kindLabel = displayLabel(
+                  KIND_SHORT_TITLES,
+                  item.kind,
+                  "",
+                );
+                const title = item.title || kindLabel || "已归档成果";
+                const meta = [
+                  item.title ? kindLabel : "",
+                  item.version_number != null
+                    ? submissionLabel(item.version_number)
+                    : "",
+                  item.date,
+                ].filter(Boolean);
+                rowLabel.append(
+                  checkbox,
+                  document.createTextNode(
+                    meta.length ? `${title}（${meta.join(" · ")}）` : title,
+                  ),
+                );
+                return rowLabel;
+              }),
+            );
+          }
+          referenceLoaded = true;
+        } catch (e) {
+          if (
+            e?.name === "AbortError" ||
+            isStale() ||
+            loadSeq !== referenceLoadSeq
+          )
+            return;
+          if (!referenceLoaded) {
+            refHint.textContent = savedReferenceIds.length
+              ? `自动引用列表加载失败：可先保存草稿（将保留原有 ${savedReferenceIds.length} 项引用选择），正式提交前请点击“刷新匹配”重试`
+              : "自动引用列表加载失败：可先保存草稿（保留原有引用选择），正式提交前请点击“刷新匹配”重试";
+            refList.replaceChildren();
+          } else {
+            refHint.textContent =
+              "刷新可引用成果失败，当前仍显示上次加载的结果，可点击“刷新匹配”重试";
+          }
+        } finally {
+          if (!isStale() && loadSeq === referenceLoadSeq) {
+            referenceLoading = false;
+            refRefreshBtn.disabled = false;
+            refRefreshBtn.textContent = "刷新匹配";
+          }
+        }
+      };
+      refRefreshBtn.onclick = () => {
+        void loadReferenceOptions({ isRefresh: true });
+      };
+    }
+    const resolveReferenceIds = () => {
+      if (!isAnnual) return [...savedReferenceIds];
+      if (!referenceLoaded || !refList) return undefined;
+      const checked = Array.from(
+        refList.querySelectorAll('input[name="reference_ids"]:checked'),
+        (input) => input.value,
+      );
+      return Array.from(new Set(checked));
+    };
     let lock = r.lock_version;
     const save = async () => {
-      const edits = Object.fromEntries(new FormData(form));
-      const values = { ...savedValues, ...edits };
+      const formData = new FormData(form);
+      const edits = Object.fromEntries(formData);
+      delete edits.reference_ids;
+      const values = isPatent
+        ? extractPatentForm(formData)
+        : { ...savedValues, ...edits };
+      delete values.reference_ids;
       if (r.kind === "paper") {
         delete values.external_article;
         delete values.external_article_key;
@@ -1048,18 +1335,25 @@ async function openRecord(id, { silent = false, force = false } = {}) {
         delete values.exchange_key;
         delete values.participation_mode_label;
       }
+      const nextReferenceIds = resolveReferenceIds();
+      const draftPayload = {
+        expected_lock_version: lock,
+        form: values,
+        file_ids: attached,
+        file_roles: fileRoles,
+      };
+      if (nextReferenceIds !== undefined) {
+        draftPayload.reference_ids = nextReferenceIds;
+      }
       const x = await api("/submissions/" + id + "/draft", {
         method: "PATCH",
-        body: JSON.stringify({
-          expected_lock_version: lock,
-          form: values,
-          file_ids: attached,
-          file_roles: data.file_roles || {},
-          reference_ids: data.reference_ids || [],
-        }),
+        body: JSON.stringify(draftPayload),
       });
       lock = x.lock_version;
       savedValues = values;
+      if (nextReferenceIds !== undefined) {
+        savedReferenceIds = [...nextReferenceIds];
+      }
       draftDirty = false;
     };
     const actions = el("div", null, "actions");
@@ -1068,12 +1362,25 @@ async function openRecord(id, { silent = false, force = false } = {}) {
     saveButton.onclick = () =>
       guard(async () => {
         await save();
-        message("工作稿已保存");
+        message("草稿已保存");
       });
     const submit = el("button", "确认并正式提交");
     submit.type = "button";
     submit.onclick = () =>
       guard(async () => {
+        if (isPatent) {
+          if (!form.reportValidity()) return;
+          if (!attached.length) throw Error("请上传至少一份专利证明材料");
+        }
+        if (isAnnual && (!referenceLoaded || referenceLoading)) {
+          message(
+            referenceLoading
+              ? "可引用成果正在加载，请等待加载完成后再正式提交（可先保存草稿）"
+              : "可引用成果加载失败，为避免漏计分请先点击“刷新匹配”重试后再正式提交（可先保存草稿）",
+            true,
+          );
+          return;
+        }
         submit.disabled = true;
         try {
           await save();
@@ -1087,7 +1394,7 @@ async function openRecord(id, { silent = false, force = false } = {}) {
             submitted.number || (r.versions?.length || 0) + 1;
           message(
             isOrdinarySubmission(r)
-              ? `已提交 V${submittedVer}，正在自动审核，你可以随时离开此页面`
+              ? `${submissionLabel(submittedVer)}成功，正在自动审核。你可以随时离开此页面。`
               : "提交成功，请查看审核进度",
           );
           await refresh();
@@ -1104,27 +1411,24 @@ async function openRecord(id, { silent = false, force = false } = {}) {
     part.append(
       el(
         "h3",
-        "提交版本 " +
-          v.number +
+        submissionLabel(v.number) +
           " · " +
           new Date(v.created_at).toLocaleString("zh-CN"),
       ),
     );
     const fields = el("dl");
     for (const [field, value] of Object.entries(v.snapshot.form)) {
-      if (field === "external_article_key" || value == null || value === "")
-        continue;
-      const label =
-        field === "title" && r.kind !== "paper"
-          ? "材料标题"
-          : fieldLabels[field] || "其他信息";
-      fields.append(el("dt", label), el("dd", formatValue(value)));
+      const entry = materialField(field, value, r.kind);
+      if (entry) fields.append(el("dt", entry[0]), el("dd", entry[1]));
     }
     part.append(fields);
     for (const fid of v.snapshot.file_ids) {
       if (!/^[A-Za-z0-9-]+$/.test(fid)) continue;
       const name = r.files?.find((file) => file.id === fid)?.name;
-      const a = el("a", name ? `下载原件 · ${name}` : "下载原件");
+      const role =
+        r.kind === "patent" &&
+        displayLabel(PATENT_FILE_ROLES, v.snapshot.file_roles?.[fid], "");
+      const a = el("a", ["下载原件", role, name].filter(Boolean).join(" · "));
       a.href = "/api/v1/files/" + fid + "/download";
       a.target = "_blank";
       const p = el("p");
@@ -1136,7 +1440,11 @@ async function openRecord(id, { silent = false, force = false } = {}) {
       part.append(
         el(
           "p",
-          { approved: "通过", returned: "退回补正" }[d.outcome] +
+          displayLabel(
+            { approved: "通过", returned: "退回补正" },
+            d.outcome,
+            "审核意见",
+          ) +
             "：" +
             reviewOpinion(d),
         ),
@@ -1151,7 +1459,9 @@ async function openRecord(id, { silent = false, force = false } = {}) {
   ) {
     const opinion = el("textarea");
     opinion.placeholder = "填写审核依据或可执行的补正意见";
-    fragment.append(opinion);
+    const opinionLabel = el("label", "审核意见");
+    opinionLabel.append(opinion);
+    fragment.append(opinionLabel);
     const actions = el("div", null, "actions");
     for (const [outcome, label] of [
       ["returned", "退回补正"],
@@ -1180,20 +1490,23 @@ async function openRecord(id, { silent = false, force = false } = {}) {
   const box = $("detail");
   box.replaceChildren(fragment);
   draftDirty = false;
-  const enhanced = await enhanceRecord({
-    record: r,
-    box,
-    reviewMount,
-    me,
-    people,
-    api,
-    refresh,
-    message,
-    guard,
-    signal,
-    isStale,
-    ordinaryStudent,
-  });
+  const [enhanced] = await Promise.all([
+    enhanceRecord({
+      record: r,
+      box,
+      reviewMount,
+      me,
+      people,
+      api,
+      refresh,
+      message,
+      guard,
+      signal,
+      isStale,
+      ordinaryStudent,
+    }),
+    loadReferenceOptions ? loadReferenceOptions() : null,
+  ]);
   if (isStale() || !enhanced) return;
   lastPortraitPending = enhanced.portrait?.pending_snapshot_count || 0;
   renderedDetailKey = detailFingerprint(
@@ -1203,11 +1516,7 @@ async function openRecord(id, { silent = false, force = false } = {}) {
   );
   if (!r.annual_review && r.status === "approved" && !ordinaryStudent)
     box.append(
-      el(
-        "p",
-        "审核已通过，材料正在等待归档。归档服务启动后，请刷新页面查看进度。",
-        "muted",
-      ),
+      el("p", "审核已通过，正在等待归档。请稍后刷新页面查看进度。", "muted"),
     );
   schedulePolling();
 }
@@ -1277,6 +1586,7 @@ const createStandalone = (kind) =>
     await refresh();
   });
 $("createPaper").onclick = () => createStandalone("paper");
+$("createPatent").onclick = () => createStandalone("patent");
 if ($("createCompetition"))
   $("createCompetition").onclick = () => createStandalone("competition");
 if ($("createExchange"))

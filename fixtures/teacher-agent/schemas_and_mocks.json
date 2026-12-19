@@ -7,6 +7,7 @@
         "properties": {
           "domain": {
             "enum": [
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -57,6 +58,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -68,6 +70,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -84,6 +87,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -195,6 +204,7 @@
           },
           "field": {
             "enum": [
+              "application_date",
               "registration_date",
               "completion_date",
               "award_date",
@@ -210,6 +220,34 @@
           "field"
         ],
         "title": "AchievementTimeRange",
+        "type": "object"
+      },
+      "ApplicationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "application_number",
+            "default": "application_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ApplicationNumberFilter",
         "type": "object"
       },
       "ApplicationStatusFilter": {
@@ -867,6 +905,38 @@
           "value"
         ],
         "title": "ParticipationModeFilter",
+        "type": "object"
+      },
+      "PatentStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "patent_status",
+            "default": "patent_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "applied",
+              "preliminary",
+              "published",
+              "granted"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "PatentStatusFilter",
         "type": "object"
       },
       "PublicationStatusFilter": {
@@ -1691,6 +1761,7 @@
         "competition": "#/$defs/AchievementQuerySpec",
         "exchange": "#/$defs/AchievementQuerySpec",
         "paper": "#/$defs/PaperQuerySpec",
+        "patent": "#/$defs/AchievementQuerySpec",
         "research_project": "#/$defs/AchievementQuerySpec",
         "scholarship": "#/$defs/ScholarshipQuerySpec",
         "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -1716,6 +1787,7 @@
         "properties": {
           "domain": {
             "enum": [
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -1766,6 +1838,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -1777,6 +1850,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -1793,6 +1867,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -2028,6 +2108,7 @@
           },
           "field": {
             "enum": [
+              "application_date",
               "registration_date",
               "completion_date",
               "award_date",
@@ -2043,6 +2124,34 @@
           "field"
         ],
         "title": "AchievementTimeRange",
+        "type": "object"
+      },
+      "ApplicationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "application_number",
+            "default": "application_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ApplicationNumberFilter",
         "type": "object"
       },
       "ApplicationStatusFilter": {
@@ -2316,6 +2425,7 @@
                     "competition": "#/$defs/AchievementQuerySpec",
                     "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
+                    "patent": "#/$defs/AchievementQuerySpec",
                     "research_project": "#/$defs/AchievementQuerySpec",
                     "scholarship": "#/$defs/ScholarshipQuerySpec",
                     "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -2551,6 +2661,7 @@
               "paper",
               "annual",
               "scholarship",
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -2848,6 +2959,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -3547,12 +3660,50 @@
         "title": "ParticipationModeFilter",
         "type": "object"
       },
+      "PatentStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "patent_status",
+            "default": "patent_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "applied",
+              "preliminary",
+              "published",
+              "granted"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "PatentStatusFilter",
+        "type": "object"
+      },
       "PortraitCounts": {
         "additionalProperties": false,
         "properties": {
           "paper_records": {
             "minimum": 0,
             "title": "Paper Records",
+            "type": "integer"
+          },
+          "patent_records": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Patent Records",
             "type": "integer"
           },
           "annual_records": {
@@ -3847,6 +3998,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -3858,6 +4010,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -3874,6 +4027,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -5429,6 +5588,7 @@
                 "competition": "#/$defs/AchievementQuerySpec",
                 "exchange": "#/$defs/AchievementQuerySpec",
                 "paper": "#/$defs/PaperQuerySpec",
+                "patent": "#/$defs/AchievementQuerySpec",
                 "research_project": "#/$defs/AchievementQuerySpec",
                 "scholarship": "#/$defs/ScholarshipQuerySpec",
                 "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -5545,6 +5705,7 @@
         "properties": {
           "domain": {
             "enum": [
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -5595,6 +5756,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -5606,6 +5768,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -5622,6 +5785,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -5733,6 +5902,7 @@
           },
           "field": {
             "enum": [
+              "application_date",
               "registration_date",
               "completion_date",
               "award_date",
@@ -5748,6 +5918,34 @@
           "field"
         ],
         "title": "AchievementTimeRange",
+        "type": "object"
+      },
+      "ApplicationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "application_number",
+            "default": "application_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ApplicationNumberFilter",
         "type": "object"
       },
       "ApplicationStatusFilter": {
@@ -6482,6 +6680,38 @@
         "title": "ParticipationModeFilter",
         "type": "object"
       },
+      "PatentStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "patent_status",
+            "default": "patent_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "applied",
+              "preliminary",
+              "published",
+              "granted"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "PatentStatusFilter",
+        "type": "object"
+      },
       "PublicationStatusFilter": {
         "additionalProperties": false,
         "properties": {
@@ -6596,6 +6826,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -6607,6 +6838,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -6623,6 +6855,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -7447,6 +7685,7 @@
                 "competition": "#/$defs/AchievementQuerySpec",
                 "exchange": "#/$defs/AchievementQuerySpec",
                 "paper": "#/$defs/PaperQuerySpec",
+                "patent": "#/$defs/AchievementQuerySpec",
                 "research_project": "#/$defs/AchievementQuerySpec",
                 "scholarship": "#/$defs/ScholarshipQuerySpec",
                 "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -7740,6 +7979,7 @@
         "properties": {
           "domain": {
             "enum": [
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -7790,6 +8030,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -7801,6 +8042,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -7817,6 +8059,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -8052,6 +8300,7 @@
           },
           "field": {
             "enum": [
+              "application_date",
               "registration_date",
               "completion_date",
               "award_date",
@@ -8166,6 +8415,34 @@
           }
         },
         "title": "AgentAnswer",
+        "type": "object"
+      },
+      "ApplicationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "application_number",
+            "default": "application_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ApplicationNumberFilter",
         "type": "object"
       },
       "ApplicationStatusFilter": {
@@ -8488,6 +8765,7 @@
                     "competition": "#/$defs/AchievementQuerySpec",
                     "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
+                    "patent": "#/$defs/AchievementQuerySpec",
                     "research_project": "#/$defs/AchievementQuerySpec",
                     "scholarship": "#/$defs/ScholarshipQuerySpec",
                     "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -8723,6 +9001,7 @@
               "paper",
               "annual",
               "scholarship",
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -8894,6 +9173,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -9229,6 +9510,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -9338,6 +9621,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -9978,12 +10263,50 @@
         "title": "ParticipationModeFilter",
         "type": "object"
       },
+      "PatentStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "patent_status",
+            "default": "patent_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "applied",
+              "preliminary",
+              "published",
+              "granted"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "PatentStatusFilter",
+        "type": "object"
+      },
       "PortraitCounts": {
         "additionalProperties": false,
         "properties": {
           "paper_records": {
             "minimum": 0,
             "title": "Paper Records",
+            "type": "integer"
+          },
+          "patent_records": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Patent Records",
             "type": "integer"
           },
           "annual_records": {
@@ -10278,6 +10601,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -10289,6 +10613,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -10305,6 +10630,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -10680,6 +11011,7 @@
                     "competition": "#/$defs/AchievementQuerySpec",
                     "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
+                    "patent": "#/$defs/AchievementQuerySpec",
                     "research_project": "#/$defs/AchievementQuerySpec",
                     "scholarship": "#/$defs/ScholarshipQuerySpec",
                     "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -10821,6 +11153,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -12205,6 +12539,7 @@
                     "competition": "#/$defs/AchievementQuerySpec",
                     "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
+                    "patent": "#/$defs/AchievementQuerySpec",
                     "research_project": "#/$defs/AchievementQuerySpec",
                     "scholarship": "#/$defs/ScholarshipQuerySpec",
                     "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -12491,6 +12826,7 @@
         "properties": {
           "domain": {
             "enum": [
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -12541,6 +12877,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -12552,6 +12889,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -12568,6 +12906,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -12803,6 +13147,7 @@
           },
           "field": {
             "enum": [
+              "application_date",
               "registration_date",
               "completion_date",
               "award_date",
@@ -12917,6 +13262,34 @@
           }
         },
         "title": "AgentAnswer",
+        "type": "object"
+      },
+      "ApplicationNumberFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "application_number",
+            "default": "application_number",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ApplicationNumberFilter",
         "type": "object"
       },
       "ApplicationStatusFilter": {
@@ -13239,6 +13612,7 @@
                     "competition": "#/$defs/AchievementQuerySpec",
                     "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
+                    "patent": "#/$defs/AchievementQuerySpec",
                     "research_project": "#/$defs/AchievementQuerySpec",
                     "scholarship": "#/$defs/ScholarshipQuerySpec",
                     "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -13286,6 +13660,7 @@
             "enum": [
               "paper",
               "scholarship",
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -13537,6 +13912,7 @@
               "paper",
               "annual",
               "scholarship",
+              "patent",
               "software_copyright",
               "research_project",
               "competition",
@@ -13708,6 +14084,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -14043,6 +14421,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -14152,6 +14532,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -14792,12 +15174,50 @@
         "title": "ParticipationModeFilter",
         "type": "object"
       },
+      "PatentStatusFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "const": "patent_status",
+            "default": "patent_status",
+            "title": "Field",
+            "type": "string"
+          },
+          "operator": {
+            "const": "eq",
+            "default": "eq",
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "enum": [
+              "applied",
+              "preliminary",
+              "published",
+              "granted"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "PatentStatusFilter",
+        "type": "object"
+      },
       "PortraitCounts": {
         "additionalProperties": false,
         "properties": {
           "paper_records": {
             "minimum": 0,
             "title": "Paper Records",
+            "type": "integer"
+          },
+          "patent_records": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Patent Records",
             "type": "integer"
           },
           "annual_records": {
@@ -15092,6 +15512,7 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "application_number": "#/$defs/ApplicationNumberFilter",
                   "application_status": "#/$defs/ApplicationStatusFilter",
                   "award_level": "#/$defs/AwardLevelFilter",
                   "award_name": "#/$defs/AwardNameFilter",
@@ -15103,6 +15524,7 @@
                   "major": "#/$defs/MajorFilter",
                   "organizer": "#/$defs/OrganizerFilter",
                   "participation_mode": "#/$defs/ParticipationModeFilter",
+                  "patent_status": "#/$defs/PatentStatusFilter",
                   "publication_status": "#/$defs/PublicationStatusFilter",
                   "registration_number": "#/$defs/RegistrationNumberFilter",
                   "registration_status": "#/$defs/RegistrationStatusFilter",
@@ -15119,6 +15541,12 @@
                 "propertyName": "field"
               },
               "oneOf": [
+                {
+                  "$ref": "#/$defs/PatentStatusFilter"
+                },
+                {
+                  "$ref": "#/$defs/ApplicationNumberFilter"
+                },
                 {
                   "$ref": "#/$defs/RegistrationStatusFilter"
                 },
@@ -15494,6 +15922,7 @@
                     "competition": "#/$defs/AchievementQuerySpec",
                     "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
+                    "patent": "#/$defs/AchievementQuerySpec",
                     "research_project": "#/$defs/AchievementQuerySpec",
                     "scholarship": "#/$defs/ScholarshipQuerySpec",
                     "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -15635,6 +16064,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -17019,6 +17450,7 @@
                     "competition": "#/$defs/AchievementQuerySpec",
                     "exchange": "#/$defs/AchievementQuerySpec",
                     "paper": "#/$defs/PaperQuerySpec",
+                    "patent": "#/$defs/AchievementQuerySpec",
                     "research_project": "#/$defs/AchievementQuerySpec",
                     "scholarship": "#/$defs/ScholarshipQuerySpec",
                     "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -17277,6 +17709,7 @@
                 "competition": "#/$defs/AchievementQuerySpec",
                 "exchange": "#/$defs/AchievementQuerySpec",
                 "paper": "#/$defs/PaperQuerySpec",
+                "patent": "#/$defs/AchievementQuerySpec",
                 "research_project": "#/$defs/AchievementQuerySpec",
                 "scholarship": "#/$defs/ScholarshipQuerySpec",
                 "software_copyright": "#/$defs/AchievementQuerySpec"
@@ -17421,6 +17854,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -17628,6 +18063,8 @@
               "paper_accepted_student_count",
               "paper_submitted_record_count",
               "paper_submitted_student_count",
+              "patent_record_count",
+              "patent_student_count",
               "software_copyright_record_count",
               "software_copyright_student_count",
               "research_project_record_count",
@@ -17686,6 +18123,8 @@
                   "paper_accepted_student_count",
                   "paper_submitted_record_count",
                   "paper_submitted_student_count",
+                  "patent_record_count",
+                  "patent_student_count",
                   "software_copyright_record_count",
                   "software_copyright_student_count",
                   "research_project_record_count",
@@ -18031,7 +18470,7 @@
       "label": "论文申报记录数",
       "unit": "条",
       "subject": "paper_record",
-      "definition": "当前授权范围与筛选条件下的论文申报记录总数（尚未完成成果主档去重）。"
+      "definition": "有效归档按学生和成果标识去重，以最近一次归档为准。最新提交版本按申报记录计数。"
     },
     "paper_student_count": {
       "key": "paper_student_count",
@@ -18128,6 +18567,22 @@
       "unit": "份",
       "subject": "application",
       "definition": "当前状态为待补正（returned）的申请记录数。"
+    },
+    "patent_record_count": {
+      "key": "patent_record_count",
+      "domain": "patent",
+      "label": "专利申报记录数",
+      "unit": "条",
+      "subject": "achievement_record",
+      "definition": "筛选后的专利申报记录数。"
+    },
+    "patent_student_count": {
+      "key": "patent_student_count",
+      "domain": "patent",
+      "label": "专利去重学生数",
+      "unit": "人",
+      "subject": "student",
+      "definition": "筛选后的专利去重学生数。"
     },
     "software_copyright_record_count": {
       "key": "software_copyright_record_count",
@@ -18588,7 +19043,7 @@
         "basis": "current_effective_archives",
         "scope_student_count": 14,
         "scope_recomputed": false,
-        "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+        "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
       },
       "items": [
         {
@@ -19007,7 +19462,7 @@
         "basis": "current_effective_archives",
         "scope_student_count": 14,
         "scope_recomputed": false,
-        "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+        "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
       },
       "items": [
         {
@@ -19466,7 +19921,7 @@
         "basis": "current_effective_archives",
         "scope_student_count": 14,
         "scope_recomputed": false,
-        "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+        "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
       },
       "items": [
         {
@@ -19568,6 +20023,7 @@
         "basis": "current_effective_archives",
         "counts": {
           "paper_records": 2,
+          "patent_records": 0,
           "annual_records": 2
         },
         "pending_snapshot_count": 0,
@@ -19706,7 +20162,7 @@
           }
         ],
         "portrait_url": "/api/v1/students/e5c53a2c-6c4a-56ba-bc36-d0fb41a7d5da/portrait",
-        "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+        "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
       },
       "pagination": {
         "page": 1,
@@ -20155,7 +20611,7 @@
           "basis": "current_effective_archives",
           "scope_student_count": 14,
           "scope_recomputed": false,
-          "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+          "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
         },
         "items": [
           {
@@ -20762,7 +21218,7 @@
             "basis": "current_effective_archives",
             "scope_student_count": 14,
             "scope_recomputed": false,
-            "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+            "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
           },
           "items": [
             {
@@ -21181,7 +21637,7 @@
             "basis": "current_effective_archives",
             "scope_student_count": 14,
             "scope_recomputed": false,
-            "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+            "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
           },
           "items": [
             {
@@ -21659,7 +22115,7 @@
           "basis": "current_effective_archives",
           "scope_student_count": 14,
           "scope_recomputed": false,
-          "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+          "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
         },
         "items": [
           {
@@ -22266,7 +22722,7 @@
             "basis": "current_effective_archives",
             "scope_student_count": 14,
             "scope_recomputed": false,
-            "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+            "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
           },
           "items": [
             {
@@ -22685,7 +23141,7 @@
             "basis": "current_effective_archives",
             "scope_student_count": 14,
             "scope_recomputed": false,
-            "notice": "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+            "notice": "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
           },
           "items": [
             {

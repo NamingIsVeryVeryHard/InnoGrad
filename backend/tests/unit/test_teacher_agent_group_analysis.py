@@ -3,7 +3,7 @@ from typing import TypedDict, cast
 
 import pytest
 
-from app.teacher_agent.contract import LayoutNode, UIBlock, BreakdownRow, METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
+from app.teacher_agent.contract import FactBlock, LayoutNode, UIBlock, BreakdownRow, METRIC_CATALOG, MetricCard, PaperQuerySpec, ResultEnvelope
 from app.teacher_agent.answer import parse_answer, preview_surface, preview_text, validate_bindings
 
 
@@ -204,7 +204,8 @@ def test_nested_layout_accepts_flat_children_and_rejects_unauthorized_bindings()
 def test_grouped_rows_cannot_substitute_for_summary_metrics():
     result = paper_result("a", 3, 2, group_counts=[("博士", 3, 2)])
     fact = json.dumps({"blocks": [FACT]})
-    assert parse_answer(fact, [result]).blocks[0].metric == FACT["metric"]
+    block = parse_answer(fact, [result]).blocks[0]
+    assert isinstance(block, FactBlock) and block.metric == FACT["metric"]
     result.summary.metrics[0] = result.summary.metrics[0].model_copy(update={"group_key": {"degree": "博士"}})
     with pytest.raises(ValueError):
         parse_answer(fact, [result])

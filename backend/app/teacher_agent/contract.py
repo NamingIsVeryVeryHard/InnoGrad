@@ -28,7 +28,9 @@ SUBJECT_FIELDS = frozenset({"student_id", "student_name", "student_number"})
 CONTRACT_SCHEMA_VERSION: Final[Literal["teacher-agent-result-1"]] = "teacher-agent-result-1"
 ISO_DATE_PATTERN: Final[str] = r"^\d{4}-\d{2}-\d{2}$"
 
-AchievementDomain = Literal["software_copyright", "research_project", "competition", "exchange"]
+AchievementDomain = Literal["patent", "software_copyright", "research_project", "competition", "exchange"]
+AchievementDateField = Literal["application_date", "registration_date", "completion_date", "award_date", "activity_date"]
+PatentStatus = Literal["applied", "preliminary", "published", "granted"]
 DomainName = Literal["paper", "scholarship", AchievementDomain]
 QueryOperation = Literal["aggregate", "list", "portrait"]
 QueryBasis = Literal["current_effective_archives", "submitted_latest"]
@@ -84,6 +86,7 @@ MetricKey = Literal[
     "paper_accepted_student_count",
     "paper_submitted_record_count",
     "paper_submitted_student_count",
+    "patent_record_count", "patent_student_count",
     "software_copyright_record_count", "software_copyright_student_count",
     "research_project_record_count", "research_project_student_count",
     "competition_record_count", "competition_student_count",
@@ -124,7 +127,7 @@ METRIC_CATALOG: Final[dict[MetricKey, MetricDefinition]] = {
         label="论文申报记录数",
         unit="条",
         subject="paper_record",
-        definition="当前授权范围与筛选条件下的论文申报记录总数（尚未完成成果主档去重）。",
+        definition="有效归档按学生和成果标识去重，以最近一次归档为准。最新提交版本按申报记录计数。",
     ),
     "paper_student_count": MetricDefinition(
         key="paper_student_count",
@@ -225,8 +228,15 @@ METRIC_CATALOG: Final[dict[MetricKey, MetricDefinition]] = {
 }
 
 
-for domain, label in (("software_copyright", "软著"), ("research_project", "科研项目"),
-                      ("competition", "竞赛"), ("exchange", "学术交流")):
+_ACHIEVEMENT_LABELS: dict[AchievementDomain, str] = {
+    "patent": "专利",
+    "software_copyright": "软著",
+    "research_project": "科研项目",
+    "competition": "竞赛",
+    "exchange": "学术交流",
+}
+
+for domain, label in _ACHIEVEMENT_LABELS.items():
     for suffix, subject, unit, description in (
         ("record_count", "achievement_record", "条", "申报记录数"),
         ("student_count", "student", "人", "去重学生数"),
@@ -495,6 +505,18 @@ ScholarshipFilter = Annotated[
     Field(discriminator="field"),
 ]
 
+class PatentStatusFilter(_StrictModel):
+    field: Literal["patent_status"] = "patent_status"
+    operator: Literal["eq"] = "eq"
+    value: PatentStatus
+
+
+class ApplicationNumberFilter(_StrictModel):
+    field: Literal["application_number"] = "application_number"
+    operator: Literal["eq"] = "eq"
+    value: str = Field(min_length=1, max_length=100)
+
+
 class RegistrationNumberFilter(_StrictModel):
     field: Literal["registration_number"] = "registration_number"
     operator: Literal["eq"] = "eq"
@@ -527,6 +549,7 @@ class ParticipationModeFilter(_StrictModel):
 
 QueryFilter = Annotated[
     Union[
+        PatentStatusFilter, ApplicationNumberFilter,
         RegistrationStatusFilter, RegistrationNumberFilter, OrganizerFilter, StudentRoleFilter, ParticipationModeFilter,
         PublicationStatusFilter,
         ReviewStatusFilter,
@@ -695,6 +718,7 @@ class ScholarshipQuerySpec(_StrictModel):
 
 
 ACHIEVEMENT_FIELDS = {
+    "patent": ("application_date", "patent_status"),
     "software_copyright": ("registration_date", "registration_status"),
     "research_project": ("completion_date", "student_role"),
     "competition": ("award_date", "award_level"),
@@ -703,7 +727,7 @@ ACHIEVEMENT_FIELDS = {
 
 
 class AchievementTimeRange(_DateRangeBase):
-    field: Literal["registration_date", "completion_date", "award_date", "activity_date"]
+    field: AchievementDateField
 
 
 class AchievementQuerySpec(_StrictModel):
@@ -726,6 +750,8 @@ class AchievementQuerySpec(_StrictModel):
             allowed.add("organizer")
         if self.domain == "software_copyright":
             allowed.add("registration_number")
+        if self.domain == "patent":
+            allowed.add("application_number")
         for item in self.filters:
             if item.field not in allowed:
                 raise ValueError(f"Invalid filter for {self.domain}")
@@ -1064,6 +1090,7 @@ class PortraitPaperRecord(_StrictModel):
 
 class PortraitCounts(_StrictModel):
     paper_records: int = Field(ge=0)
+    patent_records: int = Field(default=0, ge=0)
     annual_records: int = Field(ge=0)
 
 

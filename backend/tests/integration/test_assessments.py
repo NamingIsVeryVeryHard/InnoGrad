@@ -1,4 +1,5 @@
 """All fixtures are synthetic. No real student records or model endpoints."""
+from typing import Any
 import csv
 import io
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from app.db import AIJob
 from app.db import Task
 
 
-def scholarship(**overrides):
+def scholarship(**overrides: Any) -> dict[str, Any]:
     return {"title": "合成奖学金申报", "summary": "仅用于集成测试", **overrides}
 
 
@@ -26,7 +27,7 @@ def paper(**overrides):
     return {"title": "Synthetic Paper", "grade": "CCF-A", "status": "accepted", "role": "first", "affiliation": "ecnu", **overrides}
 
 
-def make_task(env, kind, students=("student1", "student2"), **extra):
+def make_task(env: Any, kind: str, students: tuple[str, ...] = ("student1", "student2"), **extra: Any) -> str:
     _, clients, ids = env
     response = post(clients["manager"], "/api/v1/cultivation-tasks", {
         "title": "合成评审任务", "period": "2026-2027", "deadline": "2099-12-31T23:59:59+08:00",
@@ -36,14 +37,17 @@ def make_task(env, kind, students=("student1", "student2"), **extra):
     return response.json()["id"]
 
 
-def submit(env, task_id, kind, name="student1", form=None, reference_ids=()):
+def submit(
+    env: Any, task_id: str, kind: str, name: str = "student1",
+    form: dict[str, Any] | None = None, reference_ids: tuple[str, ...] | list[str] = (),
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
     client = env[1][name]
     created = post(client, "/api/v1/submissions", {"kind": kind, "task_id": task_id})
     assert created.status_code == 201, created.text
     sid = created.json()["id"]
     f = client.post(f"/api/v1/submissions/{sid}/files", files={"file": ("synthetic.pdf", b"%PDF-1.7 test fixture", "application/pdf")})
     assert f.status_code == 201
-    draft = {"form": form or (scholarship() if kind == "scholarship" else midterm()),
+    draft: dict[str, Any] = {"form": form or (scholarship() if kind == "scholarship" else midterm()),
              "file_ids": [f.json()["id"]], "reference_ids": list(reference_ids), "expected_lock_version": 0}
     assert client.patch(f"/api/v1/submissions/{sid}/draft", json=draft).status_code == 200
     result = post(client, f"/api/v1/submissions/{sid}/submit", {"expected_lock_version": 1})
@@ -51,13 +55,13 @@ def submit(env, task_id, kind, name="student1", form=None, reference_ids=()):
     return sid, result.json(), draft
 
 
-def confirm_body(version, **overrides):
+def confirm_body(version: dict[str, Any], **overrides: Any) -> dict[str, Any]:
     return {"version_id": version["version_id"], "expected_lock_version": version["lock_version"],
             "outcome": "approved", "note": "已对照原件核定（合成测试）",
             "scores": {k: 0 for k in SCORE_FIELDS}, **overrides}
 
 
-def facts(**overrides):
+def facts(**overrides: Any) -> list[dict[str, Any]]:
     return [{"name": name, "claim_present": True, "observed_present": True,
              "goal_count": 2, "grade_known": True, "action_count": 3,
              "target_status": "达标", "basis": "合成事实", **overrides} for name in DIMENSIONS]

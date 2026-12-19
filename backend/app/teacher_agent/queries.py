@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import groupby
 from operator import attrgetter
-from typing import Protocol, TypedDict, cast, get_args
+from typing import Literal, Protocol, TypedDict, cast, get_args
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, aliased, load_only
@@ -17,6 +17,8 @@ from ..access import active_supervision, can_read, relation, scope_ids
 from ..db import Submission as SubmissionModel
 from ..db import AIJob, Archive, Decision, File, PortraitSnapshot, StudentProfile, Submission, Supervision, User, Version, now
 from ..growth.portraits import FIELDS
+from ..submissions.achievement_identity import group_achievements
+from ..submissions.references import ReferenceRule, archived_publications
 from .contract import (
     QueryBasis, QueryFilter, ReviewActorType, ReviewStatusFilter, StudentDegree,
     AchievementQuerySpec, ScholarshipQuerySpec, UNSUPPORTED_DOMAIN_MESSAGE,
@@ -38,7 +40,7 @@ _STUDENT_COLUMNS = {
     "direction": func.coalesce(StudentProfile.direction, "待补录"),
     "stage": func.coalesce(StudentProfile.stage, "待补录"),
 }
-_NOTICE = "按论文申报记录计数，涉及学生按学生身份去重；同一成果可能有多条申报记录。"
+_NOTICE = "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数，缺少可靠标识的申报分别计数。"
 
 
 def _sql_filter(column, predicate):
@@ -150,7 +152,11 @@ def visible_versions(
                  PortraitSnapshot.payload["submission_id"].as_string() == Submission.id,
                  PortraitSnapshot.payload["version_id"].as_string() == Version.id,
                  PortraitSnapshot.payload["decision_id"].as_string() == Decision.id,
-             )).order_by(Submission.student_id, Submission.id))
+             )).order_by(Submission.student_id))
+    if archived:
+        query = query.order_by(Archive.created_at.desc(), Archive.id.desc())
+    else:
+        query = query.order_by(Submission.id)
     # Each row already joins a valid current version. The remaining can_read check is per student.
     projected = cast(Iterable[VersionRow], session.execute(query))
     for _, rows in groupby(projected, key=lambda row: row.Submission.student_id):
@@ -158,6 +164,14 @@ def visible_versions(
         if can_read(session, user, first.Submission):
             yield first
             yield from rows
+
+
+def version_groups(rows: Iterable[VersionRow], basis: QueryBasis) -> list[list[VersionRow]]:
+    if basis == "submitted_latest":
+        return [[row] for row in rows]
+    return group_achievements(
+        (row.Submission.student_id, row.Submission.kind, row.form or {}, row) for row in rows
+    )
 
 
 def form_date(value: object) -> str | None:
@@ -172,14 +186,12 @@ def form_date(value: object) -> str | None:
 @dataclass
 class _Paper:
     item: PaperRecordItem
-    form: dict[str, object]
-    file_ids: tuple[str, ...]
-    snapshot_id: str | None
-    decision_id: str | None
-    ai_job_id: str | None
+    rows: list[VersionRow]
+    month: str | None = None
 
 
-def _paper(row: VersionRow, student: RosterEntry, basis: QueryBasis) -> _Paper | None:
+def _paper(rows: list[VersionRow], student: RosterEntry, basis: QueryBasis) -> _Paper | None:
+    row = rows[0]
     form = row.form or {}
     status = form.get("publication_status")
     if status not in PAPER_STATUS_DATE_FIELD:
@@ -197,10 +209,10 @@ def _paper(row: VersionRow, student: RosterEntry, basis: QueryBasis) -> _Paper |
         submission_id=sub.id, version_id=row.version_id, version_number=row.number, archive_id=row.archive_id,
         review_status="archived" if basis == "current_effective_archives" else sub.status,
         review_actor_type=row.actor_type, archived_at=row.archived_at, simulation=bool(row.simulation),
-        source_ids=[row.version_id], links=EvidenceLinks(portrait_url=f"/api/v1/students/{sub.student_id}/portrait",
+        source_ids=[source.version_id for source in rows], links=EvidenceLinks(portrait_url=f"/api/v1/students/{sub.student_id}/portrait",
                                                         submission_url=f"/api/v1/submissions/{sub.id}"),
     ))
-    return _Paper(item, form, tuple(dict.fromkeys(row.file_ids or ())), row.snapshot_id, row.decision_id, row.ai_job_id)
+    return _Paper(item, rows)
 
 
 def matches_filter(value: object, predicate: QueryFilter) -> bool:
@@ -213,11 +225,7 @@ def matches_filter(value: object, predicate: QueryFilter) -> bool:
     return value == predicate.value
 
 
-def _matches_paper(item, time_range, predicates: Sequence[QueryFilter]) -> bool:
-    if time_range:
-        value = getattr(item, time_range.field)
-        if not value or not time_range.date_from <= value[:10] <= time_range.date_to:
-            return False
+def _matches_paper(item: PaperRecordItem, predicates: Sequence[QueryFilter]) -> bool:
     for predicate in predicates:
         value = bool(item.doi) if predicate.field == "has_doi" else getattr(item, predicate.field)
         if not matches_filter(value, predicate):
@@ -230,11 +238,42 @@ def _papers(session: Session, user: User, roster: dict[str, RosterEntry], spec: 
     predicates = [predicate for predicate in spec.filters
                   if predicate.field not in _STUDENT_COLUMNS and predicate.field != "review_status"]
     papers: list[_Paper] = []
-    for row in visible_versions(session, user, roster, spec.basis, ["paper"], review):
-        paper = _paper(row, roster[row.Submission.student_id], spec.basis)
-        if paper and _matches_paper(paper.item, spec.time_range, predicates):
+    rows = visible_versions(session, user, roster, spec.basis, ["paper"], review)
+    for group in version_groups(rows, spec.basis):
+        paper = _paper(group, roster[group[0].Submission.student_id], spec.basis)
+        if paper and _matches_paper(paper.item, predicates):
             papers.append(paper)
-    return papers
+    period = spec.time_range
+    if not period:
+        return papers
+
+    candidates = {
+        paper.item.submission_id: paper.item.student_id
+        for paper in papers
+        if period.field in ("publication_date", "status_date") and paper.item.archive_id
+        and paper.item.publication_status == "published" and not paper.item.publication_date
+    }
+    publications = {}
+    if candidates:
+        ids = [paper.item.version_id for paper in papers if paper.item.submission_id in candidates]
+        versions = session.scalars(select(Version).where(Version.id.in_(ids))).all()
+        publications = archived_publications(session, candidates, versions)
+    rule = ReferenceRule(("paper",), period.date_from, period.date_to, explicit=True)
+    matched: list[_Paper] = []
+    for paper in papers:
+        value = getattr(paper.item, period.field)
+        if value:
+            if not period.date_from <= value[:10] <= period.date_to:
+                continue
+            paper.month = value[:7]
+        else:
+            publication = publications.get(paper.item.version_id)
+            if not publication or publication.match(rule) != "eligible":
+                continue
+            if publication.first_month == publication.last_month:
+                paper.month = publication.label()[:7]
+        matched.append(paper)
+    return matched
 
 
 def _drilldown(subject, filters):
@@ -290,12 +329,14 @@ def _breakdown(papers: list[_Paper], spec: PaperQuerySpec) -> list[BreakdownRow]
         for month in months:
             groups[(month,)] = []
     for paper in papers:
+        if "month" in spec.group_by and not paper.month:
+            continue
         values: list[str] = []
         for field in spec.group_by:
             if field == "year":
                 values.append(year_aliases(paper.item.year)[0])
-            elif field == "month" and period:
-                values.append(getattr(paper.item, period.field)[:7])
+            elif field == "month" and paper.month:
+                values.append(paper.month)
             else:
                 values.append(getattr(paper.item, field))
         groups[tuple(values)].append(paper)
@@ -311,13 +352,17 @@ def _breakdown(papers: list[_Paper], spec: PaperQuerySpec) -> list[BreakdownRow]
     return breakdown
 
 
-def _summary(papers, spec, data_as_of, scope_size, recomputed):
+def _summary(papers: list[_Paper], spec: PaperQuerySpec, data_as_of: str, scope_size: int, recomputed: bool) -> ResultSummary:
     basis_label = "当前有效归档" if spec.basis == "current_effective_archives" else "最新提交版本"
+    notice = _NOTICE if spec.basis == "current_effective_archives" else "按每份申报的最新提交版本计数。"
+    if "month" in spec.group_by and (unknown := sum(paper.month is None for paper in papers)):
+        notice += f"其中 {unknown} 条记录无法确定发表月份，计入总数，未计入各月。"
     return ResultSummary(
         headline=f"{basis_label}中有 {len(papers)} 条符合条件的论文申报记录，涉及 {_student_count(papers)} 名学生。",
         metrics=_metrics(papers) if "metrics" in spec.include else [],
         breakdown=_breakdown(papers, spec) if spec.group_by else [], data_as_of=data_as_of, basis=spec.basis,
-        scope_student_count=scope_size, scope_recomputed=recomputed, notice=_NOTICE,
+        scope_student_count=scope_size, scope_recomputed=recomputed,
+        notice=notice,
     )
 
 
@@ -351,7 +396,7 @@ def _student_item(student: RosterEntry, records: list[_Paper]) -> StudentSummary
         status_counts=Counter(record.item.publication_status for record in records),
         latest_status_date=max((record.item.status_date for record in records if record.item.status_date),
                                default=None),
-        source_ids=[record.item.version_id for record in records],
+        source_ids=[source_id for record in records for source_id in record.item.source_ids],
         links=EvidenceLinks(portrait_url=f"/api/v1/students/{student['student_id']}/portrait"),
     )
 
@@ -396,25 +441,36 @@ def evidence_files(
     return files_by_submission
 
 
-def _verification(item):
+def _verification(item: VersionRow) -> Literal[
+    "submitted_unarchived_version", "simulated_approved_submission",
+    "agent_approved_submission", "human_approved_submission",
+]:
     if not item.archive_id:
         return "submitted_unarchived_version"
-    if item.simulation or item.review_actor_type == "simulation":
+    if item.simulation or item.actor_type == "simulation":
         return "simulated_approved_submission"
-    if item.review_actor_type == "agent":
+    if item.actor_type == "agent":
         return "agent_approved_submission"
     return "human_approved_submission"
 
 
-def _sources(session: Session, papers: Iterable[_Paper]) -> dict[str, EvidenceSource]:
-    files_by_submission = evidence_files(session, {paper.item.submission_id: paper.file_ids for paper in papers})
+def _sources(session: Session, rows: Iterable[VersionRow]) -> dict[str, EvidenceSource]:
+    versions = {row.version_id: row for row in rows}
+    ids: defaultdict[str, list[str]] = defaultdict(list)
+    for row in versions.values():
+        ids[row.Submission.id].extend(row.file_ids or ())
+    files_by_submission = evidence_files(session, ids)
     sources: dict[str, EvidenceSource] = {}
-    for paper in papers:
-        item = paper.item
-        verification = _verification(item)
-        pointers = []
-        for field in (*FIELDS["paper"], "journal", "doi", "article_url", "authors", "author_order", "author_identity", "external_article_key"):
-            value = paper.form.get(field)
+    for row in versions.values():
+        sub = row.Submission
+        verification = _verification(row)
+        pointers: list[FieldPointer] = []
+        kind = "patent" if sub.kind == "patent" else "paper"
+        fields = FIELDS[kind]
+        if kind == "paper":
+            fields = (*fields, "journal", "doi", "article_url", "authors", "author_order", "author_identity", "external_article_key")
+        for field in fields:
+            value = (row.form or {}).get(field)
             if isinstance(value, str) and value.strip():
                 rendered = value
             elif isinstance(value, (list, dict)) and value:
@@ -423,38 +479,47 @@ def _sources(session: Session, papers: Iterable[_Paper]) -> dict[str, EvidenceSo
                 continue
             pointers.append(FieldPointer(field=field, pointer=f"/form/{field}", value=rendered,
                                          verification=verification))
-        sources[item.version_id] = EvidenceSource(
-            source_id=item.version_id, kind="paper", student_id=item.student_id, version_id=item.version_id,
-            submission_id=item.submission_id, version_number=item.version_number, archive_id=item.archive_id,
-            snapshot_id=paper.snapshot_id, decision_id=paper.decision_id, review_actor_type=item.review_actor_type,
-            ai_job_id=paper.ai_job_id, archived_at=item.archived_at, simulation=item.simulation, field_pointers=pointers,
-            files=[files_by_submission[item.submission_id, fid] for fid in paper.file_ids
-                   if (item.submission_id, fid) in files_by_submission],
-            portrait_url=item.links.portrait_url, submission_url=f"/api/v1/submissions/{item.submission_id}",
+        sources[row.version_id] = EvidenceSource(
+            source_id=row.version_id, kind=kind, student_id=sub.student_id, version_id=row.version_id,
+            submission_id=sub.id, version_number=row.number, archive_id=row.archive_id,
+            snapshot_id=row.snapshot_id, decision_id=row.decision_id, review_actor_type=row.actor_type,
+            ai_job_id=row.ai_job_id, archived_at=row.archived_at, simulation=bool(row.simulation), field_pointers=pointers,
+            files=[files_by_submission[sub.id, fid] for fid in dict.fromkeys(row.file_ids or ())
+                   if (sub.id, fid) in files_by_submission],
+            portrait_url=f"/api/v1/students/{sub.student_id}/portrait", submission_url=f"/api/v1/submissions/{sub.id}",
         )
     return sources
 
 
-def _portrait_papers(session: Session, user: User, student: RosterEntry) -> tuple[list[_Paper], int, int]:
+def _portrait_records(
+    session: Session, user: User, student: RosterEntry,
+) -> tuple[list[_Paper], list[list[VersionRow]], int, int]:
     student_id = student["student_id"]
     if not relation(session, user.id, student_id):
         raise ResourceNotFoundError("学生不存在或无权访问")
     papers: list[_Paper] = []
+    patents: list[list[VersionRow]] = []
+    ready: list[VersionRow] = []
     annual = pending = 0
-    for row in visible_versions(session, user, [student_id], "current_effective_archives", ["annual", "paper"]):
+    for row in visible_versions(session, user, [student_id], "current_effective_archives", ["annual", "paper", "patent"]):
         if not row.snapshot_id:
             pending += 1
         elif row.Submission.kind == "annual":
             annual += 1
         else:
-            paper = _paper(row, student, "current_effective_archives")
-            if paper:
-                papers.append(paper)
+            ready.append(row)
+    for group in version_groups(ready, "current_effective_archives"):
+        if group[0].Submission.kind == "patent":
+            patents.append(group)
+            continue
+        paper = _paper(group, student, "current_effective_archives")
+        if paper:
+            papers.append(paper)
     papers.sort(key=attrgetter("item.archived_at", "item.submission_id"))
-    return papers, annual, pending
+    return papers, patents, annual, pending
 
 
-def _portrait(session, student, papers, sources, annual, pending):
+def _portrait(session, student, papers, sources, annual, patent_count: int, pending):
     student_id = student["student_id"]
     timestamp = now()
     teachers = session.execute(
@@ -472,7 +537,7 @@ def _portrait(session, student, papers, sources, annual, pending):
                                              "external_article_key", "contribution"}),
         ))
     return StudentPortraitPanel(**student, teachers=[TeacherRef(id=row.id, name=row.name) for row in teachers],
-                                counts=PortraitCounts(paper_records=len(records), annual_records=annual),
+                                counts=PortraitCounts(paper_records=len(records), patent_records=patent_count, annual_records=annual),
                                 pending_snapshot_count=pending, records=records,
                                 portrait_url=f"/api/v1/students/{student_id}/portrait", notice=_NOTICE)
 
@@ -506,20 +571,21 @@ def query_roster(session: Session, scope: list[str], filters: Sequence[QueryFilt
 
 
 def _result_evidence(session: Session, user: User, page_papers: list[_Paper], student: RosterEntry | None):
-    evidence = {paper.item.version_id: paper for paper in page_papers}
+    evidence = [row for paper in page_papers for row in paper.rows]
     if student is None:
-        return _sources(session, evidence.values()), None
-    papers, annual, pending = _portrait_papers(session, user, student)
-    evidence.update((paper.item.version_id, paper) for paper in papers)
-    sources = _sources(session, evidence.values())
-    return sources, _portrait(session, student, papers, sources, annual, pending)
+        return _sources(session, evidence), None
+    papers, patents, annual, pending = _portrait_records(session, user, student)
+    evidence.extend(row for paper in papers for row in paper.rows)
+    evidence.extend(row for group in patents for row in group)
+    sources = _sources(session, evidence)
+    return sources, _portrait(session, student, papers, sources, annual, len(patents), pending)
 
 
 def materialize(session: Session, user: User, spec: PaperQuerySpec | AchievementQuerySpec | ScholarshipQuerySpec, *, run_id: str, data_as_of: str,
                 scope_recomputed: bool = False) -> ResultEnvelope:
     if not user or not user.enabled or user.role not in ("teacher", "manager"):
         raise ForbiddenRoleError("仅导师或管理教师可查询学生数据")
-    scope: list[str] = scope_ids(session, user)
+    scope = cast(list[str], scope_ids(session, user))
     if isinstance(spec, ScholarshipQuerySpec):
         if spec.source != "applications":
             return ResultEnvelope(status="unsupported_domain", clarification=ClarificationPrompt(

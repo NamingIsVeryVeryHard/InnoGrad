@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,6 +49,7 @@ from ..ocr.client import ocr_available
 from . import annual, commands
 from .attachment_analysis import normalize_candidates, suggest_kind
 from .commands import cas
+from .doi_lookup import crossref_title, parse_doi
 from .forms import (
     ACHIEVEMENT_KINDS,
     AttachmentRole,
@@ -69,8 +71,26 @@ from .queries import (
     serialize,
     submissions_page,
 )
+from .references import (
+    ReferenceOptions,
+    draft_reference_ids,
+    list_reference_options,
+    updated_excluded_reference_ids,
+)
 
 router = APIRouter()
+
+
+@router.get("/api/v1/doi-lookup")
+async def doi_lookup(
+    doi: str, user: Annotated[User, Depends(authenticated)]
+) -> dict[str, str | None]:
+    if user.role != "student":
+        error(403, "仅学生可查询论文 DOI")
+    normalized = parse_doi(doi)
+    if normalized is None:
+        error(422, "请输入有效的 DOI")
+    return {"title": await crossref_title(normalized)}
 
 
 @router.get("/api/v1/review-queue")
@@ -102,6 +122,14 @@ def read_review_notification(
     return {"read": True}
 
 
+def _begin_submission_snapshot(session: Session) -> None:
+    connection = session.connection()
+    driver = connection.connection.driver_connection
+    # In legacy transaction mode sqlite3 skips BEGIN for SELECT statements.
+    if isinstance(driver, sqlite3.Connection) and not driver.in_transaction:
+        connection.exec_driver_sql("BEGIN")
+
+
 @router.get("/api/v1/submissions")
 def listing(
     offset: int = 0,
@@ -111,12 +139,26 @@ def listing(
 ):
     if offset < 0 or limit < 1 or limit > 100:
         error(422, "分页参数无效")
+    _begin_submission_snapshot(session)
     return submissions_page(session, user, offset, limit)
 
 
 @router.get("/api/v1/submissions/{ident}")
 def detail(ident: str, user=Depends(authenticated), session=Depends(get_session)):
+    _begin_submission_snapshot(session)
     return serialize(session, user, get_sub(session, user, ident))
+
+
+@router.get("/api/v1/submissions/{ident}/reference-options")
+def reference_options(
+    ident: str,
+    user: Annotated[User, Depends(authenticated)],
+    session: Annotated[Session, Depends(get_session)],
+) -> ReferenceOptions:
+    sub = get_sub(session, user, ident, owner=True)
+    if sub.kind in ACHIEVEMENT_KINDS:
+        error(422, "当前材料类型不支持引用成果")
+    return list_reference_options(session, sub)
 
 
 class CreateSubmission(Input):
@@ -216,6 +258,8 @@ def create(
         reviewer_id=reviewer,
         draft={"form": {}, "file_ids": [], "file_roles": {}, "reference_ids": []},
     )
+    if body.kind in ASSESSMENT_KINDS:
+        commands.editable_assessment_task(session, sub)
     session.add(sub)
     session.flush()
     audit(session, user, "submission.created", sub.id)
@@ -229,6 +273,8 @@ def draft(
     sub = get_sub(session, user, ident, owner=True)
     if not annual.can_edit(session, sub):
         error(409, "当前状态不可修改工作稿")
+    if sub.kind in ASSESSMENT_KINDS:
+        commands.editable_assessment_task(session, sub)
     if len(json.dumps(body.form, ensure_ascii=False)) > 100000:
         error(422, "表单内容过大")
     try:
@@ -237,6 +283,20 @@ def draft(
         error(422, str(exc))
     draft_payload = body.model_dump(exclude={"expected_lock_version"})
     draft_payload["file_roles"] = file_roles
+    explicit_reference_ids = "reference_ids" in body.model_fields_set
+    if explicit_reference_ids or sub.kind in ACHIEVEMENT_KINDS:
+        reference_ids = list(dict.fromkeys(body.reference_ids))
+    else:
+        reference_ids = draft_reference_ids(sub)
+    draft_payload["reference_ids"] = reference_ids
+    excluded = updated_excluded_reference_ids(
+        session,
+        sub,
+        reference_ids,
+        explicit_reference_ids=explicit_reference_ids,
+    )
+    if excluded:
+        draft_payload["excluded_reference_ids"] = excluded
     cas(
         session,
         sub,
@@ -287,6 +347,8 @@ async def upload(
             pass
     if not media:
         error(422, "文件内容与允许格式不符")
+    if sub.kind in ASSESSMENT_KINDS:
+        commands.editable_assessment_task(session, sub)
     key = uid()
     path = request.app.state.file_root / key
     path.write_bytes(data)

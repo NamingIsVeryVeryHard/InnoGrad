@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 import TeacherAnswer from "./TeacherAnswer.jsx";
+import { assistantText } from "./field-labels.js";
 import { runNotices } from "./useTeacherConversation.js";
 
 const phases = new Map([
@@ -53,7 +54,10 @@ function Progress({ runtime, target, inline }) {
     !waiting && typeof preview?.text === "string" ? preview.text : "";
   const surface = !waiting && preview?.surface;
   const steps = runtime.steps ?? [];
-  const activity = preview?.phase === "querying" && runtime.activity;
+  const activity =
+    preview?.phase === "querying" &&
+    /^[\p{Script=Han}]+$/u.test(runtime.activity) &&
+    runtime.activity;
   const completed = steps.filter((step) => step.status === "completed").length;
   const phase = waiting
     ? "正在等待查询…"
@@ -93,7 +97,7 @@ function Progress({ runtime, target, inline }) {
       </span>
       {surface
         ? !inline && <StreamingAnswer surface={surface} />
-        : text && <div className="runtime-text">{text}</div>}
+        : text && <div className="runtime-text">{assistantText(text)}</div>}
     </div>
   );
 }

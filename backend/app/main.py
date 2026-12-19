@@ -23,10 +23,12 @@ from fastapi import APIRouter
 from .access import authenticated, get_session, scope_ids, validate_auth_settings
 from .access import router as access_router
 from .assessments.api import router as assessment_router
+from .assessments.appeals import router as assessment_appeals_router
 from .cultivation import router as cultivation_router
 from .db import (
     AIJob,
     Archive,
+    AssessmentAppeal,
     Assignment,
     Audit,
     Correction,
@@ -106,7 +108,7 @@ def audit_logs(user=Depends(authenticated), session=Depends(get_session)):
         session.scalars(select(Version.id).where(Version.submission_id.in_(sub_ids)))
     )
     ids.update(versions)
-    for model in (Correction, AIJob):
+    for model in (Correction, AIJob, AssessmentAppeal):
         ids.update(
             session.scalars(select(model.id).where(model.submission_id.in_(sub_ids)))
         )
@@ -144,7 +146,7 @@ def audit_logs(user=Depends(authenticated), session=Depends(get_session)):
     # Task events name the task, not an individual assignment. Keep the actor's
     # task events while at least one assignment is in their current scope.
     own_task_events = (Audit.actor_id == user.id) & Audit.action.in_(
-        ("task.published", "assessment.export")
+        ("task.published", "assessment.export", "assessment.batch_confirmed")
     ) & Audit.object_id.in_(
         select(Assignment.task_id).where(Assignment.student_id.in_(students))
     )
@@ -229,6 +231,7 @@ def create_app(database_url=None, storage=None):
     app.include_router(growth_router)
     app.include_router(submissions_router)
     app.include_router(assessment_router)
+    app.include_router(assessment_appeals_router)
     app.include_router(workbench_router)
     app.include_router(materials_router)
     register_teacher_agent(app)

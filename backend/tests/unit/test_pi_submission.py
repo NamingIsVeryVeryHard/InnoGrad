@@ -2,9 +2,12 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+from app.assessments.agent import request_structured
 from app.model_client.requests import (
     assessment_headers,
     job_config,
@@ -14,7 +17,16 @@ from app.model_client.requests import (
 from app.submissions import review
 
 
-def install_pi_rpc(tmp_path, monkeypatch, events, *, token=None, delay=0, status=0):
+def install_pi_rpc(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[Any],
+    *,
+    token: str | None = None,
+    delay: float = 0,
+    status: int = 0,
+    review_skill: bool = True,
+) -> None:
     executable = tmp_path / "pi"
     monkeypatch.setenv("PI_BIN", str(executable))
     executable.write_text(f"""#!{sys.executable}
@@ -30,7 +42,7 @@ system = args[args.index('--system-prompt') + 1]
 (root / 'work').write_text(str(Path.cwd()))
 assert not set(env).intersection(['TEACHER_AGENT_API_KEY', 'NODE_OPTIONS', 'MCP_DIRECT_TOOLS', 'TEACHER_AGENT_MCP_ADAPTER'])
 assert set(['--no-extensions', '--no-builtin-tools', '--no-mcp', '--no-context-files', '--no-skills']) <= set(args)
-assert '--skill' not in args and '--extension' not in args
+assert '--extension' not in args
 assert args.count('-e') == 1 and '--no-session' in args and '--session' not in args
 assert args[args.index('--mode') + 1] == 'rpc' and '-p' not in args
 assert Path(args[0]).samefile(root / 'pi')
@@ -47,6 +59,7 @@ assert args[args.index('--model') + 1] == model
 (root / 'provider').write_text(json.dumps(provider))
 token = {token!r}
 if token:
+    assert '--skill' not in args
     assert extension == Path({str(Path(__file__).resolve().parents[2])!r}) / 'skills/teacher-query-planner/extensions/teacher-query-planner.ts'
     assert token not in str(env) + str(args)
     assert env['TEACHER_AGENT_MCP_URL'] == 'http://127.0.0.1/mcp'
@@ -71,6 +84,9 @@ def reply(request, data):
     send(dict(type='response', id=request['id'], command=request['type'], success=True, data=data))
 
 reply(receive('get_state'), dict(model=dict(provider='innograd', id=model)))
+assert args.count('--skill') == int({review_skill!r})
+if {review_skill!r}:
+    reply(receive('get_commands'),dict(commands=[dict(name='skill:submission-review',source='skill')]))
 request = receive('prompt')
 prompt = request['message']
 assert not token or token not in prompt
@@ -138,14 +154,14 @@ def test_one_pi_configuration_for_both_roles(pi_env, monkeypatch):
 
 
 def test_pi_submission_resolves_evidence_without_approval(
-    pi_env, monkeypatch, tmp_path
-):
+    pi_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     config = job_config()
     assert "synthetic-" not in json.dumps(config)
     block = dict(
         file_id="proof", page_number=1, paragraph_id=None, text="合成竞赛一等奖"
     )
-    monkeypatch.setattr(review, "parse_file", lambda *a, **kw: ([block], []))
+    monkeypatch.setattr(review, "parse_file", Mock(return_value=([block], [])))
 
     answer = {"checks": [{
         "rule_id": "award",
@@ -166,7 +182,9 @@ def test_pi_submission_resolves_evidence_without_approval(
     assert provider["models"][0]["id"] == "review-model"
     assert provider["api"] == "openai-responses"
     assert "不作正式审批" in (tmp_path / "system").read_text()
-    payload = json.loads((tmp_path / "prompt").read_text())
+    prompt = (tmp_path / "prompt").read_text()
+    assert prompt.startswith("/skill:submission-review ")
+    payload = json.loads(prompt.split(" ", 1)[1])
     assert payload["blocks"] == [{**block, "source_id": "S1"}]
     assert payload["kind"] == "competition"
     assert not Path((tmp_path / "work").read_text()).exists()
@@ -209,13 +227,34 @@ def test_pi_rejects_invalid_review_without_exposing_output(pi_env, monkeypatch, 
     assert not Path((tmp_path / "work").read_text()).exists()
 
 
-def test_pi_is_isolated_from_scoring_and_organization(pi_env, monkeypatch):
+def test_pi_assessments_use_the_model_without_ordinary_review_instructions(
+    pi_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     for prefix in ("MODEL", "MATERIAL_MODEL", "ASSESSMENT_MODEL"):
         for suffix in ("NAME", "BASE_URL", "API_KEY"):
             monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
     assert material_model_config() is None
-    with pytest.raises(ValueError):
-        job_config(ordinary=False)
+    scoring = job_config(ordinary=False)
+    assert scoring == job_config()
+    install_pi_rpc(
+        tmp_path,
+        monkeypatch,
+        [assistant('{"research_source_ids":["R0001"]}'), END],
+        review_skill=False,
+    )
+    payload = {"sources": [{"source_id": "R0001", "text": "项目已上线"}]}
+    assert request_structured(scoring, payload, "科研评分") == {
+        "research_source_ids": ["R0001"]
+    }
+    assert json.loads((tmp_path / "prompt").read_text()) == payload
+    assert (tmp_path / "system").read_text() == "科研评分"
+    assert json.loads((tmp_path / "provider").read_text())["api"] == "openai-responses"
+
+
+def test_pi_dedicated_scoring_uses_its_own_key(
+    pi_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ASSESSMENT_MODEL_API_KEY", raising=False)
     monkeypatch.setenv("ASSESSMENT_MODEL_BASE_URL", "https://score.test")
     monkeypatch.setenv("ASSESSMENT_MODEL_NAME", "score")
     scoring = job_config(ordinary=False)

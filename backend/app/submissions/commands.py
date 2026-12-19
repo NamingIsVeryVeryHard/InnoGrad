@@ -3,7 +3,10 @@
 import hashlib
 import json
 import os
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from ..assessments.batch import ConfirmInput
 
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
@@ -12,11 +15,16 @@ from sqlalchemy.orm import Session
 
 from ..access import can_read, relation
 from ..model_client.requests import SEMANTIC_REVIEW_MODES, job_config
-from ..assessments.rules import ASSESSMENT_KINDS, final_result
+from ..assessments.rules import (
+    ASSESSMENT_KINDS,
+    eligible_scholarship_form,
+    final_result,
+)
 from ..db import (
     AIJob,
     AnnualReview,
     Archive,
+    AssessmentAppeal,
     AssessmentReview,
     Audit,
     Correction,
@@ -40,6 +48,11 @@ from .forms import (
 )
 from .notifications import record_review_notification
 from .queries import latest_review_job, latest_suggestion, operations_jobs
+from .references import (
+    ReferenceValidationError,
+    resolve_submission_references,
+    task_requirements_dict,
+)
 
 
 class CommandError(Exception):
@@ -124,7 +137,7 @@ def _review_job(
             "mode": "disabled",
             "workflow": workflow or version.snapshot["review_workflow"],
         }
-        error = "Agent 服务待配置或配置无效；材料已保存，配置完成后可重新启动审核"
+        error = "材料已保存。自动审核服务待配置，请联系管理员。配置完成后可重新审核。"
     return AIJob(
         id=uid(),
         submission_id=sub.id,
@@ -150,6 +163,67 @@ def _visible_submission(session, actor, submission_id, *, owner=False):
     return sub, current_actor
 
 
+def lock_assessment_task(session: Session, task_id: str) -> Task:
+    # SQLite ignores FOR UPDATE. Acquire its write lock before reading the batch.
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(
+            update(Task)
+            .where(Task.id == task_id)
+            .values(publication_status=Task.publication_status)
+        )
+    task = session.get(Task, task_id, with_for_update=True, populate_existing=True)
+    if (
+        not task
+        or cast(dict[str, object], task.requirements).get("kind")
+        not in ASSESSMENT_KINDS
+    ):
+        raise CommandError(404, "评审任务不存在")
+    return task
+
+
+def editable_assessment_task(session: Session, sub: Submission) -> Task:
+    if not sub.task_id:
+        raise CommandError(404, "评审任务不存在")
+    task = lock_assessment_task(session, sub.task_id)
+    if task.published_at:
+        raise CommandError(409, "成绩已发布，不能再修改")
+    return task
+
+
+def can_correct_assessment(session: Session, sub: Submission, task: Task) -> bool:
+    return (
+        task.assessment_status == "reviewing"
+        and sub.status in ("pending_review", "approved", "archived")
+        and not _pending_appeal(session, sub.id)
+        and not _active_correction(session, sub.id)
+    )
+
+
+def correct_assessment(
+    session: Session,
+    actor: User,
+    task: Task,
+    sub: Submission,
+    version_id: str,
+    expected_lock: int,
+) -> dict[str, object]:
+    if actor.role != "student" or actor.id != sub.student_id:
+        raise CommandError(403, "只有学生本人可更正材料")
+    if sub.current_version_id != version_id or not can_correct_assessment(
+        session, sub, task
+    ):
+        raise CommandError(409, "当前版本不可更正，请刷新")
+    cas(session, sub, expected_lock, status="returned")
+    session.add(
+        Audit(
+            actor_id=actor.id,
+            action="assessment.correction_opened",
+            object_id=version_id,
+        )
+    )
+    return {"status": sub.status, "lock_version": sub.lock_version}
+
+
 def submit(session, actor, submission_id, expected_lock, root, supplement=None):
     sub, actor = _visible_submission(session, actor, submission_id, owner=True)
     actor_id = actor.id
@@ -165,6 +239,15 @@ def submit(session, actor, submission_id, expected_lock, root, supplement=None):
         raise CommandError(409, "只有启用 Agent 审核的年度报告可以提交疑点补证")
     draft = sub.draft
     task = session.get(Task, sub.task_id) if sub.task_id else None
+    typed_sub = cast(Submission, sub)
+    if typed_sub.kind in ASSESSMENT_KINDS:
+        assessment_task = editable_assessment_task(cast(Session, session), typed_sub)
+        if (
+            assessment_task.assessment_status == "ready_to_publish"
+            and typed_sub.status != "returned"
+        ):
+            raise CommandError(409, "核对期已结束")
+        assessment_task.publication_status = "reviewing"
     ids = list(dict.fromkeys(draft.get("file_ids", [])))
     try:
         form = validate_submission_form(
@@ -217,26 +300,27 @@ def submit(session, actor, submission_id, expected_lock, root, supplement=None):
             clarifications.append(
                 {**_clarification(supplement, ids), "form_changed": form_changed}
             )
-    refs = []
-    for ref_id in dict.fromkeys(draft.get("reference_ids", [])):
-        ref = session.get(Submission, ref_id)
-        if not ref or ref.student_id != actor_id:
-            raise CommandError(404, "记录不存在或无权访问")
-        if ref.kind not in ACHIEVEMENT_KINDS or not ref.current_version_id:
-            raise CommandError(422, "只能引用本人已提交的成果")
-        version_id = ref.current_version_id
-        if ref.effective_archive_id:
-            version_id = session.get(Archive, ref.effective_archive_id).version_id
-        version = session.get(Version, version_id)
-        refs.append(
-            {
-                "submission_id": ref.id,
-                "kind": ref.kind,
-                "version_id": version.id,
-                "recognition": "archived" if ref.effective_archive_id else "unverified",
-                "form": version.snapshot["form"],
-            }
+    typed_task = cast(Task | None, task)
+    try:
+        refs, rule = resolve_submission_references(
+            cast(Session, session),
+            typed_sub,
+            cast(str, actor_id),
+            typed_task,
+            form,
+            cast(list[str], draft.get("reference_ids", [])),
         )
+    except ReferenceValidationError as exc:
+        raise CommandError(exc.status_code, exc.detail) from exc
+    requirements = task_requirements_dict(
+        typed_task, default_requirements_for_kind(typed_sub.kind)
+    )
+    scoring_form: dict[str, object] | None = None
+    if typed_sub.kind == "scholarship" and rule.explicit:
+        try:
+            scoring_form = eligible_scholarship_form(form, refs, requirements)
+        except ValueError as exc:
+            raise CommandError(422, str(exc)) from exc
 
     correction_id = session.scalar(
         select(Correction.id).where(
@@ -258,14 +342,18 @@ def submit(session, actor, submission_id, expected_lock, root, supplement=None):
             "review_workflow": workflow,
             "correction_id": correction_id,
             "form": form,
+            **(
+                {"student_name": cast(User, actor).name}
+                if typed_sub.kind in ("paper", "patent")
+                else {}
+            ),
+            **({"scoring_form": scoring_form} if scoring_form is not None else {}),
             "file_ids": ids,
             "file_roles": normalize_file_roles(
                 ids, draft.get("file_roles"), kind=sub.kind
             ),
             "references": refs,
-            "requirements": task.requirements
-            if task
-            else default_requirements_for_kind(sub.kind),
+            "requirements": requirements,
             "period": task.period if task else form.get("period") or None,
             "late": bool(task and now() > task.deadline),
         },
@@ -624,6 +712,10 @@ def rerun_review(session, actor, submission_id, version_id):
             return {"id": prior.id, "status": prior.status}
         raise CommandError(409, "请通过年度报告补证或运维队列发起复审")
     if sub.kind in ASSESSMENT_KINDS:
+        assessment = cast(Submission, sub)
+        editable_assessment_task(cast(Session, session), assessment)
+        if version_id != assessment.current_version_id:
+            raise CommandError(409, "申报已更新，请刷新后核对当前版本")
         active = session.scalar(
             latest_review_job(sub.id, version.id).where(
                 AIJob.status.in_(("queued", "running"))
@@ -662,8 +754,12 @@ def reviewer_submission(session, actor, submission_id):
     return sub
 
 
-def assessment_reviewer(session, actor, submission_id):
-    sub, actor = _visible_submission(session, actor, submission_id)
+def assessment_reviewer(
+    session: Session, actor: User, submission_id: str
+) -> Submission:
+    sub, actor = cast(
+        tuple[Submission, User], _visible_submission(session, actor, submission_id)
+    )
     if sub.kind not in ASSESSMENT_KINDS:
         raise CommandError(422, "材料类别不支持此评审")
     if actor.role != "teacher" or sub.reviewer_id != actor.id:
@@ -671,16 +767,22 @@ def assessment_reviewer(session, actor, submission_id):
     return sub
 
 
-def confirm_assessment(session, actor, submission_id, body):
+def confirm_assessment(
+    session: Session, actor: User, submission_id: str, body: "ConfirmInput"
+) -> dict[str, Any]:
     sub = assessment_reviewer(session, actor, submission_id)
+    editable_assessment_task(session, sub)
     if sub.current_version_id != body.version_id or sub.status != "pending_review":
         raise CommandError(409, "版本已变化或已处理，请刷新")
     version = session.get(Version, body.version_id)
-    result = {}
+    if version is None:
+        raise CommandError(409, "版本已变化或已处理，请刷新")
+    result: dict[str, Any] = {}
     conclusion = "returned"
     if body.outcome == "approved":
         try:
-            result = final_result(sub.kind, body, version.snapshot["requirements"])
+            snapshot = cast(dict[str, Any], version.snapshot)
+            result = final_result(sub.kind, body, snapshot["requirements"])
         except ValueError as exc:
             raise CommandError(422, str(exc)) from exc
         if sub.kind == "scholarship":
@@ -730,9 +832,7 @@ def decide(session, actor, submission_id, expected_lock, version_id, outcome, op
 
         latest = session.scalar(latest_review_job(sub.id, version_id))
         if not latest or assess(latest)[0] != "exception":
-            raise CommandError(
-                409, "只有 Agent 发现执行故障或需机构核验的异常任务需要机构处理"
-            )
+            raise CommandError(409, "仅在自动审核中断或需要人工核实时，才可由机构复核")
     decision = _record_decision(
         session,
         sub,
@@ -914,7 +1014,7 @@ def apply_auto_decision(session: Any, job: Any) -> None:
         sub.lock_version,
         job.version_id,
         "approved",
-        "Agent 审核通过：材料检查完整，证据可追溯。报告 " + job.id,
+        "材料检查完整，审核依据可查。",
         job_id=job.id,
     )
 
@@ -928,15 +1028,34 @@ def _active_correction(session, submission_id):
     )
 
 
-def correction_request_submission(session, actor, submission_id):
-    sub, actor = _visible_submission(session, actor, submission_id)
+def _pending_appeal(session: Session, submission_id: str) -> str | None:
+    return session.scalar(
+        select(AssessmentAppeal.id)
+        .where(
+            AssessmentAppeal.submission_id == submission_id,
+            AssessmentAppeal.status == "pending",
+        )
+        .limit(1)
+    )
+
+
+def correction_request_submission(
+    session: Session, actor: User, submission_id: str
+) -> Submission:
+    sub, actor = cast(
+        tuple[Submission, User], _visible_submission(session, actor, submission_id)
+    )
     if actor.role not in ("student", "teacher", "manager"):
         raise CommandError(403, "没有更正申请权限")
     return sub
 
 
-def request_correction(session, actor, submission_id, expected_lock, reason):
+def request_correction(
+    session: Session, actor: User, submission_id: str, expected_lock: int, reason: str
+) -> dict[str, Any]:
     sub = correction_request_submission(session, actor, submission_id)
+    if sub.kind in ASSESSMENT_KINDS:
+        editable_assessment_task(session, sub)
     actor_id = actor.id
     if sub.status != "archived" or not sub.effective_archive_id:
         raise CommandError(409, "仅已归档记录可申请更正")
@@ -974,18 +1093,31 @@ def _archive_draft(session, archive_id, *, keep_references):
     }
 
 
-def managed_correction(session, actor, correction_id):
+def managed_correction(
+    session: Session, actor: User, correction_id: str
+) -> tuple[Submission, Correction]:
     row = session.get(Correction, correction_id, populate_existing=True)
     if row is None:
         raise CommandError(404, "更正申请不存在")
-    sub, actor = _visible_submission(session, actor, row.submission_id)
+    sub, actor = cast(
+        tuple[Submission, User], _visible_submission(session, actor, row.submission_id)
+    )
     if actor.role != "manager":
         raise CommandError(403, "只有范围内管理教师可处理更正")
     return sub, row
 
 
-def handle_correction(session, actor, correction_id, expected_lock, outcome, opinion):
+def handle_correction(
+    session: Session,
+    actor: User,
+    correction_id: str,
+    expected_lock: int,
+    outcome: str,
+    opinion: str,
+) -> dict[str, Any]:
     sub, row = managed_correction(session, actor, correction_id)
+    if sub.kind in ASSESSMENT_KINDS:
+        editable_assessment_task(session, sub)
     if outcome not in ("approve", "reject"):
         raise CommandError(422, "更正处理结论无效")
     actor_id = actor.id
@@ -996,8 +1128,16 @@ def handle_correction(session, actor, correction_id, expected_lock, outcome, opi
     ):
         raise CommandError(409, "更正或档案状态已变化")
     if outcome == "approve":
+        if _pending_appeal(session, sub.id):
+            raise CommandError(
+                409, "当前存在待处理的成绩申诉，请先处理申诉后再同意更正"
+            )
         draft = _archive_draft(session, row.archive_id, keep_references=True)
         cas(session, sub, expected_lock, status="returned", draft=draft)
+        if _pending_appeal(session, sub.id):
+            raise CommandError(
+                409, "当前存在待处理的成绩申诉，请先处理申诉后再同意更正"
+            )
         row.status = "opened"
     else:
         cas(session, sub, expected_lock)
@@ -1009,8 +1149,13 @@ def handle_correction(session, actor, correction_id, expected_lock, outcome, opi
     return {"status": row.status, "lock_version": sub.lock_version}
 
 
-def open_progress_update(session, actor, submission_id, expected_lock, reason):
-    sub, actor = _visible_submission(session, actor, submission_id, owner=True)
+def open_progress_update(
+    session: Session, actor: User, submission_id: str, expected_lock: int, reason: str
+) -> dict[str, Any]:
+    sub, actor = cast(
+        tuple[Submission, User],
+        _visible_submission(session, actor, submission_id, owner=True),
+    )
     actor_id = actor.id
     if sub.kind not in ACHIEVEMENT_KINDS or sub.status != "archived":
         raise CommandError(409, "仅已归档成果可发起正常进展更新")
@@ -1034,11 +1179,12 @@ def open_progress_update(session, actor, submission_id, expected_lock, reason):
     return {"status": sub.status, "lock_version": sub.lock_version}
 
 
-def archive_approved(session, event):
+def archive_approved(session: Session, event: Outbox):
     from ..growth.portraits import ensure_snapshot
 
-    decision = session.get(Decision, event.payload["decision_id"])
-    version = session.get(Version, event.payload["version_id"])
+    payload = cast(dict[str, Any], event.payload)
+    decision = session.get(Decision, payload["decision_id"])
+    version = session.get(Version, payload["version_id"])
     if (
         not decision
         or decision.outcome != "approved"
@@ -1048,6 +1194,8 @@ def archive_approved(session, event):
     ):
         raise ValueError("Invalid archive event")
     sub = session.get(Submission, event.aggregate_id)
+    if sub is None:
+        raise ValueError("Invalid archive event")
     archive = session.scalar(select(Archive).where(Archive.version_id == version.id))
     if not archive:
         archive = Archive(id=uid(), version_id=version.id, decision_id=decision.id)
@@ -1066,18 +1214,14 @@ def archive_approved(session, event):
             lock_version=Submission.lock_version + 1,
         )
     )
-    correction_id = version.snapshot.get("correction_id")
-    if correction_id and changed.rowcount == 1:
+    correction_id = cast(dict[str, Any], version.snapshot).get("correction_id")
+    archived = cast(CursorResult[object], changed).rowcount == 1
+    if correction_id and archived:
         session.execute(
             update(Correction)
             .where(Correction.id == correction_id, Correction.status == "opened")
             .values(status="completed")
         )
     ensure_snapshot(session, archive, sub)
-    if cast(CursorResult[object], changed).rowcount == 1:
-        record_review_notification(
-            cast(Session, session),
-            cast(Submission, sub),
-            cast(Version, version).id,
-            "archived",
-        )
+    if archived:
+        record_review_notification(session, sub, version.id, "archived")

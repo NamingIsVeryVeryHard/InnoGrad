@@ -1,8 +1,13 @@
-import { KIND_LABELS } from "./achievements-labels.js";
+import { KIND_LABELS, PATENT_FIELDS } from "./achievements-labels.js";
 
 const POLL_INTERVAL_MS = 1200;
 
 const FIELD_LABELS = {
+  patent: Object.fromEntries(
+    Object.entries(PATENT_FIELDS).filter(
+      ([key]) => key !== "inventor_order" && key !== "patent_status",
+    ),
+  ),
   paper: {
     title: "论文题目",
     journal: "期刊 / 会议",
@@ -16,16 +21,18 @@ const FIELD_LABELS = {
     organizer: "主办方",
     award_level: "奖项",
     award_date: "获奖日期",
+    team_members: "团队成员",
   },
   exchange: {
     activity_name: "活动名称",
     location_or_organizer: "主办单位 / 地点",
     activity_date: "活动 / 开始日期",
     end_date: "结束日期",
+    presentation_title: "报告或海报题目",
   },
   software_copyright: {
     software_name: "软件全称",
-    version: "版本号",
+    version: "软件版本号",
     copyright_holders: "著作权人",
     registration_number: "登记号",
     registration_date: "登记日期",
@@ -43,8 +50,15 @@ const FIELD_LABELS = {
 
 export const ACHIEVEMENT_KINDS = new Set(Object.keys(FIELD_LABELS));
 
+const nameLists = new Set([
+  "authors",
+  "copyright_holders",
+  "inventors",
+  "team_members",
+]);
+
 function normalizeFieldValue(field, value) {
-  if (field === "authors" || field === "copyright_holders") {
+  if (nameLists.has(field)) {
     return String(value ?? "")
       .split(/[\r\n,，、;；]+/)
       .map((part) => part.trim())
@@ -105,15 +119,16 @@ function formatCompactValue(value) {
 }
 
 function formatLocation(candidate) {
-  if (candidate.page_number) return `第 ${candidate.page_number} 页`;
-  if (candidate.paragraph_id) {
-    return `第 ${String(candidate.paragraph_id).replace(/^p-/, "")} 段`;
-  }
+  if (/^[1-9]\d*$/.test(candidate.page_number))
+    return `第 ${candidate.page_number} 页`;
+  const paragraph = /^p-([1-9]\d*)$/.exec(candidate.paragraph_id);
+  if (paragraph) return `第 ${paragraph[1]} 段`;
   return "附件原文";
 }
 
 function missingProofMessage(kind, form, files) {
   if (files.length > 0) return "";
+  if (kind === "patent") return "提交前请上传至少一份专利证明材料。";
   if (kind === "paper") {
     return "尚未上传证明附件，提交前至少需上传一份证明或论文附件。";
   }
@@ -314,11 +329,10 @@ export function createAttachmentAnalysis({
         pendingFiles.push(file);
         continue;
       }
-      if (res.status === "failed" || res.status === "error") {
+      if (res.status !== "ready") {
         failedFiles.push({ file, error: res.error });
         continue;
       }
-      if (res.status !== "ready") continue;
 
       const wrongKind = Boolean(
         res.suggested_kind && res.suggested_kind !== kind,
@@ -513,7 +527,7 @@ export function createAttachmentAnalysis({
     if (failedFiles.length) parts.push("部分附件未识别");
     if (orderedFields.length) {
       if (conflictCount) parts.push(`${conflictCount} 项冲突`);
-      if (mismatchCount) parts.push(`${mismatchCount} 项不一致`);
+      if (mismatchCount) parts.push(`${mismatchCount} 项待核对`);
       if (autoCount) parts.push(`已自动预填 ${autoCount} 项`);
       if (confirmedCount) parts.push(`已确认 ${confirmedCount} 项`);
       const accounted =
@@ -549,7 +563,7 @@ export function createAttachmentAnalysis({
       const extraCount = distinctDiffs.length - shownDiffs.length;
       const heading = state.unresolvedConflict
         ? "多份附件冲突"
-        : "与附件不一致";
+        : "与识别结果有差异";
       const currentText = formatCompactValue(state.currentValue) || "未填写";
       const sourceLines = shownDiffs
         .map(
@@ -711,10 +725,10 @@ export function createAttachmentAnalysis({
                       : '<span class="badge gray">待核对</span>';
 
         const returnBtn = isTargeted
-          ? '<button type="button" class="linkbtn analysis-return-btn" data-analysis-action="return-field">返回字段</button>'
+          ? '<button type="button" class="linkbtn analysis-return-btn" data-analysis-action="return-field">返回填写处</button>'
           : "";
         const focusBtn =
-          '<button type="button" class="linkbtn" data-analysis-action="focus">定位字段</button>';
+          '<button type="button" class="linkbtn" data-analysis-action="focus">定位填写位置</button>';
         let headerTools = focusBtn;
         if (isAuto) {
           headerTools = `<button type="button" class="linkbtn" data-analysis-action="confirm-auto">确认保留</button><button type="button" class="linkbtn" data-analysis-action="undo-auto">撤销预填</button>${returnBtn}${focusBtn}`;
@@ -730,10 +744,9 @@ export function createAttachmentAnalysis({
             const isIgnored = ignored.has(item.key);
             const isMatch = valuesMatch(field, currentValue, item.value);
             const isDiff = hasManualValue && !isMatch;
-            const valueHtml =
-              field === "authors" || field === "copyright_holders"
-                ? `<pre class="analysis-value">${esc(item.value)}</pre>`
-                : `<div class="analysis-value">${esc(item.value)}</div>`;
+            const valueHtml = nameLists.has(field)
+              ? `<pre class="analysis-value">${esc(item.value)}</pre>`
+              : `<div class="analysis-value">${esc(item.value)}</div>`;
             let actionHtml = "";
             if (isIgnored) {
               actionHtml = `<span class="analysis-muted">已忽略</span><button type="button" class="linkbtn" data-analysis-action="restore" data-key="${esc(item.key)}">恢复</button>`;
@@ -760,7 +773,7 @@ export function createAttachmentAnalysis({
           : "";
         const currentStrip =
           hasManualValue && (!hasMatch || hasActiveConflict)
-            ? `<div class="analysis-current"><span class="analysis-current-label">${isConfirmed ? "已确认值" : "当前手填"}</span><span class="analysis-current-val">${esc(currentValue)}</span></div>`
+            ? `<div class="analysis-current"><span class="analysis-current-label">${isConfirmed ? "已确认内容" : "当前填写"}</span><span class="analysis-current-val">${esc(currentValue)}</span></div>`
             : "";
 
         let bodyHtml = "";
@@ -794,7 +807,7 @@ export function createAttachmentAnalysis({
 
     const emptyHint =
       !fieldCards && !pendingFiles.length && !failedFiles.length && files.length
-        ? `<p class="analysis-hint">已解析 ${files.length} 份附件，未提取到可直接核对的字段，请手动填写。</p>`
+        ? `<p class="analysis-hint">已解析 ${files.length} 份附件，未找到可直接核对的信息，请手动填写。</p>`
         : !fieldCards && !missingMsg && !files.length
           ? '<p class="analysis-hint">上传附件后自动解析并在当前窗口提示核对，不会自动提交。</p>'
           : "";
@@ -1060,14 +1073,12 @@ export function createAttachmentAnalysis({
     panel.removeEventListener("toggle", onPanelToggle, true);
     form.removeEventListener("click", onFormClick);
     form.removeEventListener("input", onFormInput);
-    dialog?.removeEventListener("close", destroy);
   };
 
   panel.addEventListener("click", onPanelClick);
   panel.addEventListener("toggle", onPanelToggle, true);
   form.addEventListener("click", onFormClick);
   form.addEventListener("input", onFormInput);
-  dialog?.addEventListener("close", destroy);
   syncFiles();
 
   return { syncFiles, destroy };

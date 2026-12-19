@@ -14,6 +14,7 @@ from ..submissions.forms import submission_display_title
 from .contract import (
     ISO_DATE_PATTERN,
     METRIC_CATALOG,
+    AchievementDateField,
     AchievementDomain,
     AchievementQuerySpec,
     AchievementRecordItem,
@@ -22,6 +23,7 @@ from .contract import (
     MetricCard,
     MetricKey,
     Pagination,
+    PatentStatus,
     QueryPatch,
     ResultEnvelope,
     ResultItem,
@@ -40,6 +42,7 @@ from .queries import (
     form_date,
     matches_filter,
     query_roster,
+    version_groups,
     visible_versions,
 )
 
@@ -49,10 +52,14 @@ _Bounds = tuple[str, str]
 
 @dataclass(frozen=True)
 class _Match:
-    row: VersionRow
+    rows: list[VersionRow]
     title: str
     record_date: str | None
     fields: _Fields
+
+    @property
+    def row(self) -> VersionRow:
+        return self.rows[0]
 
 
 def _is_names(value: object) -> TypeGuard[list[str]]:
@@ -148,6 +155,16 @@ class _AchievementListInput(StudentSelection):
         )
 
 
+class _PatentListInput(_AchievementListInput):
+    patent_status: PatentStatus | None = Field(
+        None,
+        description="applied 已申请，preliminary 初审，published 已公开，granted 已授权。",
+    )
+    application_number: str | None = Field(
+        None, min_length=1, max_length=100, description="专利申请号，精确匹配。"
+    )
+
+
 class _CopyrightListInput(_AchievementListInput):
     registration_status: Literal["unregistered", "applying", "registered"] | None = None
     registration_number: str | None = Field(
@@ -182,9 +199,7 @@ class _Category:
     model: type[_AchievementListInput]
     kind: AchievementDomain
     label: str
-    date_field: Literal[
-        "registration_date", "completion_date", "award_date", "activity_date"
-    ]
+    date_field: AchievementDateField
     date_label: str
     fields: tuple[str, ...]
     count_fields: tuple[str, ...] = ()
@@ -218,6 +233,25 @@ class _Category:
 
 
 ACHIEVEMENT_TOOLS: dict[str, _Category] = {
+    "list_patents": _Category(
+        _PatentListInput,
+        "patent",
+        "专利",
+        "application_date",
+        "申请日期",
+        (
+            "patent_type",
+            "application_number",
+            "applicant",
+            "inventors",
+            "patent_status",
+            "publication_number",
+            "publication_date",
+            "grant_number",
+            "grant_date",
+        ),
+        count_fields=("inventor_order",),
+    ),
     "list_software_copyrights": _Category(
         _CopyrightListInput,
         "software_copyright",
@@ -303,9 +337,9 @@ def _search(
     predicates = [item for item in spec.filters if item.field in category.fields]
     bounds = spec.time_range
     matches: list[_Match] = []
-    for row in visible_versions(
-        session, user, roster, spec.basis, [category.kind], review
-    ):
+    rows = visible_versions(session, user, roster, spec.basis, [category.kind], review)
+    for group in version_groups(rows, spec.basis):
+        row = group[0]
         form = row.form if isinstance(row.form, dict) else {}
         if not all(matches_filter(form.get(item.field), item) for item in predicates):
             continue
@@ -318,7 +352,7 @@ def _search(
             record_date is None or not bounds.date_from <= record_date <= bounds.date_to
         ):
             continue
-        matches.append(_Match(row, title, record_date, fields))
+        matches.append(_Match(group, title, record_date, fields))
 
     matches.sort(key=lambda match: match.record_date or "", reverse=True)
     return matches
@@ -361,7 +395,9 @@ def achievement_result(
                         "archived" if effective else match.row.Submission.status
                         for match in records
                     ),
-                    source_ids=[match.row.version_id for match in records],
+                    source_ids=[
+                        row.version_id for match in records for row in match.rows
+                    ],
                     links=EvidenceLinks(
                         portrait_url=f"/api/v1/students/{student_id}/portrait"
                     ),
@@ -371,9 +407,9 @@ def achievement_result(
         total = len(matches)
         page = matches[start:end]
 
+    page_rows = [row for match in page for row in match.rows]
     ids = {
-        match.row.Submission.id: tuple(dict.fromkeys(match.row.file_ids or []))
-        for match in page
+        row.Submission.id: tuple(dict.fromkeys(row.file_ids or [])) for row in page_rows
     }
     files = evidence_files(session, ids)
     for match in page:
@@ -402,10 +438,12 @@ def achievement_result(
                     title=match.title,
                     fields=match.fields,
                     date_field=category.date_field,
-                    source_ids=[row.version_id],
+                    source_ids=[source.version_id for source in match.rows],
                     links=links,
                 )
             )
+    for row in page_rows:
+        sub = row.Submission
         sources.append(
             EvidenceSource(
                 source_id=row.version_id,
@@ -424,7 +462,8 @@ def achievement_result(
                 files=[
                     files[sub.id, fid] for fid in ids[sub.id] if (sub.id, fid) in files
                 ],
-                **links.model_dump(),
+                submission_url=f"/api/v1/submissions/{sub.id}",
+                portrait_url=f"/api/v1/students/{sub.student_id}/portrait",
             )
         )
     count = len(matches)
@@ -457,7 +496,12 @@ def achievement_result(
         basis=spec.basis,
         scope_student_count=len(scope),
         scope_recomputed=recomputed,
-        notice=f"按{category.date_label}筛选和排序，按申报记录计数，同一成果的多人申报分别计算。",
+        notice=f"按{category.date_label}筛选和排序。"
+        + (
+            "同一学生的有效归档按成果标识去重，以最近一次归档为准。不同学生分别计数。"
+            if effective
+            else "按每份申报的最新提交版本计数。"
+        ),
     )
     return ResultEnvelope(
         query_run_id=run_id,

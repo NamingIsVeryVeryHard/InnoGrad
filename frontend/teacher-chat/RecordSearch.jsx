@@ -1,16 +1,16 @@
 import React from "react";
 import { useLocalControls } from "./local-controls.js";
-import { formatValue, labelFor } from "./field-labels.js";
+import { resultValue, labelFor } from "./field-labels.js";
 import {
   RecordLink,
   materialNames,
   submissionLabels,
 } from "./ResultBlocks.jsx";
 
-function facet(value) {
+function facet(field, value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)
     ? value.slice(0, 4) + "年"
-    : String(formatValue(value));
+    : String(resultValue(field, value));
 }
 
 export default function RecordSearch({ node, onOpen, context }) {
@@ -24,10 +24,11 @@ export default function RecordSearch({ node, onOpen, context }) {
   const matches = rows.filter(
     (row) =>
       filters.every(
-        (field) => !choices[field] || facet(row[field]) === choices[field],
+        (field) =>
+          !choices[field] || facet(field, row[field]) === choices[field],
       ) &&
       fields.some((field) =>
-        String(formatValue(row[field])).toLowerCase().includes(keyword),
+        String(resultValue(field, row[field])).toLowerCase().includes(keyword),
       ),
   );
   if (sort) {
@@ -64,7 +65,7 @@ export default function RecordSearch({ node, onOpen, context }) {
               }
             >
               <option value="">全部</option>
-              {[...new Set(rows.map((row) => facet(row[field])))].map(
+              {[...new Set(rows.map((row) => facet(field, row[field])))].map(
                 (value) => (
                   <option key={value} value={value}>
                     {value}
@@ -108,7 +109,7 @@ export default function RecordSearch({ node, onOpen, context }) {
               onOpen={onOpen}
               submissionLabel={labels.get(row.submission_id)}
             >
-              {formatValue(row[title])}
+              {resultValue(title, row[title])}
             </RecordLink>
           </strong>
           <div>
@@ -121,7 +122,7 @@ export default function RecordSearch({ node, onOpen, context }) {
                 <span key={field} title={label(field)}>
                   <RecordLink item={row} field={field} onOpen={onOpen}>
                     {typeof row[field] === "number" && label(field) + " "}
-                    {formatValue(row[field])}
+                    {resultValue(field, row[field])}
                   </RecordLink>
                 </span>
               ))}

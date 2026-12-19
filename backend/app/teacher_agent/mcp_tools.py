@@ -333,6 +333,11 @@ def _list_payload(result: ResultEnvelope, base_url: str) -> dict[str, object]:
         row = item.model_dump(exclude={"source_ids", "links", "year"}, exclude_none=True)
         if item.item_kind == "achievement_record":
             row.update(row.pop("fields"))
+        if item.item_kind in ("achievement_record", "paper_record") and len(item.source_ids) > 1:
+            row["related_submissions"] = [
+                sources[source_id].model_dump(include={"submission_id", "version_id", "archive_id"})
+                for source_id in item.source_ids[1:]
+            ]
         row["grade"] = item.year
         row["files"] = [file.model_dump() | {"download_url": base_url + file.download_url}
                         for source_id in item.source_ids for file in sources[source_id].files]

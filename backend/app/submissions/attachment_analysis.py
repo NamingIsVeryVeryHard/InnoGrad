@@ -16,13 +16,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..db import AttachmentAnalysis, File, Submission, User
 from ..harness.contracts import TeacherAgentError
-from ..harness.runtime import run_agent
+from ..harness.runtime import parse_review, run_agent
 from ..materials.parsing import AttachmentText, attachment_text
 from ..model_client.settings import RUNTIME_MODES, runtime_settings
 from .forms import DOI_RE, MAX_COPYRIGHT_HOLDERS, REGISTRATION_NUMBER_RE, VERSION_RE
 
 SuggestedKind = Literal[
     "paper",
+    "patent",
     "competition",
     "software_copyright",
     "research_project",
@@ -34,13 +35,23 @@ ExtractableField = Literal[
     "journal",
     "doi",
     "publication_date",
+    "patent_type",
+    "application_number",
+    "applicant",
+    "inventors",
+    "application_date",
+    "publication_number",
+    "grant_number",
+    "grant_date",
     "competition_name",
     "organizer",
     "award_level",
     "award_date",
+    "team_members",
     "activity_name",
     "location_or_organizer",
     "activity_date",
+    "presentation_title",
     "end_date",
     "software_name",
     "version",
@@ -65,13 +76,13 @@ FieldFormat = Literal[
 ]
 
 
-class Suggestion(BaseModel):
+class Suggestion(BaseModel, strict=True, extra="forbid"):
     field: ExtractableField
     value: str = Field(min_length=1, max_length=1500)
     quote: str = Field(min_length=1, max_length=2000)
 
 
-class ExtractedFields(BaseModel):
+class ExtractedFields(BaseModel, strict=True, extra="forbid"):
     candidates: list[Suggestion] = Field(max_length=12)
 
 
@@ -103,6 +114,17 @@ _REFERENCE_ENTRY_RE = re.compile(
     re.IGNORECASE,
 )
 _KIND_CUES: dict[SuggestedKind, tuple[re.Pattern[str], ...]] = {
+    "patent": (
+        re.compile(
+            r"专利证书|专利申请受理通知书|专利申请公布|专利申请号|专利名称|专利类型"
+        ),
+        re.compile(
+            r"(?:申请号|申请日)[\s\S]{0,500}发明人|发明人[\s\S]{0,500}(?:申请号|申请日)"
+        ),
+        re.compile(
+            r"patent (?:application|certificate|number|publication)", re.IGNORECASE
+        ),
+    ),
     "software_copyright": (
         re.compile(r"计算机软件著作权登记证书|软件著作权登记|软件著作权"),
         re.compile(r"软著登字第|登记号\s*[:：]\s*\d{4}SR\d+", re.IGNORECASE),
@@ -187,11 +209,39 @@ _FIELDS: dict[SuggestedKind, dict[ExtractableField, FieldSpec]] = {
             "date",
         ),
     },
+    "patent": {
+        "title": FieldSpec(
+            r"专利名称|发明名称|实用新型名称|外观设计名称|patent title|title of invention",
+            500,
+        ),
+        "patent_type": FieldSpec(r"专利类型|专利种类|patent type", 100),
+        "application_number": FieldSpec(
+            r"(?:专利)?申请号|application (?:number|no\.?)", 100
+        ),
+        "applicant": FieldSpec(r"(?:专利)?申请人|applicants?", 500),
+        "inventors": FieldSpec(r"发明人(?:名单)?|设计人|inventors?", 200, "names"),
+        "application_date": FieldSpec(
+            r"(?:专利)?申请日(?:期)?|filing date|application date", 10, "date"
+        ),
+        "publication_number": FieldSpec(
+            r"(?:申请)?公[开布]号|publication (?:number|no\.?)", 100
+        ),
+        "publication_date": FieldSpec(
+            r"(?:申请)?公[开布]日(?:期)?|publication date", 10, "date"
+        ),
+        "grant_number": FieldSpec(
+            r"授权(?:公告)?号|专利号|patent number|grant number", 100
+        ),
+        "grant_date": FieldSpec(r"授权(?:公告)?日(?:期)?|grant date", 10, "date"),
+    },
     "competition": {
         "competition_name": FieldSpec(
             r"竞赛名称|赛事名称|比赛名称|大赛名称|competition name"
         ),
         "organizer": FieldSpec(r"主办单位|主办方|主办机构|主办|organizer"),
+        "team_members": FieldSpec(
+            r"团队成员|参赛队员|获奖成员|team members", 200, "names", 100
+        ),
         "award_level": FieldSpec(
             r"获奖等级|获奖级别|获奖奖项|奖项等级|奖项名称|奖项|奖等|award level|prize",
             200,
@@ -203,6 +253,9 @@ _FIELDS: dict[SuggestedKind, dict[ExtractableField, FieldSpec]] = {
         ),
     },
     "exchange": {
+        "presentation_title": FieldSpec(
+            r"(?:报告|海报|墙报)(?:题目|标题)|(?:talk|poster|presentation) title"
+        ),
         "activity_name": FieldSpec(
             r"活动名称|会议名称|学术活动名称|交流活动名称|实践项目名称|activity name|conference name"
         ),
@@ -273,11 +326,17 @@ _FIELDS: dict[SuggestedKind, dict[ExtractableField, FieldSpec]] = {
     },
 }
 _DATE_ORDER_PAIRS: dict[SuggestedKind, tuple[tuple[str, str], ...]] = {
+    "patent": (
+        ("application_date", "publication_date"),
+        ("application_date", "grant_date"),
+    ),
     "exchange": (("activity_date", "end_date"),),
     "research_project": (("project_start_date", "project_end_date"),),
 }
 _INSTRUCTION = """从材料提取以下字段，每项只取原文连续片段，姓名保留原顺序和分隔符，日期保留原文格式。
 只返回 JSON 对象，格式为 {"candidates":[{"field":"字段名","value":"原值","quote":"包含原值的连续原文"}]}。
+title 和 authors 的 quote 保留原文换行，authors 的 quote 引用完整名单并保留机构编号，value 按原序只列姓名。publication_date 只取明确到日的论文发表日期或专利公开日期。
+inventors 和 team_members 只取完整名单，禁止推断本人位次。专利申请、公开、授权的编号与日期分别取对应原文，不得互相代替。
 journal 只取刊名或会议名称，年份、卷期、页码留在 quote 中。doi 只取以 10. 开头的标识符。
 completion_date 只取明确的实际完成或结题日期，禁止用项目起止日期或项目结束日期推断。
 project_start_date 和 project_end_date 只取明确的项目立项、起止或结束日期，不要与阶段完成日期混淆。
@@ -320,6 +379,7 @@ _MAX_YEAR = 2100
 def _parse_kind(kind: str) -> SuggestedKind | None:
     if kind in (
         "paper",
+        "patent",
         "competition",
         "software_copyright",
         "research_project",
@@ -393,12 +453,12 @@ def _comparable_value(field: str, value: str) -> str:
 
 def _front_segments(
     blocks: list[AttachmentText],
-) -> list[tuple[AttachmentText, list[str]]]:
-    segments: list[tuple[AttachmentText, list[str]]] = []
+) -> list[tuple[AttachmentText, str]]:
+    segments: list[tuple[AttachmentText, str]] = []
     for block in blocks[:40]:
         kept: list[str] = []
         hit_references = False
-        for line in block.text[:12000].splitlines():
+        for line in block.text[:12000].splitlines(keepends=True):
             if _REFERENCE_HEADING_RE.match(line):
                 hit_references = True
                 break
@@ -406,7 +466,7 @@ def _front_segments(
                 break
             kept.append(line)
         if kept:
-            segments.append((block, kept))
+            segments.append((block, "".join(kept).rstrip("\r\n")))
         if hit_references:
             break
     return segments
@@ -454,6 +514,74 @@ def _has_actual_completion_evidence(block_text: str, quote: str, value: str) -> 
             ):
                 return True
     return False
+
+
+def _numbered_authors(names: list[str]) -> list[str] | None:
+    # Native PDF extraction may flatten superscripts to ordinary digits.
+    if len(names) < 2:
+        return None
+    superscripts = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+    result: list[str] = []
+    for index, name in enumerate(names, 1):
+        marker = str(index)
+        if not name.endswith((marker, marker.translate(superscripts))):
+            return None
+        bare = name[: -len(marker)].rstrip()
+        if not bare or not bare[-1].isalpha() or any(c.isdigit() for c in bare):
+            return None
+        result.append(bare)
+    return result
+
+
+_NAME_SEPARATORS = (",", "，", "、", ";", "；")
+
+
+def _model_evidence(
+    item: Suggestion, spec: FieldSpec, visible_prefix: str, full_block_text: str
+) -> tuple[str, str] | None:
+    value = item.value.strip()
+    quote = item.quote
+    if not value or not quote.strip():
+        return None
+    if item.field in ("title", "authors", "inventors", "team_members"):
+        pattern = r"\s+".join(re.escape(word) for word in quote.split())
+        match = re.search(pattern, visible_prefix)
+        if match is None or len(match[0]) > 2000:
+            return None
+        quote = match[0]
+        if item.field == "title":
+            title = " ".join(value.split())
+            return (title, quote) if title in " ".join(quote.split()) else None
+
+        before, after = visible_prefix[: match.start()], full_block_text[match.end() :]
+        if (
+            before.rsplit("\n", 1)[-1].strip()
+            or after.split("\n", 1)[0].strip()
+            or before.rstrip().endswith(_NAME_SEPARATORS)
+        ):
+            return None
+        byline = re.sub(
+            rf"^(?:{spec.labels})\s*[:：]\s*",
+            "",
+            quote,
+            flags=re.IGNORECASE,
+        )
+        names = _split_names(value)
+        originals = _split_names(byline)
+        if byline.endswith(_NAME_SEPARATORS):
+            return None
+        numbered = _numbered_authors(originals) if item.field == "authors" else None
+        if names != originals and names != numbered:
+            return None
+        return "\n".join(numbered or originals), quote
+
+    if value not in quote or quote not in visible_prefix:
+        return None
+    if item.field == "completion_date" and not _has_actual_completion_evidence(
+        visible_prefix, quote, value
+    ):
+        return None
+    return value, quote
 
 
 def _block_text(block: AttachmentText | Mapping[str, object]) -> str:
@@ -515,7 +643,7 @@ def attachment_candidates(
     segments = _front_segments(blocks)
 
     def add(
-        field: ExtractableField | Literal["author_order"],
+        field: ExtractableField | Literal["author_order", "inventor_order"],
         value: str,
         quote: str,
         block: AttachmentText,
@@ -523,16 +651,24 @@ def attachment_candidates(
         spec: FieldSpec | None,
         explicit: bool,
     ) -> None:
+        if field == "doi" and block.page_number not in (None, 1):
+            return
         cleaned = value.strip()
         if spec is not None:
-            if cleaned not in quote:
-                return
             if spec.format == "doi":
                 cleaned = _normalize_doi(cleaned) or ""
             elif spec.format == "date":
                 cleaned = _normalize_date(cleaned) or ""
             elif spec.format == "names":
-                cleaned = "\n".join(_split_names(cleaned))
+                names = _split_names(cleaned)
+                if (
+                    field == "authors"
+                    and explicit
+                    and any(c.isdigit() for c in cleaned)
+                ):
+                    explicit = False
+                    names = _numbered_authors(names) or names
+                cleaned = "\n".join(names)
         if (field, cleaned) in seen or not cleaned or len(cleaned) > 1500:
             return
         seen.add((field, cleaned))
@@ -552,11 +688,11 @@ def attachment_candidates(
                 "auto_fill": can_auto_fill,
             }
         )
-        if field == "authors" and student:
+        if field in ("authors", "inventors") and student:
             names = _split_names(cleaned)
             if names.count(student) == 1:
                 add(
-                    "author_order",
+                    "author_order" if field == "authors" else "inventor_order",
                     str(names.index(student) + 1),
                     quote,
                     block,
@@ -565,13 +701,19 @@ def attachment_candidates(
                 )
 
     # Explicit labels remain usable offline and when the model cannot extract a field.
-    for block, lines in segments:
-        for line in lines:
+    for block, source in segments:
+        remainder = block.text[len(source) :].split("\n", 1)[0].strip()
+        for line in source.splitlines():
             for field, spec in specs.items():
                 match = re.fullmatch(
                     rf"\s*(?:{spec.labels})\s*[:：]\s*(.+)", line, re.IGNORECASE
                 )
                 if match:
+                    if field in ("authors", "inventors", "team_members") and (
+                        line.rstrip().endswith(_NAME_SEPARATORS)
+                        or (remainder and source.endswith(line))
+                    ):
+                        continue
                     add(
                         field,
                         match[1].strip(),
@@ -580,7 +722,7 @@ def attachment_candidates(
                         spec=spec,
                         explicit=True,
                     )
-    text = "\n".join("\n".join(lines) for _, lines in segments)[:16000]
+    text = "\n".join(source for _, source in segments)[:16000]
     if (
         use_agent
         and text
@@ -592,42 +734,37 @@ def attachment_candidates(
             response = run_agent(
                 runtime_settings(),
                 system_prompt=_INSTRUCTION
-                + "\n".join(f"{key}: {spec.labels}" for key, spec in specs.items()),
+                + "\n".join(f"{key}: {spec.labels}" for key, spec in specs.items())
+                + (
+                    "\n作者必须以标题下方署名行的连续原文为 quote，逐字保留姓名尾部编号、逗号及换行，"
+                    "不用参考文献格式或机构地址。value 按原序用逗号分隔。"
+                    if parsed_kind == "paper"
+                    else ""
+                ),
                 prompt=json.dumps({"text": text}, ensure_ascii=False),
                 timeout_seconds=60,
             )
-            fields = ExtractedFields.model_validate_json(response)
-        except (TeacherAgentError, ValueError, OSError):
+            fields = ExtractedFields.model_validate(parse_review(response))
+        except (TeacherAgentError, ValueError, OSError, RecursionError) as exc:
             logging.getLogger(__name__).warning(
-                "Attachment metadata extraction unavailable"
+                "Attachment metadata extraction unavailable: %s", type(exc).__name__
             )
         if fields is not None:
             for item in fields.candidates:
                 spec = specs.get(item.field)
-                if (
-                    spec is None
-                    or item.value not in item.quote
-                    or item.quote not in text
-                ):
+                if spec is None:
                     continue
-                for block, lines in segments:
-                    block_text = "\n".join(lines)
-                    if item.quote in block_text:
-                        if (
-                            item.field == "completion_date"
-                            and not _has_actual_completion_evidence(
-                                block_text, item.quote, item.value.strip()
-                            )
-                        ):
-                            continue
-                        add(
-                            item.field,
-                            item.value.strip(),
-                            item.quote,
-                            block,
-                            spec=spec,
-                            explicit=False,
-                        )
+                remaining = len(text)
+                for block, source in segments:
+                    if remaining <= 0:
+                        break
+                    evidence = _model_evidence(
+                        item, spec, source[:remaining], block.text
+                    )
+                    remaining -= len(source) + 1
+                    if evidence is not None:
+                        value, quote = evidence
+                        add(item.field, value, quote, block, spec=spec, explicit=False)
                         break
 
     distinct_by_field: dict[str, set[str]] = {}
@@ -699,8 +836,13 @@ def run_analysis(
             error = "未能识别文字，请重新上传清晰的原件。"
         else:
             candidates = attachment_candidates(kind, blocks, student, use_agent)
-    except Exception:
-        logging.getLogger(__name__).exception("Could not parse attachment %s", file_id)
+    except Exception as exc:
+        logging.getLogger(__name__).exception(
+            "Could not parse attachment %s: %s",
+            file_id,
+            type(exc).__name__,
+            exc_info=False,
+        )
         error = "无法读取附件，请检查文件是否完整或加密后重新上传。"
     with factory.begin() as session:
         session.execute(
