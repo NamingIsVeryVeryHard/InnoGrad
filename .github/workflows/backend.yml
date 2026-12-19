@@ -31,7 +31,14 @@ jobs:
         env:
           PYTHON_CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          BOOTSTRAP_BASE=43d01d5d38c822992c630dff21de96d944b70cce
           if [[ "$PYTHON_CHECK_BASE" == 0000000000000000000000000000000000000000 ]]; then
             export PYTHON_CHECK_BASE=HEAD^
+          fi
+          git rev-parse --verify --end-of-options "${PYTHON_CHECK_BASE}^{commit}" >/dev/null
+          if ! git cat-file -e "${PYTHON_CHECK_BASE}:backend/check_python.py" 2>/dev/null \
+            && git merge-base --is-ancestor "$PYTHON_CHECK_BASE" "$BOOTSTRAP_BASE" 2>/dev/null \
+            && git merge-base --is-ancestor "$BOOTSTRAP_BASE" HEAD 2>/dev/null; then
+            export PYTHON_CHECK_BASE="$BOOTSTRAP_BASE"
           fi
           uv run --locked python verify_local.py --python

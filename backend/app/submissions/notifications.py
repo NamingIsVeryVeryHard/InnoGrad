@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Literal, TypedDict, cast
+from typing import Literal, cast
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
+from typing_extensions import TypedDict
 
 from ..db import ReviewNotification, Submission, User, Version, now, uid
 from .forms import ACHIEVEMENT_KINDS, submission_display_title
