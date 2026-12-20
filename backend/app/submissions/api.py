@@ -781,7 +781,7 @@ def ai_capabilities(user=Depends(authenticated)):
             "workflow": os.getenv("REVIEW_WORKFLOW", "agent"),
             "mode": "configuration_error",
             "model_configured": False,
-            "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+            "automatic_approval": os.getenv("REVIEW_WORKFLOW", "agent") == "agent",
             "ocr_configured": ocr_available(),
         }
     return {
@@ -789,7 +789,7 @@ def ai_capabilities(user=Depends(authenticated)):
         "mode": config["mode"],
         "model_configured": config["mode"] in SEMANTIC_REVIEW_MODES
         and bool(config.get("base_url")),
-        "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+        "automatic_approval": os.getenv("REVIEW_WORKFLOW", "agent") == "agent",
         "ocr_configured": ocr_available(),
     }
 

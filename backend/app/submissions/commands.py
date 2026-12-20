@@ -756,7 +756,7 @@ def reviewer_submission(session, actor, submission_id):
         actor.role == "teacher"
         and sub.reviewer_id == actor.id
         or actor.role == "manager"
-        and os.getenv("REVIEW_WORKFLOW") == "agent"
+        and os.getenv("REVIEW_WORKFLOW", "agent") == "agent"
     ):
         raise CommandError(403, "没有本次复核权限")
     return sub

@@ -178,7 +178,7 @@ def status(user=Depends(authenticated), session=Depends(get_session)):
         "worker_last_seen": pulse.last_seen if pulse else None,
         "storage": "server",
         "max_upload_mb": 50,
-        "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+        "automatic_approval": os.getenv("REVIEW_WORKFLOW", "agent") == "agent",
         "version": "0.3.0",
     }
 
@@ -189,7 +189,7 @@ def health(session=Depends(get_session)):
     return {
         "status": "ok",
         "ai_mode": os.getenv("AI_MODE", "pi"),
-        "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
+        "automatic_approval": os.getenv("REVIEW_WORKFLOW", "agent") == "agent",
         "environment": "development",
     }
 
