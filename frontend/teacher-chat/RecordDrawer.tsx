@@ -379,7 +379,7 @@ export function RecordDrawer({
   initial: Target;
   api: TeacherApi;
   onClose: () => void;
-  onNavigate: (type: Target["type"], id: string) => void;
+  onNavigate: (type: Target["type"], id: string, versionId?: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [target, open] = useState(initial);
@@ -433,7 +433,11 @@ export function RecordDrawer({
           className="agent-link"
           onClick={() => {
             onClose();
-            onNavigate(target.type, target.id);
+            onNavigate(
+              target.type,
+              target.id,
+              target.type === "submission" ? target.versionId : undefined,
+            );
           }}
         >
           {student ? "打开完整画像" : "打开材料页面"}

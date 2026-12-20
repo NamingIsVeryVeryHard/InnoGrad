@@ -4777,6 +4777,24 @@ test("A2UI opens materials with the scholarship application ID", async (t) => {
       },
     }),
   );
+  await page.route("**/api/v1/submissions/sub-1/assessment", (route) =>
+    route.fulfill({
+      json: {
+        version_id: "v-1",
+        publication_status: "published",
+        history: [],
+        result: { total: 82, scores: {} },
+        current_review: { conclusion: "approved" },
+        agent: { status: "succeeded" },
+      },
+    }),
+  );
+  await page.route("**/api/v1/assessments/schema", (route) =>
+    route.fulfill({ json: { scholarship_fields: [] } }),
+  );
+  await page.route("**/api/v1/submissions/sub-1/assessment/appeal", (route) =>
+    route.fulfill({ json: { version_id: "v-1", appeals: [] } }),
+  );
   await sendQuestion("列出奖学金申请");
   const table = panel.locator(".teacher-view table");
   await table
@@ -4790,6 +4808,11 @@ test("A2UI opens materials with the scholarship application ID", async (t) => {
   assert.match(await drawer.innerText(), /历史提交/);
   assert.match(await drawer.innerText(), /与原件相符/);
   assert.doesNotMatch(await drawer.innerText(), /新版|其他版本/);
+  await drawer.getByRole("button", { name: "打开材料页面" }).click();
+  const opened = page.locator("#dialog");
+  await opened.waitFor();
+  assert.match(await opened.innerText(), /学业奖学金申请|获奖证书/);
+  assert.doesNotMatch(await opened.innerText(), /新版标题|新版证书/);
   assert.deepEqual(errors, []);
 });
 

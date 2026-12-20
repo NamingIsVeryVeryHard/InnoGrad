@@ -858,12 +858,30 @@ function parseReferenceOptions(payload, fallbackIds) {
       date: typeof row.date === "string" ? row.date : "",
     });
   }
-  const rawSelected = Array.isArray(payload?.selected_ids)
-    ? payload.selected_ids
-    : fallbackIds;
+  const rawSelected = [
+    ...(Array.isArray(payload?.selected_ids) ? payload.selected_ids : []),
+    ...fallbackIds,
+  ];
   const selectedIds = new Set(
     rawSelected.filter((sid) => typeof sid === "string" && sid.length > 0),
   );
+  for (const submissionId of fallbackIds) {
+    if (
+      typeof submissionId === "string" &&
+      submissionId &&
+      !eligible.some((row) => row.submission_id === submissionId)
+    ) {
+      eligible.push({
+        submission_id: submissionId,
+        kind: "",
+        title: "历史引用（当前不在自动匹配列表）",
+        version_id: "",
+        version_number: null,
+        date: "",
+        legacy: true,
+      });
+    }
+  }
   const correctionsCount = Array.isArray(payload?.corrections)
     ? payload.corrections.length
     : 0;
@@ -875,7 +893,10 @@ function parseReferenceOptions(payload, fallbackIds) {
     correctionsCount,
   };
 }
-async function openRecord(id, { silent = false, force = false } = {}) {
+async function openRecord(
+  id,
+  { silent = false, force = false, versionId = "" } = {},
+) {
   if (silent && selected === id && isEditingDetail()) return;
   const seq = ++openSeq;
   openAbort?.abort();
@@ -895,6 +916,12 @@ async function openRecord(id, { silent = false, force = false } = {}) {
     throw e;
   }
   if (isStale()) return;
+  if (versionId && versionId !== r.current_version_id) {
+    location.assign(
+      `/prototype/?record=${encodeURIComponent(id)}&version=${encodeURIComponent(versionId)}#archives`,
+    );
+    return;
+  }
   const editable =
     me.id === r.student_id &&
     !r.annual_review &&
@@ -1263,7 +1290,11 @@ async function openRecord(id, { silent = false, force = false } = {}) {
                 rowLabel.append(
                   checkbox,
                   document.createTextNode(
-                    meta.length ? `${title}（${meta.join(" · ")}）` : title,
+                    item.legacy
+                      ? title
+                      : meta.length
+                        ? title + "（" + meta.join(" · ") + "）"
+                        : title,
                   ),
                 );
                 return rowLabel;
@@ -1522,10 +1553,14 @@ async function openRecord(id, { silent = false, force = false } = {}) {
 }
 window.addEventListener("innograd:open-submission", (event) => {
   const submissionId = event.detail?.submissionId;
+  const versionId = event.detail?.versionId || "";
   if (!/^[A-Za-z0-9-]+$/.test(submissionId || "")) return;
   guard(async () => {
     draftDirty = false;
-    await openRecord(submissionId, { force: true });
+    await openRecord(submissionId, {
+      force: true,
+      versionId: /^[A-Za-z0-9-]+$/.test(versionId) ? versionId : "",
+    });
     $("detail").scrollIntoView({ block: "start" });
   });
 });

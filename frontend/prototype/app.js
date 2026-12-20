@@ -1938,8 +1938,10 @@ function normalizePreview(row) {
     versionNumber: row.version_number,
   };
 }
-function normalize(r) {
-  const v = r.versions.at(-1),
+function normalize(r, versionId = "") {
+  const v =
+      (versionId && r.versions.find((item) => item.id === versionId)) ||
+      r.versions.at(-1),
     editable =
       me.id === r.student_id && ["draft", "returned"].includes(r.status),
     form = editable
@@ -2338,6 +2340,7 @@ async function openInitialPage() {
   }
   await refresh();
   const id = url.searchParams.get("record");
+  const versionId = url.searchParams.get("version") || "";
   if (
     /^[A-Za-z0-9-]+$/.test(id || "") &&
     (page === "tasks" ||
@@ -2355,9 +2358,10 @@ async function openInitialPage() {
     const edit = page === "tasks" && url.searchParams.get("edit") === "1";
     url.searchParams.delete("record");
     url.searchParams.delete("edit");
+    url.searchParams.delete("version");
     history.replaceState(null, "", url);
     if (edit) await editRecord({ id });
-    else await showRecord({ id });
+    else await showRecord({ id }, { versionId });
   }
 }
 function loginView() {
@@ -2543,7 +2547,10 @@ async function showReferenceSource(submissionId, versionId) {
   );
   detailFiles = versionFiles;
 }
-async function showRecord(record, { silent = false, submitted = null } = {}) {
+async function showRecord(
+  record,
+  { silent = false, submitted = null, versionId = "" } = {},
+) {
   const submitInfo = record?.submitted || submitted;
   const seq = ++recordSeq;
   const sessionUser = me;
@@ -2564,7 +2571,7 @@ async function showRecord(record, { silent = false, submitted = null } = {}) {
   capabilities = currentCapabilities;
   people = currentPeople;
   if (isAssessment(raw.kind)) return openAssessment(raw, assessmentContext());
-  const r = normalize(raw),
+  const r = normalize(raw, versionId),
     mine = me.id === raw.student_id,
     editable =
       mine && !raw.annual_review && ["draft", "returned"].includes(raw.status),
@@ -2686,8 +2693,9 @@ async function showRecord(record, { silent = false, submitted = null } = {}) {
 }
 window.addEventListener("innograd:open-submission", (event) => {
   const submissionId = event.detail?.submissionId;
+  const versionId = event.detail?.versionId || "";
   if (!/^[A-Za-z0-9-]+$/.test(submissionId || "")) return;
-  showRecord({ id: submissionId }).catch(showError);
+  showRecord({ id: submissionId }, { versionId }).catch(showError);
 });
 window.addEventListener("innograd:open-portrait", (event) => {
   const studentId = event.detail?.studentId;

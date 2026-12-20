@@ -29,12 +29,12 @@ import AssistantPanel, {
 } from "./AssistantPanel.jsx";
 import TurnRuntime, { previewResults } from "./TurnRuntime.jsx";
 
-function navigateToRecord(type, id) {
+function navigateToRecord(type, id, versionId) {
   if (typeof id !== "string" || !/^[A-Za-z0-9-]+$/.test(id)) return;
   if (type === "submission") {
     window.dispatchEvent(
       new CustomEvent("innograd:open-submission", {
-        detail: { submissionId: id },
+        detail: { submissionId: id, versionId },
       }),
     );
   } else if (type === "portrait") {

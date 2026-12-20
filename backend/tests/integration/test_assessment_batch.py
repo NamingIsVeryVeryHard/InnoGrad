@@ -455,6 +455,53 @@ def test_published_task_rejects_first_draft_after_deadline(
     assert "成绩已发布" in response.text
 
 
+def test_ready_to_publish_task_rejects_new_and_existing_draft_edits(
+    app_env: AppEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients = app_env[1]
+    task = assessments.make_task(
+        app_env,
+        "scholarship",
+        review_deadline="2099-12-31T16:00:00Z",
+    )
+    student = clients["student1"]
+    monkeypatch.setattr("app.db.now", lambda: "2099-12-31T15:59:59+00:00")
+    created = post_json(
+        student,
+        "/api/v1/submissions",
+        {"kind": "scholarship", "task_id": task},
+    )
+    assert created.status_code == 201, created.text
+    path = "/api/v1/submissions/" + created.json()["id"]
+    draft = {
+        "form": assessments.scholarship(),
+        "expected_lock_version": 0,
+    }
+    saved = student.patch(path + "/draft", json=draft)
+    assert saved.status_code == 200, saved.text
+
+    monkeypatch.setattr("app.db.now", lambda: "2099-12-31T16:00:00+00:00")
+    late_create = post_json(
+        clients["student2"],
+        "/api/v1/submissions",
+        {"kind": "scholarship", "task_id": task},
+    )
+    assert late_create.status_code == 409
+    assert "核对期已结束" in late_create.text
+    late_draft = student.patch(
+        path + "/draft",
+        json={**draft, "expected_lock_version": saved.json()["lock_version"]},
+    )
+    assert late_draft.status_code == 409
+    assert "核对期已结束" in late_draft.text
+    upload = student.post(
+        path + "/files",
+        files={"file": ("proof.pdf", b"%PDF-1.7")},
+    )
+    assert upload.status_code == 409
+    assert "核对期已结束" in upload.text
+
+
 @pytest.mark.parametrize("with_reference_defaults", [False, True])
 def test_creation_replays_existing_task_receipts(
     app_env: AppEnv, with_reference_defaults: bool

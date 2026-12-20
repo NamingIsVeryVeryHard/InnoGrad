@@ -977,7 +977,7 @@ const achievementKey = (name) =>
     .replace(/[^\p{L}\p{N}]/gu, "");
 
 function scholarshipSelection(root, draft) {
-  const savedIds = new Set(draft.reference_ids);
+  const savedIds = new Set(draft.reference_ids || []);
   const linked = new Map();
   const editedCounts = new Set();
   const notice = root.querySelector("#assessment-prefill");
@@ -1478,6 +1478,7 @@ async function loadAppeals(submissionId, c) {
     return {
       ok: true,
       version_id: res?.version_id || null,
+      can_appeal: Boolean(res?.can_appeal),
       can_resolve: Boolean(res?.can_resolve),
       appeals: Array.isArray(res?.appeals) ? res.appeals : [],
       error: null,
@@ -1487,6 +1488,7 @@ async function loadAppeals(submissionId, c) {
       return {
         ok: true,
         version_id: null,
+        can_appeal: false,
         can_resolve: false,
         appeals: [],
         error: null,
@@ -1495,6 +1497,7 @@ async function loadAppeals(submissionId, c) {
     return {
       ok: false,
       version_id: null,
+      can_appeal: false,
       can_resolve: false,
       appeals: [],
       error: err?.message || "无法加载历史复核记录",
@@ -1676,7 +1679,8 @@ export async function openAssessment(raw, c) {
     data.review_reasons,
     agentInProgress,
   );
-  const showAppealSection = appealData.error || appealData.appeals.length;
+  const showAppealSection =
+    appealData.error || appealData.appeals.length || appealData.can_appeal;
   const decisionJump = canReview
     ? { target: "#assessment-confirm", label: "前往教师核定", primary: true }
     : canResolve && pendingAppeal
@@ -1716,6 +1720,13 @@ export async function openAssessment(raw, c) {
           versionNumbers,
           effectiveAppealVersionId,
         )}
+        ${
+          owner && appealData.can_appeal
+            ? '<form id="assessment-appeal-form" class="assessment-appeal-form"><h4>提交成绩申诉</h4><p class="muted">请说明需要复核的评分或材料依据，教师会在发布前处理申诉。</p><div class="form-grid">' +
+              area("申诉理由", "reason", "", true) +
+              '</div><div class="actions"><button type="submit" class="btn primary">提交申诉</button></div></form>'
+            : ""
+        }
         ${
           canResolve && pendingAppeal
             ? `<form id="assessment-appeal-resolve" class="assessment-appeal-form">
@@ -2029,6 +2040,37 @@ export async function openAssessment(raw, c) {
             .forEach((b) => (b.disabled = false));
           syncResolveMode();
         }
+      }
+    };
+  }
+  const appealForm = dialog.querySelector("#assessment-appeal-form");
+  if (appealForm) {
+    appealForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const submitButton = appealForm.querySelector("button[type=submit]");
+      const reason = String(
+        new FormData(appealForm).get("reason") || "",
+      ).trim();
+      if (!reason) return c.toast("请填写申诉理由");
+      submitButton.disabled = true;
+      try {
+        await c.post(
+          "/submissions/" + encodeURIComponent(raw.id) + "/assessment/appeal",
+          {
+            version_id:
+              appealData.version_id ||
+              data.version_id ||
+              raw.current_version_id,
+            expected_lock_version: raw.lock_version,
+            reason,
+          },
+        );
+        await c.refresh();
+        await c.showRecord({ id: raw.id });
+        c.toast("申诉已提交");
+      } catch (err) {
+        c.toast(err.message);
+        if (submitButton.isConnected) submitButton.disabled = false;
       }
     };
   }

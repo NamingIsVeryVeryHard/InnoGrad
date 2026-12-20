@@ -181,12 +181,20 @@ def lock_assessment_task(session: Session, task_id: str) -> Task:
     return task
 
 
-def editable_assessment_task(session: Session, sub: Submission) -> Task:
+def editable_assessment_task(
+    session: Session, sub: Submission, *, allow_review: bool = False
+) -> Task:
     if not sub.task_id:
         raise CommandError(404, "评审任务不存在")
     task = lock_assessment_task(session, sub.task_id)
     if task.published_at:
         raise CommandError(409, "成绩已发布，不能再修改")
+    if (
+        task.assessment_status == "ready_to_publish"
+        and sub.status != "returned"
+        and not allow_review
+    ):
+        raise CommandError(409, "核对期已结束")
     return task
 
 
@@ -771,7 +779,7 @@ def confirm_assessment(
     session: Session, actor: User, submission_id: str, body: "ConfirmInput"
 ) -> dict[str, Any]:
     sub = assessment_reviewer(session, actor, submission_id)
-    editable_assessment_task(session, sub)
+    editable_assessment_task(session, sub, allow_review=True)
     if sub.current_version_id != body.version_id or sub.status != "pending_review":
         raise CommandError(409, "版本已变化或已处理，请刷新")
     version = session.get(Version, body.version_id)

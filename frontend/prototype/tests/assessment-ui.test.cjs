@@ -201,3 +201,58 @@ test("评审详情保留原文和附件页码，隐藏片段编号和内部标�
   assert.match(text, /研究 V2/);
   assert.doesNotMatch(text, /f3a015dd|internal_v1|R0001|B0002|future_status/);
 });
+
+test("学生在成绩发布前可以看到并提交成绩申诉入口", async () => {
+  const { openAssessment } = await import("../assessment-ui.js");
+  const raw = {
+    id: "submission",
+    kind: "scholarship",
+    status: "approved",
+    student_id: "student",
+    lock_version: 3,
+    current_version_id: "version",
+    versions: [
+      {
+        id: "version",
+        number: 1,
+        snapshot: { file_ids: [], form: { title: "奖学金申报" } },
+      },
+    ],
+    files: [],
+  };
+  const data = {
+    version_id: "version",
+    publication_status: "reviewing",
+    history: [],
+    result: { total: 80, scores: {} },
+    current_review: { conclusion: "approved" },
+    can_correct: false,
+    can_review: false,
+    agent: { status: "succeeded" },
+  };
+  const rendered = new Error("modal rendered");
+  let html = "";
+  await assert.rejects(
+    openAssessment(raw, {
+      role: "student",
+      me: { id: "student" },
+      api: async (path) => {
+        if (path.endsWith("/assessment/appeal")) {
+          return { version_id: "version", can_appeal: true, appeals: [] };
+        }
+        if (path.endsWith("/assessment")) return data;
+        if (path.endsWith("/assessments/schema")) {
+          return { scholarship_fields: [] };
+        }
+        return {};
+      },
+      modal: (_, body) => {
+        html = body;
+        throw rendered;
+      },
+    }),
+    rendered,
+  );
+  assert.match(html, /assessment-appeal-form/);
+  assert.match(html, /提交成绩申诉/);
+});

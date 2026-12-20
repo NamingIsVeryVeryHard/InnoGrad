@@ -320,29 +320,22 @@ for (const width of [1440, 390])
       );
       await confirm.waitFor({ state: "hidden" });
 
-      // Seed an unresolved record from the previous workflow before publication.
+      // Submit an unresolved appeal from the student workflow before publication.
       const appeal = "请核实论文归档记录。";
       const reply = "已核对归档记录，维持核定分数。";
       const endpoint = `/submissions/${flaggedId}/assessment/appeal`;
-      const { csrf_token } = await (
-        await flagged.request.get(origin + "/api/v1/me")
-      ).json();
-      const { version_id, expected_lock_version } = await (
-        await flagged.request.get(
-          origin + `/api/v1/submissions/${flaggedId}/assessment`,
-        )
-      ).json();
-      const pending = await flagged.request.post(
-        origin + "/api/v1" + endpoint,
-        {
-          headers: {
-            "X-CSRF-Token": csrf_token,
-            "Idempotency-Key": `legacy-${flaggedId}`,
-          },
-          data: { reason: appeal, version_id, expected_lock_version },
-        },
+      const studentResults = await openResults(flagged, task);
+      await studentResults.locator(record(flaggedId)).click();
+      const appealForm = flagged.locator("#assessment-appeal-form");
+      await appealForm.waitFor();
+      await appealForm.locator("[name=reason]").fill(appeal);
+      await expectResponse(
+        flagged,
+        endpoint,
+        "POST",
+        () => appealForm.getByRole("button", { name: "提交申诉" }).click(),
+        200,
       );
-      assert.equal(pending.status(), 200, await pending.text());
       await openResults(teacher, task);
       await flaggedRow.locator(record(flaggedId)).click();
       await results.getByText(appeal, { exact: false }).first().waitFor();
