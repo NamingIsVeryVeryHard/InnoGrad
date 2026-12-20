@@ -17,7 +17,7 @@
 在仓库根目录运行以下命令。规则模式不需要模型密钥。该配置无法验证真实模型的审核质量。
 
 ```bash
-export AI_MODE=rules REVIEW_WORKFLOW=manual TEACHER_AGENT_MODE=rules
+export AI_MODE=pi REVIEW_WORKFLOW=agent
 bash code/start.sh --setup
 ```
 

@@ -83,7 +83,7 @@ flowchart TB
 
 ### 审核任务按材料类别分流
 
-默认 `REVIEW_WORKFLOW=manual`，由人工决定是否通过。启用 `agent` 后，普通成果、年度报告和评分任务各有独立的处理条件。
+默认 `REVIEW_WORKFLOW=agent`，普通成果先经过 Agent 报告，再按有效报告决定是否自动通过。需要人工复核基线时显式设置 `REVIEW_WORKFLOW=manual`。
 
 | 材料 | 自动处理范围 | 人工处理条件 |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ flowchart TB
 
 | 调用方 | 配置与行为 |
 | --- | --- |
-| 提交审核 | `AI_MODE` 默认 `rules`，执行本地规则。`chat` 使用兼容 Chat Completions 的接口，`agent` 调用独立审核服务，`innoagent` 使用原生客户端。年度报告启用 Agent 工作流却没有可用语义服务时，提交仍会保存，作业记录配置问题。 |
+| 提交审核 | `AI_MODE` 默认 `pi`，通过原生 Pi runtime 审核。`dsh` 使用 DSH ACP，`chat` 使用兼容 Chat Completions 的接口，`agent` 仅用于连接独立的 `/review` 审核服务，`rules` 仅作为显式本地控制组。年度报告启用 Agent 工作流却没有可用语义服务时，提交仍会保存，作业记录配置问题。 |
 | 教师对话 | `TEACHER_AGENT_MODE` 默认 `innoagent`，也支持 `chat` 和 `rules`。原生模式需要独立服务地址与授权目录，同一进程对该地址串行请求。`chat` 默认允许 4 个并发请求。两种外部模式的默认排队超时均为 5 秒。 |
 | PDF 试算 | `MATERIAL_MODEL_BASE_URL`、`MATERIAL_MODEL_NAME` 和 `MATERIAL_MODEL_API_KEY` 指定材料整理服务。模型返回事实与引文，后端按六维规则试算。 |
 

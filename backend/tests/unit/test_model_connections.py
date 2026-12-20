@@ -32,6 +32,19 @@ def runtime_mode(
     return mode
 
 
+def test_default_review_mode_uses_pi_and_agent_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AI_MODE", raising=False)
+    monkeypatch.delenv("REVIEW_WORKFLOW", raising=False)
+    monkeypatch.setenv("AI_BASE_URL", "https://pi.test")
+    monkeypatch.setenv("AI_MODEL", "pi-model")
+    monkeypatch.setenv("AI_API_KEY", "pi-key")
+
+    config = job_config()
+
+    assert config["mode"] == "pi"
+    assert config["workflow"] == "agent"
+
+
 @pytest.mark.parametrize("assessment_key", ["assessment-key", None])
 def test_review_and_assessment_use_separate_connections(
     monkeypatch: pytest.MonkeyPatch, runtime_mode: str, assessment_key: str | None

@@ -338,7 +338,7 @@ python -m app.worker
 
 ## 10. Agent 与环境配置
 
-API 和 Worker 读取 `backend/.env`。默认配置为 `AI_MODE=rules` 和 `REVIEW_WORKFLOW=manual`。参阅[配置模板](backend/.env.example)和[接入步骤](docs/Agent接入与联调.md)。
+API 和 Worker 读取 `backend/.env`。默认审核配置为 `AI_MODE=pi` 和 `REVIEW_WORKFLOW=agent`。需要 DSH 原生运行时时显式设置 `AI_MODE=dsh`。参阅[配置模板](backend/.env.example)和[接入步骤](docs/Agent接入与联调.md)。
 
 | 配置项 | 用途 |
 | --- | --- |

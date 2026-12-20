@@ -188,7 +188,7 @@ def health(session=Depends(get_session)):
     session.execute(select(1))
     return {
         "status": "ok",
-        "ai_mode": os.getenv("AI_MODE", "rules"),
+        "ai_mode": os.getenv("AI_MODE", "pi"),
         "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
         "environment": "development",
     }

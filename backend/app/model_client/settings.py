@@ -38,7 +38,7 @@ RUNTIME_MODES = ("pi", "dsh")
 
 
 def runtime_settings() -> RuntimeSettings:
-    mode = os.getenv("AI_MODE", "")
+    mode = os.getenv("AI_MODE", "pi")
     if mode not in RUNTIME_MODES:
         raise ValueError("请在部署前设置 AI_MODE=pi 或 dsh")
     allow_http = os.getenv("AI_ALLOW_INTERNAL_HTTP") == "1"
@@ -60,7 +60,7 @@ def load_model_settings(env_file=None):
     env_file = Path(env_file or Path(__file__).resolve().parents[2] / ".env")
     load_dotenv(env_file)
     source = os.getenv("AI_CONFIG_FILE", "")
-    if source and os.getenv("AI_MODE", "rules") != "rules":
+    if source and os.getenv("AI_MODE", "pi") != "rules":
         path = Path(source)
         if not path.is_absolute():
             path = env_file.parent / path

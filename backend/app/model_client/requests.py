@@ -21,7 +21,7 @@ REVIEW_MODES = ("rules", *SEMANTIC_REVIEW_MODES)
 
 
 def job_config(*, ordinary: bool = True) -> dict[str, Any]:
-    mode = os.getenv("AI_MODE", "rules")
+    mode = os.getenv("AI_MODE", "pi")
     if mode not in REVIEW_MODES:
         raise ValueError("AI_MODE 必须为 rules、chat、agent、pi 或 dsh")
     dedicated_assessment = (
@@ -72,7 +72,7 @@ def job_config(*, ordinary: bool = True) -> dict[str, Any]:
     ):
         raise ValueError("Use HTTPS/local endpoint, or explicitly enable internal HTTP")
     return {
-        "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+        "workflow": os.getenv("REVIEW_WORKFLOW", "agent"),
         "mode": mode,
         "base_url": base,
         "model": model,
@@ -113,7 +113,7 @@ def _http_headers(config: Mapping[str, Any], active_mode: str) -> dict[str, str]
 
 
 def assessment_headers(config: Mapping[str, Any]) -> dict[str, str]:
-    active_mode = os.getenv("AI_MODE", "rules")
+    active_mode = os.getenv("AI_MODE", "pi")
     if config.get("model_profile") != "assessment":
         return _http_headers(config, active_mode)
     _validate_http_job(config, active_mode)
@@ -148,7 +148,7 @@ def request_submission_review(
     config: Mapping[str, Any], instruction: str, payload: Mapping[str, Any],
     *, schema: type[BaseModel] | None = None,
 ) -> dict[str, Any]:
-    active_mode = os.getenv("AI_MODE", "rules")
+    active_mode = os.getenv("AI_MODE", "pi")
     if config.get("mode") in RUNTIME_MODES or active_mode in RUNTIME_MODES:
         from ..harness.runtime import review_json
 
@@ -199,7 +199,7 @@ def request_submission_review(
 
 
 def material_model_config() -> tuple[str, str, str] | None:
-    shared = os.getenv("AI_MODE", "rules") in ("rules", *_HTTP_REVIEW_MODES)
+    shared = os.getenv("AI_MODE", "pi") in ("rules", *_HTTP_REVIEW_MODES)
     shared_base = os.getenv("AI_BASE_URL") if shared else None
     base = (
         os.getenv("MATERIAL_MODEL_BASE_URL")

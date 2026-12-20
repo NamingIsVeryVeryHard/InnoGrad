@@ -778,14 +778,14 @@ def ai_capabilities(user=Depends(authenticated)):
         config = job_config()
     except ValueError:
         return {
-            "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+            "workflow": os.getenv("REVIEW_WORKFLOW", "agent"),
             "mode": "configuration_error",
             "model_configured": False,
             "automatic_approval": os.getenv("REVIEW_WORKFLOW") == "agent",
             "ocr_configured": ocr_available(),
         }
     return {
-        "workflow": os.getenv("REVIEW_WORKFLOW", "manual"),
+        "workflow": os.getenv("REVIEW_WORKFLOW", "agent"),
         "mode": config["mode"],
         "model_configured": config["mode"] in SEMANTIC_REVIEW_MODES
         and bool(config.get("base_url")),

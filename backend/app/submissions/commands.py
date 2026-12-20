@@ -242,7 +242,7 @@ def submit(session, actor, submission_id, expected_lock, root, supplement=None):
     )
     _, prior_job, prior_issues = _annual_history(session, sub, current)
     routed = current and annual.enabled(sub, current.snapshot, prior_job)
-    workflow = "agent" if routed else os.getenv("REVIEW_WORKFLOW", "manual")
+    workflow = "agent" if routed else os.getenv("REVIEW_WORKFLOW", "agent")
     if supplement and not routed:
         raise CommandError(409, "只有启用 Agent 审核的年度报告可以提交疑点补证")
     draft = sub.draft
@@ -835,7 +835,7 @@ def decide(session, actor, submission_id, expected_lock, version_id, outcome, op
         raise CommandError(409, "该版本不再等待复核")
     if annual.state_for(session, sub) is not None:
         raise CommandError(409, "请通过年度报告的争议项裁定入口处理")
-    if os.getenv("REVIEW_WORKFLOW", "manual") == "agent":
+    if os.getenv("REVIEW_WORKFLOW", "agent") == "agent":
         from .review import assess
 
         latest = session.scalar(latest_review_job(sub.id, version_id))

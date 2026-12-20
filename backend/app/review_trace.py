@@ -57,7 +57,7 @@ class ReviewTrace:
             "config_id": config_id(config),
             "worker_config_id": config_id(
                 {
-                    "mode": os.getenv("AI_MODE", "rules"),
+                    "mode": os.getenv("AI_MODE", "pi"),
                     "base_url": os.getenv("AI_BASE_URL", "").strip().rstrip("/"),
                     "model": os.getenv("AI_MODEL", "").strip(),
                     "api": os.getenv(
