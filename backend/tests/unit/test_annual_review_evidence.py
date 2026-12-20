@@ -1,10 +1,14 @@
 import json
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
 
 from app.submissions import review
 
+analyze = cast(Callable[[object, object, None], dict[str, Any]], review.analyze)
 RULE = "submission_date_recorded"
 BLOCKS = [
     {
@@ -50,7 +54,7 @@ NOTE = {
 }
 
 
-def _citation(index, quote=None):
+def _citation(index: int, quote: str | None = None) -> dict[str, object]:
     block = BLOCKS[index]
     return {
         **{key: block[key] for key in ("file_id", "page_number", "paragraph_id")},
@@ -59,16 +63,16 @@ def _citation(index, quote=None):
 
 
 def _invoke(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     *,
-    evidence=(),
-    conclusion="compliant",
-    issue_kind=None,
-    note=NOTE,
-    files=None,
-    numbered=False,
-):
-    check = {
+    evidence: Sequence[Mapping[str, object]] = (),
+    conclusion: str = "compliant",
+    issue_kind: str | None = None,
+    note: Mapping[str, object] | None = NOTE,
+    files: dict[str, str] | None = None,
+    numbered: bool = False,
+) -> dict[str, object]:
+    check: dict[str, object] = {
         "rule_id": RULE,
         "conclusion": conclusion,
         "severity": "info",
@@ -78,12 +82,24 @@ def _invoke(
     if issue_kind:
         check["issue_kind"] = issue_kind
     monkeypatch.setattr(
-        review, "request_submission_review", lambda *_: {"checks": [check]}
+        review, "request_submission_review", Mock(return_value={"checks": [check]})
     )
-    blocks = list(review._numbered_source_lines(BLOCKS)) if numbered else BLOCKS
-    payload = {"blocks": blocks, "clarifications": [note] if note else []}
+    blocks = BLOCKS
+    if numbered:
+        lines = (
+            {**block, "text": line}
+            for block in BLOCKS
+            for line in str(block["text"]).splitlines()
+        )
+        blocks = [
+            {**line, "source_id": f"S{number}"} for number, line in enumerate(lines, 1)
+        ]
+    payload: dict[str, object] = {
+        "blocks": blocks,
+        "clarifications": [note] if note else [],
+    }
     return review.invoke_model(
-        {"mode": "innoagent"},
+        {"mode": "pi"},
         payload,
         annual_files=files or {"f1": "a", "f2": "b", "f3": "c"},
     )[0]
@@ -93,7 +109,7 @@ def _invoke(
     "evidence",
     [
         [],
-        [_citation(1, NOTE["statement"])],
+        [_citation(1, str(NOTE["statement"]))],
         [_citation(0)],
         [_citation(1, "录用日期：2026-10-04")],
         [
@@ -106,7 +122,9 @@ def _invoke(
         [_citation(1, "20261004")],
     ],
 )
-def test_annual_requires_original_quote_at_indicated_location(monkeypatch, evidence):
+def test_annual_requires_original_quote_at_indicated_location(
+    monkeypatch: pytest.MonkeyPatch, evidence: list[dict[str, object]]
+) -> None:
     result = _invoke(monkeypatch, evidence=evidence)
     assert result["conclusion"] == "unable_to_determine"
     assert result["issue_kind"] == "missing_evidence"
@@ -115,7 +133,9 @@ def test_annual_requires_original_quote_at_indicated_location(monkeypatch, evide
 @pytest.mark.parametrize(
     "quote", ["Submitted on 4 October 2026.", "Enviado el 4 de octubre de 2026."]
 )
-def test_submission_date_evidence_allows_written_months(monkeypatch, quote):
+def test_submission_date_evidence_allows_written_months(
+    monkeypatch: pytest.MonkeyPatch, quote: str
+) -> None:
     result = _invoke(
         monkeypatch, evidence=[_citation(4, quote)], note={**NOTE, "page_number": 3}
     )
@@ -123,7 +143,9 @@ def test_submission_date_evidence_allows_written_months(monkeypatch, quote):
     assert "issue_kind" not in result
 
 
-def test_coordinate_uses_original_instead_of_transcribing_date(monkeypatch):
+def test_coordinate_uses_original_instead_of_transcribing_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     note = {**NOTE, "page_number": 1}
     result = _invoke(
         monkeypatch, evidence=[{"source_id": "S1"}], note=note, numbered=True
@@ -145,14 +167,16 @@ def test_coordinate_uses_original_instead_of_transcribing_date(monkeypatch):
     ],
 )
 def test_coordinates_reject_wrong_originals_and_unsupported_dates(
-    monkeypatch, evidence
-):
+    monkeypatch: pytest.MonkeyPatch, evidence: list[dict[str, object]]
+) -> None:
     result = _invoke(monkeypatch, evidence=evidence, numbered=True)
     assert result["conclusion"] == "unable_to_determine"
     assert result["issue_kind"] == "missing_evidence"
 
 
-def test_unsupported_location_keeps_its_actual_quote(monkeypatch):
+def test_unsupported_location_keeps_its_actual_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     citation = _citation(1)
     result = _invoke(monkeypatch, evidence=[citation], conclusion="unable_to_determine")
     assert result["issue_kind"] == "missing_evidence"
@@ -170,8 +194,12 @@ def test_unsupported_location_keeps_its_actual_quote(monkeypatch):
     ],
 )
 def test_conflict_requires_prior_clarification_and_distinct_frozen_evidence(
-    monkeypatch, note, citations, files, disputed
-):
+    monkeypatch: pytest.MonkeyPatch,
+    note: dict[str, object] | None,
+    citations: list[dict[str, object]],
+    files: dict[str, str] | None,
+    disputed: bool,
+) -> None:
     result = _invoke(
         monkeypatch,
         evidence=citations,
@@ -185,7 +213,9 @@ def test_conflict_requires_prior_clarification_and_distinct_frozen_evidence(
     )
 
 
-def test_same_version_cannot_drop_issue_as_inapplicable(monkeypatch):
+def test_same_version_cannot_drop_issue_as_inapplicable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     result = _invoke(monkeypatch, conclusion="not_applicable")
     assert result["conclusion"] == "unable_to_determine"
     assert result["issue_kind"] == "missing_evidence"
@@ -204,29 +234,26 @@ def test_same_version_cannot_drop_issue_as_inapplicable(monkeypatch):
     ],
 )
 def test_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
-    monkeypatch,
-    same_manuscript,
-    cross_batch,
-    model_limitations,
-    clarification,
-    bare_date,
-):
+    monkeypatch: pytest.MonkeyPatch,
+    same_manuscript: bool,
+    cross_batch: bool,
+    model_limitations: list[str],
+    clarification: dict[str, object] | None,
+    bare_date: bool,
+) -> None:
     other_id = "SYN-29" if same_manuscript else "SYN-14"
-    first_date = "2026-10-04" if bare_date else BLOCKS[0]["text"]
-    second_date = "2026-10-12" if bare_date else BLOCKS[2]["text"]
+    first_date = "2026-10-04" if bare_date else str(BLOCKS[0]["text"])
+    second_date = "2026-10-12" if bare_date else str(BLOCKS[2]["text"])
     blocks = [
         {**BLOCKS[0], "text": "Manuscript ID: SYN-29\n" + first_date},
         {
             **BLOCKS[2],
-            "text": f"Manuscript ID: {other_id}\n"
-            + second_date
-            + "\n"
-            + "B" * 500,
+            "text": f"Manuscript ID: {other_id}\n" + second_date + "\n" + "B" * 500,
         },
     ]
     if cross_batch:
         blocks.insert(1, {**BLOCKS[0], "page_number": 4, "text": "A" * 59980})
-    pack = {
+    pack: dict[str, object] = {
         "kind": "annual",
         "version_id": "v1",
         "snapshot": {
@@ -237,9 +264,15 @@ def test_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
         "files": [{"id": "f1", "sha256": "a"}, {"id": "f2", "sha256": "b"}],
         "clarifications": [clarification] if clarification else [],
     }
-    seen = set()
+    seen: set[str] = set()
 
-    def model(_config, _instruction, payload):
+    def model(
+        _config: object,
+        _instruction: str,
+        payload: dict[str, list[dict[str, str]]],
+        *,
+        schema: object,
+    ) -> dict[str, object]:
         sources = payload["blocks"]
         evidence = [
             {"source_id": source["source_id"]}
@@ -258,7 +291,9 @@ def test_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
             "checks": [
                 {
                     "rule_id": RULE,
-                    "conclusion": "unable_to_determine" if model_limitations else "compliant",
+                    "conclusion": "unable_to_determine"
+                    if model_limitations
+                    else "compliant",
                     "severity": "info",
                     "explanation": "日期核验",
                     "evidence": evidence[:1],
@@ -270,13 +305,10 @@ def test_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
     monkeypatch.setattr(
         review,
         "parse_file",
-        lambda item, *_args, **_kwargs: (
-            [block for block in blocks if block["file_id"] == item["id"]],
-            [],
-        ),
+        Mock(side_effect=[(blocks[:-1], []), (blocks[-1:], [])]),
     )
     monkeypatch.setattr(review, "request_submission_review", model)
-    report = review.analyze(pack, {"mode": "innoagent", "timeout_seconds": 30}, None)
+    report = analyze(pack, {"mode": "pi", "timeout_seconds": 30}, None)
     (check,) = [check for check in report["checks"] if check["rule_id"] == RULE]
     if same_manuscript:
         assert check["conclusion"] == "unable_to_determine"
@@ -296,17 +328,29 @@ def test_annual_report_keeps_same_manuscript_conflict_if_model_omits_it(
     )
 
 
-def test_cross_batch_capacity_exhaustion_is_an_execution_failure():
+def test_cross_batch_capacity_exhaustion_is_an_execution_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     blocks = [{**BLOCKS[0], "text": "A" * 60001}]
-    payload = {"clarifications": [{**NOTE, "page_number": 1}]}
-    checks = [[], []]
+    pack: dict[str, object] = {
+        "kind": "annual",
+        "version_id": "v1",
+        "snapshot": {"review_workflow": "agent", "form": {}, "requirements": {}},
+        "files": [{"id": "f1", "sha256": "a"}],
+        "clarifications": [{**NOTE, "page_number": 1}],
+    }
+    monkeypatch.setattr(review, "parse_file", Mock(return_value=(blocks, [])))
+    checks: list[list[dict[str, object]]] = [[], []]
+    monkeypatch.setattr(review, "invoke_model", Mock(side_effect=checks))
     with pytest.raises(ValueError, match="跨批次原文超出复核容量"):
-        review._cross_batch_review({}, payload, blocks, checks, {"f1": "a"})
+        analyze(pack, {"mode": "pi", "timeout_seconds": 30}, None)
 
 
 @pytest.mark.parametrize("error", [json.JSONDecodeError, ValidationError])
-def test_invalid_agent_report_remains_an_execution_failure(monkeypatch, error):
-    def model(*_):
+def test_invalid_agent_report_remains_an_execution_failure(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    def model(*_: object, schema: object) -> object:
         return (
             json.loads("{")
             if error is json.JSONDecodeError
@@ -315,4 +359,4 @@ def test_invalid_agent_report_remains_an_execution_failure(monkeypatch, error):
 
     monkeypatch.setattr(review, "request_submission_review", model)
     with pytest.raises(error):
-        review.invoke_model({"mode": "innoagent"}, {"blocks": []}, annual_files={})
+        review.invoke_model({"mode": "pi"}, {"blocks": []}, annual_files={})

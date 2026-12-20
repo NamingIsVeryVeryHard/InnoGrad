@@ -1,3 +1,4 @@
+from typing import Any
 import json
 import os
 import asyncio
@@ -88,15 +89,17 @@ def valid_facts():
 
 
 def test_annual_repairs_schema_once_then_scores(monkeypatch):
+    text = ("博士二年级，年度目标为发表论文和完成课程，已修满30学分，阅读文献60篇，"
+            "完成科研实验和系统设计、开发、测试，参加学术交流会议，智能教育项目在学校部署应用。")
     calls = []
     def request(*args):
         calls.append(args)
         return {"bad": True} if len(calls) == 1 else valid_facts()
     monkeypatch.setattr(assessment_agent, "request_structured", request)
     result = assessment_agent.suggest({"snapshot": {"requirements": annual_requirements(required_credits=30), "form": {}}}, config(),
-                                      [{"file_id": "f", "page_number": 1, "paragraph_id": None, "text": "合成测试事实"}])
+                                      [{"file_id": "f", "page_number": 1, "paragraph_id": None, "text": text}])
     assert result["total"] == 100 and result["repaired"] is True
-    assert result["facts"][0]["evidence"][0]["quote"] == "合成测试事实"
+    assert result["facts"][0]["evidence"][0]["quote"] == text
     assert len(calls) == 2 and "repair" in calls[1][1]
 
 
@@ -104,7 +107,7 @@ def test_assessment_uses_single_semantic_pipeline(monkeypatch):
     from app.submissions import review
     monkeypatch.setattr(review, "invoke_model", lambda *a: pytest.fail("must not call generic model first"))
     monkeypatch.setattr(assessment_agent, "suggest", lambda *a: {"total": 70, "facts": []})
-    pack = {"files": [], "snapshot": {"form": {"title": "测试", "summary": "测试", "plan": "测试"}, "requirements": annual_requirements()}}
+    pack: dict[str, Any] = {"files": [], "snapshot": {"form": {"title": "测试", "summary": "测试", "plan": "测试"}, "requirements": annual_requirements()}}
     result = review.analyze(pack, config(), ".")
     assert result["assessment"]["model"] == "test-model"
     assert result["automatic_approval"] is False
@@ -165,7 +168,7 @@ def test_structure_repair_shares_deadline(monkeypatch):
     def request(config, *args):
         deadlines.append(config["_deadline"])
         return {} if len(deadlines) == 1 else {"ok": True}
-    def validate(value):
+    def validate(value: dict[str, bool]) -> dict[str, bool]:
         if "ok" not in value:
             raise ValueError("bad structure")
         return value

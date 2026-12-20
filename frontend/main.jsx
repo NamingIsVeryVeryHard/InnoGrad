@@ -13,7 +13,6 @@ function DevelopmentConsole() {
         <div>
           <span className="mark">研</span>
           <strong>研究生成长与审核</strong>
-          <span className="badge">开发联调台 · v0.2</span>
         </div>
         <div id="identity"></div>
       </header>
@@ -31,7 +30,7 @@ function DevelopmentConsole() {
             gap: "15px",
           }}
         >
-          <span>「InnoGrad」业务工作台 · 已接入真实登录、数据库和后台处理</span>
+          <span>在校园工作台填写材料、查看审核进度</span>
           <a
             href="/prototype/"
             style={{
@@ -40,13 +39,12 @@ function DevelopmentConsole() {
               whiteSpace: "nowrap",
             }}
           >
-            进入业务工作台 →
+            进入校园工作台 →
           </a>
         </div>
         <section id="login" className="card narrow">
-          <div className="eyebrow">GRADUATE LIFECYCLE</div>
           <h1>进入工作台</h1>
-          <p>使用本地初始化命令生成的演示账号登录。</p>
+          <p>请使用演示账号登录。</p>
           <form id="loginForm">
             <label>
               账号
@@ -63,16 +61,13 @@ function DevelopmentConsole() {
             </label>
             <button>登录</button>
           </form>
-          <p className="muted">
-            演示材料仅用于开发验证。已接入规则初审与可配置的校内模型接口。
-          </p>
+          <p className="muted">演示材料仅供体验使用。</p>
         </section>
         <section id="workspace" hidden>
           <div className="intro">
             <div>
-              <div className="eyebrow">WORKSPACE</div>
               <h1 id="welcome">工作台</h1>
-              <p>每次提交都有独立版本，每项决定都保留依据。</p>
+              <p>可查看历次提交的材料和审核依据。</p>
             </div>
             <button id="refresh" className="secondary">
               刷新数据
@@ -86,6 +81,9 @@ function DevelopmentConsole() {
                 <h2>材料记录</h2>
                 <div id="newPaper" hidden className="actions">
                   <button id="createPaper">新建论文申报</button>
+                  <button id="createPatent" className="secondary">
+                    登记专利
+                  </button>
                   <button id="createCompetition" className="secondary">
                     新建竞赛获奖
                   </button>
@@ -130,7 +128,7 @@ function DevelopmentConsole() {
               </div>
               <section id="detail" className="card">
                 <div className="empty">
-                  从左侧选择材料，查看提交版本与审核记录。
+                  请选择材料，查看历次提交和审核记录。
                 </div>
               </section>
             </section>

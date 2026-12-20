@@ -1,11 +1,12 @@
 """年度报告的版本内疑点、分流和权限投影。"""
 
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import and_, or_, select
 
-from ..db import AIJob, AnnualReview, Submission, Version
+from ..db import AIJob, AnnualReview, Submission, User, Version
 from ..model_client.requests import SEMANTIC_REVIEW_MODES
+from .annual_references import RULE_PREFIX, merge_order_issues
 from .review import Check, Evidence, validate_evidence
 
 MAX_ATTEMPTS = 3
@@ -143,8 +144,10 @@ def set_issues(review, issues):
     review.disputed = any(issue["state"] == "disputed" for issue in issues)
 
 
-def _source_evidence(check, blocks):
-    evidence = []
+def _source_evidence(
+    check: dict[str, Any], blocks: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    evidence: list[dict[str, Any]] = []
     for raw in check.get("evidence", []):
         try:
             item = Evidence.model_validate(raw)
@@ -159,10 +162,15 @@ def _source_evidence(check, blocks):
 
 
 def report_complete(result):
-    rules = [check.get("rule_id") for check in result.get("checks", [])]
+    rules: list[str | None] = [
+        check.get("rule_id") for check in result.get("checks", [])
+    ]
     return (
         {"ATTACHMENT_READABILITY", "FORM_COMPLETENESS"}.issubset(rules)
-        and bool(set(rules).difference(LOCAL_CHECKS | {None}))
+        and any(
+            rule and rule not in LOCAL_CHECKS and not rule.startswith(RULE_PREFIX)
+            for rule in rules
+        )
         and len(set(rules)) == len(rules)
     )
 
@@ -177,11 +185,12 @@ def issues_from_report(job, previous=()):
     checks = result.get("checks", [])
     blocks = result.get("blocks", [])
     frozen = job.input_pack["snapshot"]
+    references = cast(list[dict[str, Any]], frozen.get("references", []))
     files = {file["id"]: file["sha256"] for file in job.input_pack.get("files", [])}
     clarifications = {
         item["rule_id"]: item for item in job.input_pack.get("clarifications", [])
     }
-    issues = {
+    issues: dict[str, dict[str, Any]] = {
         issue["id"]: issue
         for issue in previous
         if issue["state"] in ("disputed", "approved", "returned")
@@ -250,7 +259,12 @@ def issues_from_report(job, previous=()):
                     )
                 )
             )
-            if valid and not check.get("issue_kind"):
+            if (
+                valid
+                and not check.get("issue_kind")
+                and isinstance(rule, str)
+                and not rule.startswith(RULE_PREFIX)
+            ):
                 covered.update(e["file_id"] for e in evidence)
         if valid and not check.get("issue_kind"):
             continue
@@ -286,9 +300,7 @@ def issues_from_report(job, previous=()):
             "SUBMISSION_TIMELINESS",
         }:
             add(rule, "复审未取得该疑点的新结论。", "请继续补充对应原文或提出申诉。")
-    if any(
-        ref.get("recognition") != "archived" for ref in frozen.get("references", [])
-    ):
+    if any(ref.get("recognition") != "archived" for ref in references):
         add(
             "REFERENCE_RECOGNITION",
             "报告引用了尚未归档认定的成果。",
@@ -303,14 +315,11 @@ def issues_from_report(job, previous=()):
     # 同版复审仍需回应之前的疑点，已裁定的证据可用于原件覆盖。
     for issue in previous:
         rule = issue["id"]
-        if (
-            rule not in issues
-            and rule not in seen_rules
-            and rule not in SYSTEM_ISSUES
-        ):
+        if rule not in issues and rule not in seen_rules and rule not in SYSTEM_ISSUES:
             issues[rule] = issue
         if issue["state"] == "approved":
             covered.update(e["file_id"] for e in issue["evidence"])
+    merge_order_issues(issues, references)
     pending = [
         issue
         for issue in issues.values()
@@ -329,17 +338,47 @@ def issues_from_report(job, previous=()):
     return list(issues.values())
 
 
-def projection(user, sub, version, review, job):
-    if not version or not enabled(sub, version.snapshot, job):
+def _reference_hints(job: AIJob | None) -> list[dict[str, Any]]:
+    if not job or job.status != "succeeded":
+        return []
+    result = cast(dict[str, Any] | None, job.result) or {}
+    hints: list[dict[str, Any]] = []
+    for check in result.get("checks", []):
+        if (
+            check.get("severity") != "suggestion"
+            or check.get("conclusion") != "not_applicable"
+            or not check.get("rule_id", "").startswith(RULE_PREFIX)
+        ):
+            continue
+        evidence = _source_evidence(check, result.get("blocks", []))
+        if evidence:
+            hints.append(
+                {
+                    "explanation": check["explanation"],
+                    "suggestion": check.get("suggestion"),
+                    "evidence": evidence,
+                }
+            )
+    return hints
+
+
+def projection(
+    user: User,
+    sub: Submission,
+    version: Version | None,
+    review: AnnualReview | None,
+    job: AIJob | None,
+) -> dict[str, Any] | None:
+    if not version or not enabled(sub, cast(dict[str, Any], version.snapshot), job):
         return None
     state = workflow_state(sub.status, review, job)
     student = user.role == "student" and user.id == sub.student_id
     can_decide = state == "disputed" and adjudicator(user, sub.reviewer_id)
-    issues = (
-        review.issues
+    issues: list[dict[str, Any]] = (
+        cast(list[dict[str, Any]], review.issues)
         if review
         else (
-            issues_from_report(job)
+            cast(list[dict[str, Any]], issues_from_report(job))
             if job is not None
             and job.status == "succeeded"
             and state == "needs_evidence"
@@ -367,6 +406,7 @@ def projection(user, sub, version, review, job):
         "job_id": job.id if job else None,
         "state": state,
         "issues": visible_issues,
+        "reference_hints": _reference_hints(job) if student else [],
         "attempts": job.attempts if job else 0,
         "can_supplement": student
         and student_issues

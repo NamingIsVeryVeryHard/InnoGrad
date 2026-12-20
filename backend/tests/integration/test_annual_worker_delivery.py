@@ -37,7 +37,7 @@ def upload(client, url, name):
 def annual(env, monkeypatch):
     app, clients, ids = env
     monkeypatch.setenv("REVIEW_WORKFLOW", "agent")
-    monkeypatch.setenv("AI_MODE", "innoagent")
+    monkeypatch.setenv("AI_MODE", "agent")
     monkeypatch.setenv("AI_BASE_URL", "http://127.0.0.1:1")
     student = clients["student1"]
     task = accepted(

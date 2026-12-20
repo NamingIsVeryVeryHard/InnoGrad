@@ -100,7 +100,7 @@ def check(base: Path) -> bool:
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         archive = Path(directory) / "base.zip"
-        base = Path(directory) / "backend"
+        base = Path(directory).resolve() / "backend"
         revision = os.environ.get("PYTHON_CHECK_BASE", "HEAD")
         subprocess.run(
             ["git", "archive", "--format=zip", "-o", archive, revision, "backend"],

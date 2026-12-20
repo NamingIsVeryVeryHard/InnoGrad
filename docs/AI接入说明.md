@@ -16,7 +16,7 @@ Pi 通过 RPC 运行，DSH 使用 ACP。两者共享模型连接。教师的 MCP
 
 `backend/app/harness/runtime.py` 为教师对话和审核提供共同入口。审核进程不获得教师凭据、MCP、文件或 Shell 工具。按批次发送冻结表单、要求、原文片段和输出契约，由服务端按 source_id 回填原文和位置。模型返回损坏 JSON 时可在剩余时限内重试一次。已排队任务如果发现模式、地址、模型或协议改变，拒绝继续发送。
 
-`REVIEW_WORKFLOW` 独立决定人工复核或自动审批策略。年度报告沿用原核验与裁决流程。奖学金、中期考核评分及材料整理使用各自的独立配置。保留 `AI_MODE=rules` 时不启用教师 Agent，也不向模型发送审核材料。
+`REVIEW_WORKFLOW` 决定人工复核或自动审批策略。年度报告沿用原核验与裁决流程。奖学金、中期考核由教师确认评分。配置 `AI_MODE=rules` 时，系统只执行本地规则。
 
 ## 配置校内模型
 
@@ -33,11 +33,11 @@ AI_API_KEY=在本机填写
 
 程序请求 `{AI_BASE_URL}/chat/completions`，使用 `messages` 和 `response_format: {"type":"json_object"}`。服务须支持这一契约；不兼容时需要按服务文档调整适配器，而非直接认为接入成功。无需 API Key 的内部服务可以不设置 `AI_API_KEY`。
 
-普通材料使用原生 InnoAgent 时，在服务端安装 [submission-review](../backend/skills/submission-review/SKILL.md)，配置可用的模型，并启用审核工作区的只读权限。InnoGrad 的 API 和 Worker 使用 `AI_MODE=innoagent`，`AI_BASE_URL` 指向原生服务；自动审核流程另设 `REVIEW_WORKFLOW=agent`。Worker 创建独立工作区和会话，上传冻结材料与输出格式，通过 `/api/chat/stream` 收取报告，再清理会话与工作区。连接地址、模型配置或时限改变后，需要对同一材料版本新建重试作业，历史作业保留原配置与结果。
+普通材料在 API 和 Worker 上使用相同的 `AI_MODE=pi` 或 `AI_MODE=dsh`，自动审核另设 `REVIEW_WORKFLOW=agent`。Pi 在隔离目录中仅加载项目的 [submission-review](../backend/skills/submission-review/SKILL.md)，核对技能已注册后用 `/skill:submission-review` 发送冻结材料。技能缺失会报告配置错误。DSH 使用同一审核指令和输出校验。连接、协议或模型改变后，按当前配置对原版本重新发起审核。
 
-同一实例需要为奖学金和中期考核评分时，保留普通材料的 `AI_MODE=innoagent`，另设 `ASSESSMENT_MODEL_BASE_URL` 和 `ASSESSMENT_MODEL_NAME`。前者填写模型 API 的基址（通常以 `/v1` 结尾）。专项 Worker 向该服务的 `/chat/completions` 发送评分请求。如果该网关要求认证，再设置 `ASSESSMENT_MODEL_API_KEY`。未设置专项密钥时，请求不带 Authorization。作业在入队时记录协议、地址和模型，密钥在执行时读取。切换到 `innoagent` 后，仅当旧专项 Chat 作业的冻结地址匹配当前专项地址时，Worker 才发送专项密钥。旧普通 Chat 作业和旧 `/review` 作业不会收到新原生密钥。若旧端点要求认证，可在切换前执行完待处理作业，或在切换后按新配置重审同一冻结版本。
+奖学金和中期考核默认复用 Pi 的模型配置，由同一个 Worker 处理。需要指定独立评分服务时，同时设置 `ASSESSMENT_MODEL_BASE_URL` 和 `ASSESSMENT_MODEL_NAME`，按需设置 `ASSESSMENT_MODEL_API_KEY`。DSH 模式使用独立评分服务。独立评分服务需提供 `/chat/completions` 接口。执行时系统先核对冻结的协议、地址和模型，再读取对应密钥。
 
-显式材料整理在学生或教师确认后调用模型，返回带原文位置的材料包。使用原生 InnoAgent 审核普通材料时，需为整理流程独立配置 `MATERIAL_MODEL_BASE_URL`、`MATERIAL_MODEL_NAME` 和 `MATERIAL_MODEL_API_KEY`（也可使用 `MODEL_*` 对应配置）。整理默认以 `MATERIAL_MODEL_STREAM=1` 接收流式回答。仅支持非流式响应的服务可设为 `0`。流式请求总时限为 240 秒，非流式为 120 秒。
+显式材料整理在学生或教师确认后调用模型，返回带原文位置的材料包。使用 Pi 或 DSH 审核普通材料时，需为整理流程独立配置 `MATERIAL_MODEL_BASE_URL`、`MATERIAL_MODEL_NAME` 和 `MATERIAL_MODEL_API_KEY`（也可使用 `MODEL_*` 对应配置）。整理默认以 `MATERIAL_MODEL_STREAM=1` 接收流式回答。仅支持非流式响应的服务可设为 `0`。流式请求总时限为 240 秒，非流式为 120 秒。
 
 如果学校部署的是实现 `POST /review` 的独立审核服务，使用以下配置。
 
@@ -100,7 +100,7 @@ Agent 响应必须为以下 JSON；Chat 模式则将同样 JSON 放在 `choices[
 
 - 默认允许 HTTPS 和本机 HTTP 服务。如学校批准的内网服务仅提供 HTTP，显式设置 `AI_ALLOW_INTERNAL_HTTP=1`；只在受控内网使用。
 - 地址只能由服务端配置提供，材料和模型输出中的 URL 不会被当作工具调用执行；不跟随 HTTP 重定向。
-- 普通材料的 Chat 和 `/review` 请求超时为 60 秒，连接超时为 10 秒。原生 InnoAgent 审核默认总时限为 360 秒，可通过 `AI_TIMEOUT_SECONDS` 设为 30 至 450 秒。超时后另给会话中止和清理预留时间。发送正文最多约 60000 字符，截断以局限说明显示。当前原生 PDF 解析最多 200 页。
+- 普通材料的 Chat 和 `/review` 请求超时为 60 秒，连接超时为 10 秒。Pi 和 DSH 的审核时限由 `AI_TIMEOUT_SECONDS` 设置，默认 180 秒，范围为 30 至 240 秒。同一次审核的分批调用共用时限。材料过长时会标出截断范围。
 - 每个作业保存版本、输入摘要、规则/解析/提示词版本和模型标识；密钥不写入作业配置。
 - 运行中的任务使用 10 分钟租约和执行令牌；中断后最多领取 3 次。取消或旧执行者的迟到结果不会写回。
 - 授权人员可在审核页为当前版本重试异常任务。租约恢复后，外部服务可能再次收到同一任务。
@@ -114,4 +114,4 @@ Agent 响应必须为以下 JSON；Chat 模式则将同样 JSON 放在 `choices[
 4. 验证超时、错误响应、包外证据和取消后的迟到输出；人工审批应始终可继续。
 5. 按开发计划 AI-06 组织独立样本评测，再决定是否启用真实业务辅助审核。
 
-隔离环境已用合成材料实测原生 InnoAgent 和 `ecnu/ecnu-qwen-flash` 网关。年度报告原生初审完成后转交机构复核，奖学金和中期考核通过独立的 Chat Completions 连接完成评分。学校 InnoSpark 生产部署和模型判断准确率仍待验证。各流程的样本、首次失败和复测结果见[业务验收与待修项](业务验收与待修项.md)。
+[统一运行环境验收](统一Harness验收.md)记录了 Pi 和 DSH 的接入验证。历次验收及待核实的业务问题见[业务验收与待修项](业务验收与待修项.md)。

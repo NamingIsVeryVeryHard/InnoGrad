@@ -6,7 +6,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from typing import cast
 
 from .contracts import (
@@ -125,7 +125,7 @@ class ProcessIO:
             if poll.poll(min(100, math.ceil(left * 1000))):
                 return
 
-    def read(self, on_wait=None):
+    def read(self, on_wait: Callable[[], None] | None = None):
         while (end := self.buffer.find(b"\n")) < 0:
             self._wait(on_wait=on_wait)
             chunk = os.read(self.stdout.fileno(), 65536)
@@ -138,7 +138,7 @@ class ProcessIO:
         del self.buffer[:end + 1]
         return event
 
-    def send(self, packet):
+    def send(self, packet: dict[str, object]) -> None:
         data = memoryview((json.dumps(packet, ensure_ascii=False) + "\n").encode())
         while data:
             self._wait(writing=True)
@@ -156,8 +156,13 @@ def open_process(command, env, home, timeout_seconds, control):
             try:
                 yield ProcessIO(process, deadline, control)
             finally:
-                with suppress(ProcessLookupError):
+                try:
                     os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    if process.poll() is None:
+                        raise
     except OSError:
         raise PlannerUnavailableError("Agent 进程或连接不可用") from None
     except (ValueError, RecursionError):

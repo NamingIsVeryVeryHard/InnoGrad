@@ -85,13 +85,13 @@ function paperReview({ form, blocks }) {
     checks: [
       {
         rule_id: "MATERIAL_EVIDENCE",
-        conclusion: corrected ? "compliant" : "unable_to_determine",
+        conclusion: corrected ? "compliant" : "non_compliant",
         severity: "info",
-        explanation: corrected ? "已核对本人贡献" : "本人贡献说明不完整",
+        explanation: corrected
+          ? "已核对本人贡献"
+          : "原件记载了实验设计与分析，申报仅填写了参与实验",
         suggestion: corrected ? "" : "请补充本人贡献",
-        evidence: corrected
-          ? [{ file_id, page_number, quote: text.trim() }]
-          : [],
+        evidence: [{ file_id, page_number, quote: text.trim() }],
       },
     ],
   };
@@ -508,7 +508,7 @@ async function downloadCampusArchive(student, document, fixture, directory) {
   await openSidebarPage(student, "archives");
   await student.locator(`[data-action="record:${document.id}"]`).click();
   const dialog = student.locator("#dialog");
-  await dialog.getByText(/有效认定 V1/).waitFor();
+  await dialog.getByText(/有效认定 · 第 1 次提交/).waitFor();
   const fileId = document.originals[0].id;
   const download = async (target, file) => {
     const [item] = await Promise.all([
@@ -571,7 +571,7 @@ test("红色工作台真实年度报告同版补证", { skip: !campusRun }, asyn
         "-c",
         `
 import base64, json
-from benchmarks.annual_innoagent_acceptance import FORM, SUBMITTED, ACCEPTED, notice_pdf
+from benchmarks.annual_pi_acceptance import FORM, SUBMITTED, ACCEPTED, notice_pdf
 print(json.dumps(dict(summary=FORM['summary'], files=[base64.b64encode(notice_pdf(line)).decode()
     for line in (SUBMITTED, ACCEPTED, "Submission date: 2026-10-05.")])))
 `,
@@ -703,7 +703,7 @@ print(json.dumps(dict(summary=FORM['summary'], files=[base64.b64encode(notice_pd
         student,
         detail.annual_review.state === "archived" ? "已归档" : "待补充证明",
       );
-      await section.getByText(/本次审核报告 · V1/).click();
+      await section.getByText(/本次审核报告 · 第 1 次提交/).click();
       await capture(student, "outcome");
       await noTodo(teacher, document.id);
       await capture(teacher, "teacher-queue");
@@ -804,7 +804,7 @@ test(
               "-c",
               `
 import base64, json
-from benchmarks.annual_innoagent_acceptance import FORM, STUDENT_NOTE, SUBMITTED, ACCEPTED, notice_pdf
+from benchmarks.annual_pi_acceptance import FORM, STUDENT_NOTE, SUBMITTED, ACCEPTED, notice_pdf
 print(json.dumps(dict(summary=FORM['summary'], note=STUDENT_NOTE, cases=[dict(line=line, data=base64.b64encode(notice_pdf(line)).decode()) for line in (SUBMITTED, ACCEPTED)])))
 `,
             ],
@@ -848,7 +848,7 @@ print(json.dumps(dict(summary=FORM['summary'], note=STUDENT_NOTE, cases=[dict(li
             "POST",
             201,
           );
-          await form.getByText(`已关联附件 ${file.id.slice(0, 8)}`).waitFor();
+          await form.getByText(`已关联附件 · ${fixture.name}`).waitFor();
           const submit = await action(
             student,
             `/submissions/${id}/submit`,
@@ -862,7 +862,7 @@ print(json.dumps(dict(summary=FORM['summary'], note=STUDENT_NOTE, cases=[dict(li
             .filter({ hasText: "待补充证明" })
             .waitFor({ timeout: nativeUrl ? 370_000 : 20_000 });
           const initial = await get(student, `/ai-jobs/${submit.ai_job_id}`);
-          assert.equal(initial.mode, nativeUrl ? "innoagent" : "agent");
+          assert.equal(initial.mode, nativeUrl ? "pi" : "agent");
           assert.equal(initial.status, "succeeded");
           assert.equal(
             await (await rootReviewCount(teacher)).innerText(),
@@ -889,7 +889,7 @@ print(json.dumps(dict(summary=FORM['summary'], note=STUDENT_NOTE, cases=[dict(li
           assert.equal(record.current_version_id, submit.version_id);
           assert.equal(record.versions.length, 1);
           await display(student, idx ? "待补充证明" : "已归档");
-          await section.getByText(/本次审核报告 · V1/).click();
+          await section.getByText(/本次审核报告 · 第 1 次提交/).click();
           const citation = section
             .locator("details[open] blockquote")
             .filter({ hasText: line })
@@ -1096,7 +1096,7 @@ controlledTest(
         );
         assert.equal(reviewed.effective_archive, null);
       } else {
-        await section.getByText(/本次审核报告 · V1/).click();
+        await section.getByText(/本次审核报告 · 第 1 次提交/).click();
         await section.getByText(date1, { exact: true }).waitFor();
         const job = await get(
           student,
@@ -1512,7 +1512,7 @@ controlledTest(
     assert.equal(archive.effective_archive.version_id, revised.version_id);
     assert.equal(archive.decisions.length, 1);
     const section = await display(student, "已归档");
-    await section.getByText(/历史审核 · V1/).click();
+    await section.getByText(/历史审核 · 第 1 次提交/).click();
     await section.getByText("未找到投稿日期。", { exact: true }).waitFor();
     const oldJob = await get(student, `/ai-jobs/${document.version.ai_job_id}`);
     assert.equal(oldJob.historical_only, true);
@@ -1523,7 +1523,7 @@ controlledTest(
       .click();
     await student
       .locator("#dialog")
-      .getByText(/有效认定 V2/)
+      .getByText(/有效认定 · 第 2 次提交/)
       .waitFor();
     await screenshot(student, "annual-version-archive");
     const [download] = await Promise.all([
@@ -1555,13 +1555,22 @@ test(
     const endpoint = "/submissions/" + id;
     const form = student.locator("#draftForm");
     await form.locator("[name=title]").fill(paperTitle);
-    await form.locator("[name=publication_status]").fill("submitted");
+    await form.locator("[name=publication_status]").selectOption("submitted");
     await form.locator("[name=submission_date]").fill("2026-05-18");
     await form.locator("[name=contribution]").fill("参与实验");
     await action(
       student,
       endpoint + "/files",
-      () => form.locator("input[type=file]").setInputFiles(primary),
+      () =>
+        form
+          .locator("input[type=file]")
+          .setInputFiles(
+            pdf(
+              "贡献说明.pdf",
+              "Contribution: experimental design and analysis",
+              date1,
+            ),
+          ),
       "POST",
       201,
     );
@@ -1576,7 +1585,7 @@ test(
       );
     const detail = student.locator("#detail");
     const technicalActions =
-      /启动.*Agent|重试.*Agent|取消 Agent|查看 Agent 配置|重新执行当前版本初审|取消本次初审/;
+      /启动或重新审核|取消本次审核|查看服务状态|重新初审本次提交的材料|取消本次初审/;
     async function checkStudentActions(panel) {
       assert.equal(
         await panel
@@ -1591,7 +1600,7 @@ test(
     });
     try {
       await submit();
-      await detail.getByText(/V1.*可以随时离开/).waitFor();
+      await detail.getByText(/第 1 次提交.*可以随时离开/).waitFor();
       await checkStudentActions(detail);
       await student.goto("about:blank");
     } finally {
@@ -1612,7 +1621,7 @@ test(
       .filter({ hasText: paperTitle });
     const returned = notices.filter({ hasText: "已退回" });
     await returned.getByText("未读").waitFor();
-    assert.match(await returned.innerText(), /V1/);
+    assert.match(await returned.innerText(), /第 1 次提交/);
     await returned.getByRole("button", { name: /标为已读/ }).click();
     const dialog = student.locator("#dialog");
     await dialog
@@ -1659,25 +1668,30 @@ test(
       revisedContribution,
     );
     await submit();
-    await detail.getByText(/V2.*完成归档/).waitFor({ timeout: 20_000 });
+    await detail
+      .getByText(/第 2 次提交.*完成归档/)
+      .waitFor({ timeout: 20_000 });
     assert.equal(await corrections.count(), 0);
     await toggle.getByText("1", { exact: true }).waitFor();
     await student.reload();
     await toggle.click();
     await panel.getByText(/1 条未读/).waitFor();
-    assert.match(await oldCard.innerText(), /旧通知[\s\S]*已更新至 V2.*已归档/);
+    assert.match(
+      await oldCard.innerText(),
+      /旧通知[\s\S]*已更新至\s*第 2 次提交.*已归档/,
+    );
     await oldCard.click();
-    await detail.getByText(/V2.*完成归档/).waitFor();
+    await detail.getByText(/第 2 次提交.*完成归档/).waitFor();
     await checkStudentActions(detail);
 
     await student.goto(origin + "/prototype/");
     const archived = notices.filter({ hasText: "审核通过并已归档" });
     await archived.getByText("未读").waitFor();
-    assert.match(await archived.innerText(), /V2/);
-    assert.match(await returned.innerText(), /历史通知.*V2.*已归档/);
+    assert.match(await archived.innerText(), /第 2 次提交/);
+    assert.match(await returned.innerText(), /历史通知.*第 2 次提交.*已归档/);
     assert.equal(await todo.getByText("待补正").count(), 0);
     await returned.getByRole("button").click();
-    await dialog.getByText(/有效认定 V2/).waitFor();
+    await dialog.getByText(/有效认定 · 第 2 次提交/).waitFor();
     await dialog
       .getByText(revisedContribution, { exact: true })
       .first()
@@ -1687,10 +1701,10 @@ test(
     await student.goto(origin + "/");
     await toggle.click();
     await cards
-      .filter({ hasText: "V2" })
+      .filter({ hasText: "第 2 次提交" })
       .filter({ hasNotText: "旧通知" })
       .click();
-    await detail.getByText(/V2.*完成归档/).waitFor();
+    await detail.getByText(/第 2 次提交.*完成归档/).waitFor();
     await student.goto(origin + "/prototype/#alerts");
     const messages = student
       .getByRole("article")

@@ -19,11 +19,12 @@ def main():
         os.environ.update(
             DATABASE_URL=f"sqlite:///{root / 'test.db'}",
             FILE_ROOT=str(root / "files"),
-            AI_MODE="innoagent" if "--native" in sys.argv[2:] else "agent",
+            AI_MODE="pi" if "--native" in sys.argv[2:] else "agent",
             AI_BASE_URL=sys.argv[1],
-            AI_API_KEY="",
             REVIEW_WORKFLOW="agent",
         )
+        if "--native" not in sys.argv[2:]:
+            os.environ["AI_API_KEY"] = ""
         import uvicorn
         from sqlalchemy import select
         from app.access import password_hash

@@ -186,6 +186,7 @@ def records(
         "annual",
         "midterm",
         "scholarship",
+        "patent",
     )
     for offset, kind in enumerate(kinds):
         for slot, status in enumerate(STATES):
@@ -214,6 +215,23 @@ def records(
                         ("published", "accepted", "submitted")[variant % 3],
                         enrollment,
                     ),
+                )
+            elif kind == "patent":
+                yield Record(
+                    kind,
+                    status,
+                    day,
+                    {
+                        "title": f"[模拟] 一种用于{topic}的{method}分析方法",
+                        "patent_type": "发明专利",
+                        "application_number": f"{event[:4]}1{index:03}00{slot:02}.0",
+                        "applicant": "明川教育技术实验室",
+                        "inventors": name,
+                        "inventor_order": 1,
+                        "application_date": event,
+                        "patent_status": "applied",
+                    },
+                    "patent_application",
                 )
             elif kind == "competition":
                 individual = variant % 2 == 0

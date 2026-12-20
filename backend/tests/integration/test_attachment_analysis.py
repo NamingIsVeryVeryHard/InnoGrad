@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app import worker
 from app.materials.parsing import AttachmentText
 from app.seed_scenarios import docx_bytes
-from app.submissions.attachment_analysis import run_analysis
+from app.submissions.attachment_analysis import attachment_candidates, run_analysis
 
 AppEnv = tuple[FastAPI, dict[str, Client], dict[str, str]]
 
@@ -30,11 +30,22 @@ class Candidate(BaseModel, strict=True, extra="forbid"):
         "authors",
         "author_order",
         "publication_date",
+        "patent_type",
+        "application_number",
+        "applicant",
+        "inventors",
+        "inventor_order",
+        "application_date",
+        "publication_number",
+        "grant_number",
+        "grant_date",
         "competition_name",
+        "team_members",
         "organizer",
         "award_level",
         "award_date",
         "activity_name",
+        "presentation_title",
         "location_or_organizer",
         "activity_date",
         "end_date",
@@ -149,11 +160,28 @@ def test_docx_analysis_with_evidence_is_private(app_env: AppEnv) -> None:
     ("kind", "heading", "fields"),
     [
         (
+            "patent",
+            "发明专利证书",
+            [
+                ("专利名称", "一种水质检测装置", "title", "一种水质检测装置"),
+                ("专利类型", "发明", "patent_type", "发明"),
+                ("申请号", "202410123456.7", "application_number", "202410123456.7"),
+                ("申请人", "某大学", "applicant", "某大学"),
+                ("发明人", "张华、李明", "inventors", "张华\n李明"),
+                ("申请日", "2024年2月29日", "application_date", "2024-02-29"),
+                ("申请公布号", "CN123456789A", "publication_number", "CN123456789A"),
+                ("申请公布日", "2024-06-07", "publication_date", "2024-06-07"),
+                ("授权公告号", "CN123456789B", "grant_number", "CN123456789B"),
+                ("授权公告日", "2025-06-07", "grant_date", "2025-06-07"),
+            ],
+        ),
+        (
             "competition",
             "获奖证书",
             [
                 ("竞赛名称", "数学建模竞赛", "competition_name", "数学建模竞赛"),
                 ("主办方", "数学学会", "organizer", "数学学会"),
+                ("团队成员", "张华、李明", "team_members", "张华\n李明"),
                 ("获奖等级", "一等奖", "award_level", "一等奖"),
                 ("获奖日期", "2025年9月8日", "award_date", "2025-09-08"),
             ],
@@ -163,6 +191,7 @@ def test_docx_analysis_with_evidence_is_private(app_env: AppEnv) -> None:
             "学术交流证明",
             [
                 ("活动名称", "材料学论坛", "activity_name", "材料学论坛"),
+                ("报告题目", "复合材料的制备", "presentation_title", "复合材料的制备"),
                 ("活动地点", "上海", "location_or_organizer", "上海"),
                 ("活动日期", "2025-06-01", "activity_date", "2025-06-01"),
                 ("结束日期", "2025年6月3日", "end_date", "2025-06-03"),
@@ -354,6 +383,35 @@ def test_competition_agent_requires_consent_evidence_and_confirmation(
     assert sorted(ready.candidates, key=lambda item: item.field) == expected
 
 
+@pytest.mark.parametrize("use_agent", [False, True])
+def test_scanned_paper_doi_excludes_reference_pages(
+    monkeypatch: pytest.MonkeyPatch, use_agent: bool
+) -> None:
+    front = "doi:https://doi.org/10.12669/pjms.39.4.7229"
+    reference = "doi:10.12669/pjms.333.13258"
+    blocks = [
+        AttachmentText(
+            text=text,
+            page_number=page,
+            paragraph_id=None,
+            parser="ocr",
+            ocr_confidence=0.98,
+        )
+        for page, text in enumerate([front, "19.BaladiZH,UmedaniLV.\n" + reference], 1)
+    ]
+    monkeypatch.setenv("AI_MODE", "pi")
+    monkeypatch.setattr("app.submissions.attachment_analysis.runtime_settings", Mock())
+    response = {"field": "doi", "value": reference[4:], "quote": reference}
+    monkeypatch.setattr(
+        "app.submissions.attachment_analysis.run_agent",
+        Mock(return_value=json.dumps({"candidates": [response]})),
+    )
+    (item,) = attachment_candidates("paper", blocks, "", use_agent)
+    assert item["value"] == "10.12669/pjms.39.4.7229"
+    assert item["page_number"] == 1 and item["quote"] == front
+    assert not item["auto_fill"]
+
+
 def test_ocr_date_requires_confirmation_even_at_high_confidence(
     app_env: AppEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -423,6 +481,179 @@ def test_project_agent_excludes_planned_and_as_of_dates(
         for item in ready.candidates
         if item.field == "completion_date"
     ] == [("2025-07-01", "本阶段完成日期：2025-07-01", True)]
+
+
+def paper_suggestions(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    response: str | Exception,
+    student: str = "Ann",
+) -> dict[str, Candidate]:
+    monkeypatch.setenv("AI_MODE", "pi")
+    monkeypatch.setattr("app.submissions.attachment_analysis.runtime_settings", Mock())
+    agent = (
+        Mock(side_effect=response)
+        if isinstance(response, Exception)
+        else Mock(return_value=response)
+    )
+    monkeypatch.setattr("app.submissions.attachment_analysis.run_agent", agent)
+    block = AttachmentText(text=text, page_number=1, paragraph_id=None, parser="native")
+    result = attachment_candidates("paper", [block], student, True)
+    agent.assert_called_once()
+    return {str(item["field"]): Candidate.model_validate(item) for item in result}
+
+
+@pytest.mark.parametrize(("student", "order"), [("Ann", "1"), ("Dan", "4")])
+@pytest.mark.parametrize("language", ["json", ""])
+def test_paper_suggestions_keep_source_spans(
+    monkeypatch: pytest.MonkeyPatch, student: str, order: str, language: str
+) -> None:
+    title = "A study  of\r\nline breaks"
+    byline = "Ann1, Ben2,\nCam3, Dan4"
+    text = f"{title}\n{byline}\nJournal of Testing\nJune - August 2023"
+    fields = [
+        {
+            "field": "title",
+            "value": "A study of line breaks",
+            "quote": "A study of\nline breaks",
+        },
+        {
+            "field": "authors",
+            "value": "Ann, Ben, Cam, Dan",
+            "quote": byline.replace("\n", " "),
+        },
+        {
+            "field": "journal",
+            "value": "Journal of Testing",
+            "quote": "Journal of Testing",
+        },
+        {
+            "field": "publication_date",
+            "value": "June - August 2023",
+            "quote": "June - August 2023",
+        },
+    ]
+    raw = json.dumps({"candidates": fields})
+    items = paper_suggestions(
+        monkeypatch, text, f" ```{language}\r\n{raw}\r\n``` ", student
+    )
+    assert set(items) == {"title", "authors", "author_order", "journal"}
+    assert items["title"].value == "A study of line breaks"
+    assert items["title"].quote == title
+    assert items["authors"].value == "Ann\nBen\nCam\nDan"
+    assert items["author_order"].value == order
+    assert items["author_order"].quote == items["authors"].quote == byline
+    assert all(
+        not c.auto_fill and c.page_number == 1 and c.quote in text
+        for c in items.values()
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "quote", "value"),
+    [
+        ("Ann1, Ben2", "Ann1, Ben2", "Ben, Ann"),
+        ("JoAnn1, Ben2", "Ann1, Ben2", "Ann, Ben"),
+        ("A1nn1, Ben2", "A1nn1, Ben2", "Ann, Ben"),
+        ("Ann2025, Ben2026", "Ann2025, Ben2026", "Ann, Ben"),
+        ("Ann1, Ben", "Ann1, Ben", "Ann, Ben"),
+        ("Ann1, Ben2,\nCam3", "Ann1, Ben2", "Ann, Ben"),
+        ("Ann1, Ben2,\nCam3", "Ann1, Ben2,", "Ann, Ben"),
+        ("Ann, Ben, Cam", "Ann, Ben, Cam", "Ann, Ben"),
+        ("Ann,\nBen, Cam", "Ben, Cam", "Ben, Cam"),
+    ],
+)
+def test_model_cannot_invent_or_truncate_a_byline(
+    monkeypatch: pytest.MonkeyPatch, source: str, quote: str, value: str
+) -> None:
+    raw = json.dumps(
+        {"candidates": [{"field": "authors", "value": value, "quote": quote}]}
+    )
+    assert not paper_suggestions(monkeypatch, source, raw)
+
+
+@pytest.mark.parametrize("byline", ["Ann¹, Ben²", "Ann1, Ben2", "Ann 1, Ben 2"])
+def test_original_numbered_byline_requires_confirmation(
+    monkeypatch: pytest.MonkeyPatch, byline: str
+) -> None:
+    raw = json.dumps(
+        {"candidates": [{"field": "authors", "value": byline, "quote": byline}]}
+    )
+    items = paper_suggestions(monkeypatch, byline, raw)
+    assert items["authors"].value == "Ann\nBen"
+    assert items["author_order"].value == "1"
+    assert all(not item.auto_fill and item.quote == byline for item in items.values())
+
+
+def test_duplicate_author_identity_has_no_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items = paper_suggestions(monkeypatch, "作者：Ann1, Ann2", '{"candidates":[]}')
+    assert list(items) == ["authors"]
+    assert items["authors"].value == "Ann\nAnn"
+    assert not items["authors"].auto_fill
+
+
+def test_partial_inventor_list_cannot_suggest_student_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AI_MODE", "pi")
+    monkeypatch.setattr("app.submissions.attachment_analysis.runtime_settings", Mock())
+    response = {
+        "candidates": [{"field": "inventors", "value": "李明", "quote": "李明"}]
+    }
+    monkeypatch.setattr(
+        "app.submissions.attachment_analysis.run_agent",
+        Mock(return_value=json.dumps(response)),
+    )
+    block = AttachmentText(text="张华、李明", page_number=1, paragraph_id=None)
+    assert attachment_candidates("patent", [block], "李明", True) == []
+
+
+def test_author_list_cut_by_segment_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    byline = "Ann1, Ben2"
+    text = "x" * (12000 - len(byline) - 1) + "\n" + byline + ", Cam3"
+    raw = json.dumps(
+        {"candidates": [{"field": "authors", "value": "Ann, Ben", "quote": byline}]}
+    )
+    assert not paper_suggestions(monkeypatch, text, raw)
+
+
+def test_label_cannot_auto_fill_truncated_byline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items = paper_suggestions(monkeypatch, "作者：Ann, Ben,\nCam", '{"candidates":[]}')
+    assert not items
+
+
+def test_title_cannot_join_unrelated_spans(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = json.dumps(
+        {"candidates": [{"field": "title", "value": "A study", "quote": "A study"}]}
+    )
+    for source in ("Astudy", "A new\nstudy", "Header\nReferences\nA study"):
+        assert not paper_suggestions(monkeypatch, source, raw)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        TimeoutError("private"),
+        'prefix {"candidates":[]}',
+        '{"candidates":[{"field":"title","value":1,"quote":"private"}]}',
+        '{"candidates":[{"field":"title","value":"private","quote":"private","auto_fill":true}]}',
+        '{"candidates":[{"field":"title","value":"private","quote":"private"}]}'
+        + " " * 1048576,
+    ],
+)
+def test_agent_failure_preserves_rules(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    response: str | Exception,
+) -> None:
+    items = paper_suggestions(monkeypatch, "private\n期刊：已核验期刊", response)
+    assert list(items) == ["journal"]
+    assert items["journal"].auto_fill
+    assert "private" not in caplog.text
 
 
 def test_model_requires_verbatim_evidence_and_manual_confirmation(

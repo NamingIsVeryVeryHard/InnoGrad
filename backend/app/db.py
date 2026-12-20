@@ -74,6 +74,20 @@ class Task(Base):
     reviewer_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     requirements: Mapped[dict] = mapped_column(JSON)
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    publication_status: Mapped[str] = mapped_column(String(24), server_default="draft")
+    review_deadline: Mapped[str | None] = mapped_column(String(40))
+    published_at: Mapped[str | None] = mapped_column(String(40))
+    publish_note: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def assessment_status(self) -> str:
+        if (
+            self.publication_status in ("draft", "reviewing")
+            and self.review_deadline
+            and now() >= self.review_deadline
+        ):
+            return "ready_to_publish"
+        return self.publication_status
 
 
 class Assignment(Base):
@@ -173,9 +187,34 @@ class AssessmentReview(Base):
     version_id: Mapped[str] = mapped_column(ForeignKey("submission_versions.id"), unique=True)
     reviewer_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     conclusion: Mapped[str] = mapped_column(String(30))
+    published_rank: Mapped[int | None] = mapped_column(Integer)
     result: Mapped[dict] = mapped_column(JSON)
     note: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class AssessmentAppeal(Base):
+    __tablename__ = "assessment_appeals"
+    __table_args__ = (
+        Index("ix_assessment_appeals_version_created", "version_id", "created_at"),
+        Index("ix_assessment_appeals_submission_created", "submission_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    submission_id: Mapped[str] = mapped_column(ForeignKey("submissions.id"))
+    version_id: Mapped[str] = mapped_column(ForeignKey("submission_versions.id"))
+    student_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(30), default="pending")
+    response: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    original_result: Mapped[dict[str, object]] = mapped_column(JSON)
+    updated_result: Mapped[dict[str, object] | None] = mapped_column(
+        JSON, nullable=True
+    )
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    resolved_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
 class Idempotency(Base):

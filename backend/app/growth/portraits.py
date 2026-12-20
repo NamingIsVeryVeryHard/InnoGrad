@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import Select, select
 
 from ..access import authenticated, error, get_session, visible_student
 from ..db import Archive, Audit, Decision, File, PortraitSnapshot, Submission, Version
+from ..submissions.achievement_identity import group_achievements
 from .warnings import warnings_for
 
 router = APIRouter()
@@ -22,6 +23,20 @@ FIELDS = {
         "contribution",
     ),
     "annual": ("summary", "plan"),
+    "patent": (
+        "title",
+        "patent_type",
+        "application_number",
+        "applicant",
+        "inventors",
+        "inventor_order",
+        "application_date",
+        "patent_status",
+        "publication_number",
+        "publication_date",
+        "grant_number",
+        "grant_date",
+    ),
     "midterm": ("summary", "plan", "grade_stage"),
     "scholarship": ("summary", "research_application", "student_service"),
     "software_copyright": (
@@ -214,6 +229,23 @@ def build_guidance(records):
     }
 
 
+def effective_archives(student_id: str) -> Select[Submission, Archive, Version]:
+    """Read approved versions newest first so the latest archive represents a group."""
+    return (
+        select(Submission, Archive, Version)
+        .join(Archive, Submission.effective_archive_id == Archive.id)
+        .join(Version, Archive.version_id == Version.id)
+        .join(Decision, Archive.decision_id == Decision.id)
+        .where(
+            Submission.student_id == student_id,
+            Version.submission_id == Submission.id,
+            Decision.version_id == Version.id,
+            Decision.outcome == "approved",
+        )
+        .order_by(Archive.created_at.desc(), Archive.id.desc())
+    )
+
+
 def student_guidance(session, student_id):
     rows = session.execute(
         select(Submission, Archive, PortraitSnapshot)
@@ -240,12 +272,15 @@ def portrait(
     if not student:
         error(404, "学生不存在或无权访问")
     rows = session.execute(
-        select(Submission, Archive, PortraitSnapshot)
-        .join(Archive, Submission.effective_archive_id == Archive.id)
+        effective_archives(student_id)
+        .add_columns(PortraitSnapshot)
         .outerjoin(PortraitSnapshot, PortraitSnapshot.archive_id == Archive.id)
-        .where(Submission.student_id == student_id)
-        .order_by(Archive.created_at, Archive.id)
     ).all()
+    groups = group_achievements(
+        (student_id, sub.kind, version.snapshot.get("form", {}), (sub, archive, snap))
+        for sub, archive, version, snap in rows
+        if snap
+    )
     records = [
         {
             "archive_id": archive.id,
@@ -253,9 +288,18 @@ def portrait(
             "snapshot_id": snap.id,
             "rule_version": snap.rule_version,
             **snap.payload,
+            "related_submissions": [
+                {
+                    "submission_id": other.id,
+                    "archive_id": source.id,
+                    "version_id": source.version_id,
+                    "snapshot_id": snapshot.id,
+                }
+                for other, source, snapshot in group[1:]
+            ],
         }
-        for sub, archive, snap in rows
-        if snap
+        for group in reversed(groups)
+        for _, archive, snap in [group[0]]
     ]
     return JSONResponse(
         {
@@ -263,9 +307,10 @@ def portrait(
             "student_name": student.name,
             "basis": "current_effective_archives",
             "records": records,
-            "pending_snapshot_count": sum(snap is None for _, _, snap in rows),
+            "pending_snapshot_count": sum(snap is None for _, _, _, snap in rows),
             "counts": {
                 "paper_records": sum(r["kind"] == "paper" for r in records),
+                "patent_records": sum(r["kind"] == "patent" for r in records),
                 "annual_records": sum(r["kind"] == "annual" for r in records),
                 "software_copyright_records": sum(
                     r["kind"] == "software_copyright" for r in records
@@ -278,7 +323,7 @@ def portrait(
             },
             "ability_assessment": "待评价",
             "inferences": [],
-            "notice": "只统计当前有效申报记录，尚未实现成果主档去重；不代表论文总数、能力得分或学校资格认定。",
+            "notice": "同一学生的有效归档按成果标识去重，展示最近一次归档。无法确定为同一成果的申报分别计数。",
         },
         headers={"Cache-Control": "no-store"},
     )

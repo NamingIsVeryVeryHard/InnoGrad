@@ -60,7 +60,7 @@ REVIEW_WORKFLOW=agent
 - 普通材料由教师决定时，设置 `REVIEW_WORKFLOW=manual`。启用自动审核时，设置 `REVIEW_WORKFLOW=agent`。单独设置 `AI_MODE=agent` 表示调用外部 `/review` 服务。其他模式见[协议说明](AI接入说明.md)。
 - API 和 Worker 必须使用同一数据库和附件目录。两个进程都需读到模型配置。进程环境变量优先于 `.env`。如配置 `AI_CONFIG_FILE`，加载器只从该文件补充未设置的 `AI_BASE_URL`、`AI_MODEL` 和 `AI_API_KEY`。
 - 使用校内 MinerU 时配置 `MINERU_BASE_URL` 或 `MINERU_SERVER_URL`。文件解析与勾选模型辅助提取是两个独立步骤。启用远程解析时，PDF 和图片会发给解析服务。
-- 若同时启用奖学金和中期考核评分，为专项服务配置 `ASSESSMENT_MODEL_BASE_URL`、`ASSESSMENT_MODEL_NAME` 和所需的 `ASSESSMENT_MODEL_API_KEY`。
+- 奖学金和中期考核默认共用 Pi 的模型配置。使用 DSH 或需要独立评分服务时，同时配置 `ASSESSMENT_MODEL_BASE_URL` 和 `ASSESSMENT_MODEL_NAME`，按需设置 `ASSESSMENT_MODEL_API_KEY`。同一个 Worker 处理普通审核和专项评分。
 
 运行以下命令核对配置格式及引擎路径。成功时只打印模式和协议。这一步只检查本地配置。
 
@@ -88,7 +88,7 @@ uv run --locked alembic upgrade head
 uv run --locked alembic current
 ```
 
-本次迁移结束后应看到 `b9121d543e71`。仅在空的开发库中按 [README 的初始化步骤](../README.md#93-仅在空开发库初始化账号一次)创建演示账号。已有账号的环境直接启动。
+本次迁移结束后应看到 `b7d91ae3f024`。仅在空的开发库中按 [README 的初始化步骤](../README.md#93-仅在空开发库初始化账号一次)创建演示账号。已有账号的环境直接启动。
 
 ```sh
 uv run --locked python -m app.run_local

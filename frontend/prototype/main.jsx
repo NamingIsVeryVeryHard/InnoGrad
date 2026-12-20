@@ -12,7 +12,7 @@ function CampusWorkspace() {
       <div id="app"></div>
       <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
       <div id="toast" role="status" aria-live="polite"></div>
-      <AgentChat />
+      <AgentChat hideForStudents />
     </>
   );
 }

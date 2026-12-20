@@ -1,3 +1,10 @@
+import {
+  checkText,
+  displayLabel,
+  evidencePlace,
+  submissionLabel,
+} from "./submission-display.js";
+
 export const annualReviewLabels = {
   reviewing: "系统审核中",
   needs_evidence: "待补充证明",
@@ -10,7 +17,7 @@ export const annualReviewLabels = {
 };
 
 const progressText = {
-  reviewing: "系统正在核对该版本的材料，审核结束后会更新进度。",
+  reviewing: "系统正在核对本次提交的材料，审核结束后会更新进度。",
   retrying: "审核服务暂时不可用。系统会自动重试，你无需重交这份报告。",
   operations: "系统多次尝试审核均未成功，已转交运维人员处理，无需重交。",
   approved: "系统正在归档。",
@@ -30,7 +37,7 @@ const ruleNames = {
 export function annualIssueName(item) {
   return Object.hasOwn(ruleNames, item.rule_id)
     ? ruleNames[item.rule_id]
-    : item.explanation || "需要核对的报告内容";
+    : checkText(item.explanation) || "需要核对的报告内容";
 }
 
 const issueStates = {
@@ -56,10 +63,10 @@ const jobLabels = {
 };
 
 export function recordStatusLabel(record, labels) {
-  return (
-    annualReviewLabels[record.annual_review?.state] ||
-    labels[record.status] ||
-    record.status
+  return displayLabel(
+    annualReviewLabels,
+    record.annual_review?.state,
+    displayLabel(labels, record.status, "状态待确认"),
   );
 }
 
@@ -109,15 +116,13 @@ function renderEvidence(citations, files) {
     let group = groups.get(key);
     if (!group) {
       group = node("div", null, "annual-source");
-      const place = evidence.page_number
-        ? `第 ${evidence.page_number} 页`
-        : evidence.paragraph_id
-          ? `段落 ${evidence.paragraph_id}`
-          : "原件";
+      const place = evidencePlace(evidence);
       group.append(
         original(
           evidence.file_id,
-          `${files.get(evidence.file_id) || "查看原件"} · ${place}`,
+          [files.get(evidence.file_id) || "查看原件", place]
+            .filter(Boolean)
+            .join(" · "),
           evidence.page_number,
         ),
       );
@@ -156,8 +161,10 @@ function issueForm({ type, record, issue, files, submit, buttonClass }) {
     page.min = "1";
     const paragraph = node("input");
     paragraph.name = "paragraph_id";
+    paragraph.type = "number";
+    paragraph.min = "1";
     const pageField = field("PDF 页码（选填）", page);
-    const paragraphField = field("原文段落（选填）", paragraph);
+    const paragraphField = field("原文段落序号（选填）", paragraph);
     const updateLocation = () => {
       const name = files.get(file.value) || "";
       pageField.hidden = !/\.pdf$/i.test(name);
@@ -222,7 +229,7 @@ function issueForm({ type, record, issue, files, submit, buttonClass }) {
       if (data.get("page_number"))
         body.page_number = Number(data.get("page_number"));
       if (data.get("paragraph_id")?.trim())
-        body.paragraph_id = data.get("paragraph_id").trim();
+        body.paragraph_id = `p-${Number(data.get("paragraph_id"))}`;
     }
     const buttons = form
       .closest("[data-annual-review]")
@@ -260,11 +267,14 @@ export function renderAnnualReview(
   const version = record.versions.find((v) => v.id === review.version_id);
   const files = new Map(record.files.map((file) => [file.id, file.name]));
   const heading = node("div", null, "annual-heading");
-  const status = node("h3", annualReviewLabels[review.state]);
+  const status = node("h3", recordStatusLabel(record, {}));
   status.setAttribute("role", "status");
   heading.append(
     status,
-    node("span", version ? `年度报告 · 第 ${version.number} 版` : "年度报告"),
+    node(
+      "span",
+      version ? `年度报告 · ${submissionLabel(version.number)}` : "年度报告",
+    ),
     actionButton("刷新审核进度", () => run(reload), "annual-refresh"),
   );
   section.append(heading);
@@ -278,16 +288,30 @@ export function renderAnnualReview(
     ? `请处理以下 ${disputed} 项争议。每项意见都会发给学生。`
     : review.can_supplement || review.can_appeal
       ? `请补充以下 ${need} 项材料。若已提交相关证明，请注明证明所在的位置。`
-      : {
-          needs_evidence: "学生正在补充材料，您无需审核。",
-          disputed: student
-            ? "已交给指定老师处理，你可以在这里查看结果。"
-            : "已交给指定老师处理，您无需操作。",
-          returned: student
-            ? "请按老师的意见修改报告或补充证明后重新提交。"
-            : "已退回学生修改，您无需操作。",
-        }[review.state] || progressText[review.state];
+      : displayLabel(
+          {
+            needs_evidence: "学生正在补充材料，您无需审核。",
+            disputed: student
+              ? "已交给指定老师处理，你可以在这里查看结果。"
+              : "已交给指定老师处理，您无需操作。",
+            returned: student
+              ? "请按老师的意见修改报告或补充证明后重新提交。"
+              : "已退回学生修改，您无需操作。",
+          },
+          review.state,
+          displayLabel(progressText, review.state, ""),
+        );
   if (guidance) section.append(node("p", guidance, "annual-guidance"));
+  for (const hint of review.reference_hints || []) {
+    const message = node("div", null, "annual-message");
+    message.append(
+      node("strong", "成果关联提醒"),
+      node("p", hint.explanation),
+      node("p", hint.suggestion),
+      ...renderEvidence(hint.evidence, files),
+    );
+    section.append(message);
+  }
   const correction =
     student &&
     review.state === "returned" &&
@@ -325,7 +349,13 @@ export function renderAnnualReview(
     const name = annualIssueName(issue);
     card.append(node("h4", name));
     if (review.issues.length > 1)
-      card.append(node("p", issueStates[issue.state], "annual-item-state"));
+      card.append(
+        node(
+          "p",
+          displayLabel(issueStates, issue.state, "待核对"),
+          "annual-item-state",
+        ),
+      );
     if (issue.decision) {
       const message = node("div", null, "annual-message");
       message.append(
@@ -360,11 +390,13 @@ export function renderAnnualReview(
         ),
       );
     else if (student && issue.state === "needs_evidence" && issue.suggestion)
-      card.append(node("p", issue.suggestion));
+      card.append(node("p", checkText(issue.suggestion)));
     const source = node("details", null, "annual-basis");
     source.open = deciding || conflicting;
     source.append(node("summary", "核对说明与原件"));
-    if (name !== issue.explanation) source.append(node("p", issue.explanation));
+    const explanation = checkText(issue.explanation);
+    if (explanation && name !== explanation)
+      source.append(node("p", explanation));
     source.append(...renderEvidence(issue.evidence, files));
     const citedFiles = new Set(issue.evidence.map((item) => item.file_id));
     for (const id of issue.file_ids) {
@@ -444,7 +476,7 @@ export function renderAnnualReview(
     history.append(
       node(
         "summary",
-        `${label} · V${jobVersion.number} · ${jobLabels[job.status] || job.status}`,
+        `${label} · ${submissionLabel(jobVersion.number)} · ${displayLabel(jobLabels, job.status, "状态待确认")}`,
       ),
     );
     const body = node("div");
@@ -456,17 +488,23 @@ export function renderAnnualReview(
       run(async () => {
         const result = await api(`/ai-jobs/${job.id}`);
         body.replaceChildren(
-          node("p", `${jobLabels[result.status] || result.status} · ${label}`),
+          node(
+            "p",
+            `${displayLabel(jobLabels, result.status, "状态待确认")} · ${label}`,
+          ),
         );
-        if (result.error) body.append(node("p", result.error));
+        if (result.error)
+          body.append(node("p", "本次审核未完成，请查看最新审核进度。"));
         for (const check of result.result?.checks || []) {
           const title = annualIssueName(check);
           body.append(node("h4", title));
-          if (title !== check.explanation)
-            body.append(node("p", check.explanation));
-          if (check.suggestion) body.append(node("p", check.suggestion));
+          const explanation = checkText(check.explanation);
+          if (explanation && title !== explanation)
+            body.append(node("p", explanation));
+          if (check.suggestion)
+            body.append(node("p", checkText(check.suggestion)));
           for (const limitation of check.limitations || [])
-            body.append(node("p", limitation));
+            body.append(node("p", checkText(limitation)));
           body.append(...renderEvidence(check.evidence || [], files));
         }
       });
@@ -503,13 +541,13 @@ export function renderAnnualOperations(
   const section = node("section", null, "card annual-review");
   section.dataset.annualOperations = "";
   section.append(node("h2", "年度报告审核故障"));
-  if (!rows.length) section.append(node("p", "目前没有需要处理的年度报告审核故障。"));
+  if (!rows.length)
+    section.append(node("p", "目前没有需要处理的年度报告审核故障。"));
   for (const job of rows) {
     const row = node("section", null, "version evidence");
     row.dataset.annualOperation = job.job_id;
     row.append(
-      node("h3", `审核作业 ${job.job_id}`),
-      node("p", `提交版本 ${job.version_id} · 已尝试 ${job.attempts} 次`),
+      node("h3", `年度报告审核失败 · 已尝试 ${job.attempts} 次`),
       node("p", job.error),
     );
     if (job.finished_at) {

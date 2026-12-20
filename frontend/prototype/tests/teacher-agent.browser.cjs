@@ -885,10 +885,10 @@ async function openWorkspace(
             kind: "paper",
             status: "archived",
             lock_version: 1,
-            current_version_id: "version-1",
+            current_version_id: "version-sub-1",
             versions: [
               {
-                id: "version-1",
+                id: "version-sub-1",
                 number: 1,
                 created_at: "2026-06-11T00:00:00Z",
                 snapshot: {
@@ -914,17 +914,28 @@ async function openWorkspace(
       if (endpoint === "/students/stu-1/portrait")
         return route.fulfill({
           json: {
+            student_id: "stu-1",
+            student_name: "联调学生甲",
+            records: [
+              {
+                submission_id: "sub-1",
+                version_id: "version-sub-1",
+                version_number: 1,
+                kind: "paper",
+                archived_at: stamp,
+                facts: [
+                  {
+                    field: "title",
+                    value: "合成甲当年发表",
+                    verification: "human_approved_submission",
+                  },
+                ],
+              },
+            ],
             periods: ["2026"],
             warnings: [],
             entries: [],
-            counts: {
-              materials: 2,
-              archives: 2,
-              papers: 2,
-              annual: 0,
-              pending: 0,
-              returned: 0,
-            },
+            counts: { paper_records: 1, annual_records: 0 },
             dimensions: [],
             sources: [],
             trend: [],
@@ -1164,7 +1175,7 @@ test("更多菜单可键盘导航、点外收起，Escape 不关闭对话", asyn
   assert.ok(await panel.getByLabel("你的问题").isVisible());
 });
 
-test("管理面板可检索历史、保存和清除偏好，部署引擎只读", async (t) => {
+test("管理面板可检索历史、保存和清除偏好，隐藏部署引擎", async (t) => {
   const harness = {
     runtime: "pi",
     can_steer: true,
@@ -1181,7 +1192,8 @@ test("管理面板可检索历史、保存和清除偏好，部署引擎只读",
   await page.setViewportSize({ width: 360, height: 640 });
   await openAgent();
   await menuAction(panel, "运行记录");
-  await panel.getByText("Pi", { exact: true }).waitFor();
+  await panel.getByText("最近的查询", { exact: true }).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /当前引擎|Pi/);
   await panel.getByText("运行中 1 · 排队中 2").waitFor();
   await menuAction(panel, "偏好设置");
   await panel.getByLabel("回答详略").selectOption("brief");
@@ -1410,7 +1422,8 @@ test(
     await panel.getByRole("button", { name: "收起对话" }).click();
     await openAgent();
     await menuAction(panel, "运行记录");
-    await panel.getByText("DSH", { exact: true }).waitFor();
+    await panel.getByText("最近的查询", { exact: true }).waitFor();
+    assert.doesNotMatch(await panel.innerText(), /当前引擎|DSH/);
     assert.doesNotMatch(
       await panel.innerText(),
       /secret-key|query_papers|查询论文/,
@@ -1812,18 +1825,31 @@ function assertTurnRequest(write, expectedVersion, input) {
   assert.ok(write.headers["idempotency-key"]);
 }
 
-for (const entry of ["/", "/prototype/"]) {
-  test(`teacher can open the assistant during identity loading at ${entry}`, async (t) => {
-    const { page, panel, hold } = await openWorkspace(t, "teacher", entry);
-    const identity = hold("holdIdentity");
-    await page.reload({ waitUntil: "commit" });
-    await identity.entered;
-    await page.getByRole("button", { name: "打开 Agent 助手" }).click();
-    await panel.waitFor();
-    identity.release();
-    await panel.getByRole("textbox", { name: "你的问题" }).waitFor();
-  });
-}
+test("teacher can open the assistant during identity loading at /", async (t) => {
+  const { page, panel, hold } = await openWorkspace(t, "teacher", "/");
+  const identity = hold("holdIdentity");
+  await page.reload({ waitUntil: "commit" });
+  await identity.entered;
+  await page.getByRole("button", { name: "打开 Agent 助手" }).click();
+  await panel.waitFor();
+  identity.release();
+  await panel.getByRole("textbox", { name: "你的问题" }).waitFor();
+});
+
+test("主站确认教师身份后显示助手并可打开教师会话", async (t) => {
+  const { page, panel, hold, openAgent } = await openWorkspace(
+    t,
+    "teacher",
+    "/prototype/",
+  );
+  const identity = hold("holdIdentity");
+  await page.reload({ waitUntil: "commit" });
+  await identity.entered;
+  assert.equal(await page.locator("#innograd-agent").count(), 0);
+  identity.release();
+  await openAgent();
+  await panel.getByRole("textbox", { name: "你的问题" }).waitFor();
+});
 
 test("teacher opens the floating popup without a redundant page", async (testContext) => {
   const { page, panel, openAgent, errors } = await openWorkspace(
@@ -1914,6 +1940,7 @@ test("teacher renders Chinese results, citations, evidence, and material details
   assert.equal(await card.locator(".paper-table-head").isVisible(), false);
   const evidence = card.locator(".paper-item").first();
   await evidence.getByText("申报信息").click();
+  assert.doesNotMatch(await evidence.innerText(), /提交编号|sub-1|提交版本/);
   await evidence.getByText("发表状态", { exact: true }).first().waitFor();
   await evidence
     .locator("details")
@@ -1977,6 +2004,11 @@ for (const entry of ["/", "/prototype/"]) {
     await page.reload();
     await openAgent();
     await prose.getByRole("button", { name: "合成甲当年发表" }).click();
+    await panel
+      .getByRole("dialog", { name: "原始材料" })
+      .getByText("负责实验与论文撰写")
+      .waitFor();
+    await panel.getByRole("button", { name: "打开材料页面" }).click();
     if (entry === "/") {
       await page
         .locator("#detail h2")
@@ -1989,6 +2021,7 @@ for (const entry of ["/", "/prototype/"]) {
       await page.getByLabel("关闭").click();
     }
     await prose.getByRole("button", { name: "联调学生甲" }).click();
+    await panel.getByRole("button", { name: "打开完整画像" }).click();
     await page.waitForURL(/#portraits$/);
     assert.equal(await page.getByLabel("选择画像学生").inputValue(), "stu-1");
     assert.deepEqual(errors, []);
@@ -2029,6 +2062,7 @@ test("正文的原始材料入口可打开附件详情，重载后仍可使用",
   const showAttachment = async () => {
     await panel.getByText(/^材料来源（\d+）$/).click();
     await material.click();
+    await panel.getByRole("button", { name: "打开材料页面" }).click();
     await detail
       .getByRole("heading", { name: "论文成果 · 材料详情" })
       .waitFor();
@@ -2082,8 +2116,8 @@ test("同题申报在窄屏和全屏都能区分，来源只有一个且保留�
   const table = panel.getByRole("table", { name: "查询明细" });
   await table.waitFor();
   assert.deepEqual(await table.locator(".submission-label").allTextContents(), [
-    "编号 sub-1",
-    "编号 sub-2",
+    "同题申报 1",
+    "同题申报 2",
   ]);
   for (const width of [320, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 844 });
@@ -2111,7 +2145,7 @@ test("同题申报在窄屏和全屏都能区分，来源只有一个且保留�
   await source.getByRole("link", { name: "发表证明.pdf" }).first().waitFor();
   assert.deepEqual(
     await source.locator(".submission-label").allTextContents(),
-    ["编号 sub-1", "编号 sub-2"],
+    ["同题申报 1", "同题申报 2"],
   );
   assert.deepEqual(errors, []);
 });
@@ -2208,7 +2242,7 @@ test("ambiguous titles open the source and each row keeps its own destination", 
   assert.equal(await titles.count(), 2);
   assert.deepEqual(
     await titles.locator(".submission-label").allTextContents(),
-    ["编号 sub-1", "编号 sub-2"],
+    ["同题申报 1", "同题申报 2"],
   );
   await titles.first().click();
   await page.getByRole("heading", { name: "论文成果 · 材料详情" }).waitFor();
@@ -2566,7 +2600,7 @@ test("A2UI 1.0 chart and table details stay local and search survives clicks", a
   await search.fill("录用");
   const chart = panel.locator("[data-component=BarChart]");
   const table = panel.locator("[data-component=DataTable]");
-  const published = chart.getByRole("button", { name: /已发表/ });
+  const published = chart.getByRole("button", { name: "已发表 2条" });
   const accepted = chart.getByRole("button", { name: /已录用/ });
   await published.click();
   await chart
@@ -3010,8 +3044,12 @@ test("native prose, a bound published count and its material source survive relo
   await openAgent();
   await (await assertAnswer()).click();
   await page.getByRole("heading", { name: "论文成果 · 材料详情" }).waitFor();
-  await page.locator("#dialog").getByLabel("关闭", { exact: true }).click();
+  await panel
+    .getByRole("dialog", { name: "原始材料" })
+    .getByLabel("关闭", { exact: true })
+    .click();
   await student.click();
+  await panel.getByRole("button", { name: "打开完整画像" }).click();
   await page.waitForURL(/#portraits$/);
   assert.equal(await page.getByLabel("选择画像学生").inputValue(), "stu-1");
   assert.deepEqual(errors, []);
@@ -3754,7 +3792,7 @@ test("scholarship filters, scores, Shanghai dates and evidence survive history r
   await card.locator(".paper-title .record-link").waitFor();
   await card.getByText("申报信息").click();
   await card.getByText("82", { exact: true }).waitFor();
-  assert.doesNotMatch(await card.innerText(), /论文/);
+  assert.doesNotMatch(await card.innerText(), /论文|task-1|任务编号/);
   assert.equal(
     await card.locator(".paper-date time").innerText(),
     "2026年11月23日",
@@ -3772,6 +3810,51 @@ test("scholarship filters, scores, Shanghai dates and evidence survive history r
     "分组：申请标题",
   ])
     assert.ok(chips.includes(text), chips);
+  assert.deepEqual(errors, []);
+});
+
+test("原生对话只返回文字时仍能清除已归档筛选并查看名单", async (t) => {
+  const { panel, openAgent, sendQuestion, writes, errors } =
+    await openWorkspace(t, "teacher", "/prototype/", {
+      turnResponse(reply) {
+        const response = scholarshipResponse(reply);
+        response.result.applied_query.application_filters =
+          reply.turn.turn_index === 1 ? { review_status: "archived" } : {};
+        response.turn.messages = nativeSurface("answer", [
+          { id: "root", component: "Text", text: "已归档的申请共一份。" },
+        ]);
+        return response;
+      },
+    });
+  await openAgent();
+  await sendQuestion("查看已归档的奖学金申请");
+  const filters = panel.getByLabel("当前筛选条件");
+  await filters.getByRole("button", { name: /归档/ }).click();
+  await panel
+    .locator(".answer-detail")
+    .getByText("联调学生甲")
+    .first()
+    .waitFor();
+  assertDrill(writes.at(-1), firstRun, { remove_filter: "review_status" });
+  assert.equal(await filters.getByRole("button", { name: /归档/ }).count(), 0);
+  await panel.getByRole("button", { name: "恢复原筛选" }).click();
+  await filters.getByRole("button", { name: /归档/ }).waitFor();
+  assert.equal(await panel.locator(".answer-detail").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("移除奖学金申请筛选只发送本轮字段，保留分组", async (t) => {
+  const { panel, openAgent, sendQuestion, writes, errors } =
+    await openWorkspace(t, "teacher", "/prototype/", {
+      turnResponse: scholarshipResponse,
+    });
+  await openAgent();
+  await sendQuestion("按申请标题统计学业奖学金");
+  const chips = resultCard(panel, firstRun).getByLabel("当前筛选条件");
+  await chips.getByRole("button", { name: "年级：未填写" }).click();
+  await panel.locator(".answer-detail .teacher-view").first().waitFor();
+  assertDrill(writes.at(-1), firstRun, { remove_filter: "grade" });
+  assert.equal(await chips.getByRole("button", { name: /分组/ }).count(), 0);
   assert.deepEqual(errors, []);
 });
 
@@ -3799,6 +3882,66 @@ test("奖学金人数和空标题分组转发对应的点击事件", async (t) =
   });
   assert.deepEqual(errors, []);
 });
+
+for (const [field, value, label] of [
+  ["title", "学业奖学金", "学业奖学金"],
+  ["review_status", "approved", "已通过"],
+]) {
+  test(`按${label}分组，区分两份申请和一名申请学生，姓名打开画像`, async (t) => {
+    const { panel, openAgent, sendQuestion, writes, errors } =
+      await openWorkspace(t, "teacher", "/prototype/", {
+        turnResponse(reply) {
+          const response = scholarshipResponse(reply);
+          const { applied_query, summary, items } = response.result;
+          if (reply.turn.turn_index === 1) {
+            applied_query.application_group = field;
+            summary.metrics[0].value = 2;
+            summary.headline = "共有 2 份申请，涉及 1 名学生。";
+            summary.breakdown = [
+              {
+                label,
+                group_key: { [field]: value },
+                record_count: 2,
+                student_count: 1,
+                drilldown_patch: {
+                  ...applicationPatch,
+                  application_filters: {
+                    ...applicationFilters,
+                    [field]: value,
+                  },
+                },
+              },
+            ];
+          } else {
+            items[0].matched_record_count = 2;
+            applied_query.application_filters = {
+              ...applicationFilters,
+              [field]: value,
+            };
+          }
+          return response;
+        },
+      });
+    await openAgent();
+    await sendQuestion("奖学金申请涉及多少人？");
+    const group = resultCard(panel, firstRun).getByLabel("查询结果分布");
+    await group.getByRole("button", { name: `${label} 2份` }).waitFor();
+    await group
+      .getByRole("button", { name: `${label} 1人，查看学生名单` })
+      .click();
+    const detail = panel.locator(".answer-detail");
+    await detail.getByRole("button", { name: "联调学生甲" }).click();
+    assertDrill(writes.at(-1), firstRun, {
+      group_key: { [field]: value },
+      measure: "student_count",
+    });
+    await panel
+      .getByRole("dialog", { name: "学生画像" })
+      .getByRole("heading", { name: "联调学生甲" })
+      .waitFor();
+    assert.deepEqual(errors, []);
+  });
+}
 
 test("A2UI uses authorized scholarship applications and applicant metrics", async (t) => {
   const { panel, openAgent, sendQuestion, writes, errors } =
@@ -3996,7 +4139,7 @@ test("数字和日期筛选在原回答内更新，刷新后只保留真实提�
   ]);
   assert.deepEqual(
     await updated.locator(".answer-table .submission-label").allTextContents(),
-    ["编号 sub-1", "编号 sub-2"],
+    ["同题申报 1", "同题申报 2"],
   );
   await updated
     .locator(".filter-chips")
@@ -4065,12 +4208,30 @@ test("material and portrait actions stay inside the app", async (testContext) =>
   await openAgent();
   await sendQuestion(firstQuestion);
   const overview = resultCard(panel, firstRun);
+  await overview
+    .locator(".paper-item")
+    .first()
+    .getByText("第 1 次提交", { exact: true })
+    .waitFor();
   await overview.locator(".paper-title .record-link").first().click();
   await page
     .getByRole("heading", { name: "论文成果 · 材料详情", exact: true })
     .waitFor();
   await page.getByLabel("关闭").click();
+  const before = page.url();
   await overview.locator(".paper-student .record-link").first().click();
+  const portrait = panel.getByRole("dialog", { name: "学生画像" });
+  await portrait.getByRole("heading", { name: "联调学生甲" }).waitFor();
+  await portrait.getByRole("button", { name: "查看原始材料" }).click();
+  const drawer = panel.getByRole("dialog", { name: "原始材料" });
+  await drawer.getByRole("link", { name: "发表证明.pdf" }).waitFor();
+  await page.keyboard.press("Escape");
+  await portrait.getByRole("heading", { name: "联调学生甲" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(page.url(), before);
+  assert.ok(await overview.isVisible());
+  await overview.locator(".paper-student .record-link").first().click();
+  await portrait.getByRole("button", { name: "打开完整画像" }).click();
   await page.waitForURL(/#portraits$/);
   await page.getByLabel("选择画像学生").waitFor();
   assert.equal(new URL(page.url()).pathname, "/prototype/");
@@ -4102,6 +4263,7 @@ test("the console portrait button opens the student's workspace portrait", async
     .getByRole("button", { name: "联调学生甲", exact: true })
     .first()
     .click();
+  await panel.getByRole("button", { name: "打开完整画像" }).click();
   await page.waitForURL("**/prototype/?student=stu-1#portraits");
   assert.equal(await page.getByLabel("选择画像学生").inputValue(), "stu-1");
 });
@@ -4342,10 +4504,9 @@ test(
     assert.equal(await resultCard(panel, secondRun).count(), 0);
     pending.release();
     await panel
-      .getByText(
-        "无法连接服务器。请检查服务状态；未确认成功的操作请先刷新核对。",
-        { exact: true },
-      )
+      .getByText("网络连接中断。请刷新页面，确认操作是否成功。", {
+        exact: true,
+      })
       .waitFor();
     assert.equal(
       await panel.getByLabel("你的问题").inputValue(),
@@ -4359,7 +4520,7 @@ test(
     await panel.getByRole("button", { name: "发送追问", exact: true }).click();
     await panel
       .getByRole("status")
-      .filter({ hasText: "无法连接服务器" })
+      .filter({ hasText: "网络连接中断" })
       .waitFor({ state: "hidden" });
     await panel.locator(".loading-indicator").waitFor({ state: "hidden" });
     const turnWrites = writes.filter((item) => item.endpoint === turnEndpoint);
@@ -4394,7 +4555,9 @@ test("composer respects IME and Shift+Enter, then rotates the write key after a 
   assert.equal(writes.length, 0);
   faults.rejectNextTurn = true;
   await input.press("Enter");
-  await panel.getByText("对话版本已更新", { exact: true }).waitFor();
+  await panel
+    .getByText("对话已更新，请核对后重新发送。", { exact: true })
+    .waitFor();
   const original = writes.at(-1);
   assert.equal(await input.inputValue(), original.body.input.message);
   await input.press("Enter");
@@ -4406,28 +4569,50 @@ test("composer respects IME and Shift+Enter, then rotates the write key after a 
   assert.deepEqual(writes.at(-1).body, original.body);
 });
 
-test("student and operator keep preset guides without teacher-agent calls", async (testContext) => {
-  for (const role of ["student", "operator"]) {
-    const { page, panel, openAgent, sendQuestion, reads, writes, errors } =
-      await openWorkspace(testContext, role, "/prototype/");
-    await openAgent();
+test("主站学生页面不挂载助手、侧栏或预设使用指引", async (t) => {
+  const { page, reads, writes, errors } = await openWorkspace(
+    t,
+    "student",
+    "/prototype/",
+  );
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 850 });
+    assert.equal(
+      await page.locator("#innograd-agent, #agent-panel, .launcher").count(),
+      0,
+    );
     assert.equal(
       await page
-        .getByRole("button", { name: "Agent 论文问答", exact: true })
+        .getByText(/你的研究生成长助手|仅提供操作指引|如何提交论文材料/)
         .count(),
       0,
     );
-    await panel
-      .getByText("使用指引模式 · AI 对话服务暂未接入", { exact: true })
-      .waitFor();
-    assert.equal(await panel.getByLabel("最近对话").count(), 0);
-    assert.equal(await panel.getByLabel("你的问题").count(), 0);
-    await sendQuestion("如何提交论文材料？");
-    await panel.getByText(/新建论文工作稿/).waitFor();
-    assert.deepEqual(reads, []);
-    assert.deepEqual(writes, []);
-    assert.deepEqual(errors, []);
   }
+  assert.deepEqual(reads, []);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});
+
+test("operator keeps preset guides without teacher-agent calls", async (testContext) => {
+  const { page, panel, openAgent, sendQuestion, reads, writes, errors } =
+    await openWorkspace(testContext, "operator", "/prototype/");
+  await openAgent();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Agent 论文问答", exact: true })
+      .count(),
+    0,
+  );
+  await panel
+    .getByText("仅提供操作指引，无法查询个人数据或代办任务。", { exact: true })
+    .waitFor();
+  assert.equal(await panel.getByLabel("最近对话").count(), 0);
+  assert.equal(await panel.getByLabel("你的问题").count(), 0);
+  await sendQuestion("如何提交论文材料？");
+  await panel.getByText(/新建论文工作稿/).waitFor();
+  assert.deepEqual(reads, []);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
 });
 
 test("manager starts a separate paper conversation in the root workspace", async (testContext) => {
@@ -4534,15 +4719,100 @@ test("A2UI opens materials with the scholarship application ID", async (t) => {
     },
   );
   await openAgent();
+  await page.route("**/api/v1/submissions/sub-1", (route) =>
+    route.fulfill({
+      json: {
+        id: "sub-1",
+        kind: "scholarship",
+        current_version_id: "v-2",
+        versions: [
+          {
+            id: "v-1",
+            number: 1,
+            created_at: stamp,
+            snapshot: {
+              form: { title: "学业奖学金申请" },
+              file_ids: ["proof"],
+            },
+          },
+          {
+            id: "v-2",
+            number: 2,
+            created_at: stamp,
+            snapshot: { form: { title: "新版标题" }, file_ids: ["new-proof"] },
+          },
+        ],
+        files: [
+          { id: "proof", name: "获奖证书.pdf" },
+          { id: "new-proof", name: "新版证书.pdf" },
+        ],
+        decisions: [
+          {
+            version_id: "v-1",
+            actor_type: "human",
+            outcome: "approved",
+            opinion: "与原件相符",
+          },
+        ],
+        ai_jobs: [{ id: "job-1", version_id: "v-1" }],
+      },
+    }),
+  );
+  await page.route("**/api/v1/ai-jobs/job-1", (route) =>
+    route.fulfill({
+      json: {
+        id: "job-1",
+        version_id: "v-1",
+        result: {
+          checks: [
+            {
+              rule_id: "title",
+              evidence: [
+                { file_id: "proof", quote: "学业一等奖学金", page_number: 2 },
+                { file_id: "new-proof", quote: "其他版本的证据" },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/api/v1/submissions/sub-1/assessment", (route) =>
+    route.fulfill({
+      json: {
+        version_id: "v-1",
+        publication_status: "published",
+        history: [],
+        result: { total: 82, scores: {} },
+        current_review: { conclusion: "approved" },
+        agent: { status: "succeeded" },
+      },
+    }),
+  );
+  await page.route("**/api/v1/assessments/schema", (route) =>
+    route.fulfill({ json: { scholarship_fields: [] } }),
+  );
+  await page.route("**/api/v1/submissions/sub-1/assessment/appeal", (route) =>
+    route.fulfill({ json: { version_id: "v-1", appeals: [] } }),
+  );
   await sendQuestion("列出奖学金申请");
   const table = panel.locator(".teacher-view table");
   await table
     .getByRole("button", { name: "学业奖学金申请" })
     .first()
     .click({ timeout: 5000 });
-  await page
-    .getByRole("heading", { name: /材料详情/ })
-    .waitFor({ timeout: 5000 });
+  const drawer = panel.getByRole("dialog", { name: "原始材料" });
+  await drawer.getByRole("heading", { name: "奖学金 · 材料详情" }).waitFor();
+  await drawer.getByText("学业一等奖学金", { exact: true }).waitFor();
+  await drawer.getByRole("link", { name: "获奖证书.pdf 第 2 页" }).waitFor();
+  assert.match(await drawer.innerText(), /历史提交/);
+  assert.match(await drawer.innerText(), /与原件相符/);
+  assert.doesNotMatch(await drawer.innerText(), /新版|其他版本/);
+  await drawer.getByRole("button", { name: "打开材料页面" }).click();
+  const opened = page.locator("#dialog");
+  await opened.waitFor();
+  assert.match(await opened.innerText(), /学业奖学金申请|获奖证书/);
+  assert.doesNotMatch(await opened.innerText(), /新版标题|新版证书/);
   assert.deepEqual(errors, []);
 });
 
@@ -4553,10 +4823,17 @@ test("A2UI binds nested competition fields and preserves the record title", asyn
     "/prototype/",
     {
       turnResponse(reply) {
-        reply.result.applied_query.domain = "competition";
+        reply.result.applied_query = {
+          domain: "competition",
+          operation: "list",
+          distinct_subject: "achievement_record",
+          filters: [],
+        };
         reply.result.items = [
           {
             item_kind: "achievement_record",
+            student_id: "stu-1",
+            student_name: "联调学生甲",
             title: "合成竞赛",
             fields: { award_level: "一等奖", title: "旧标题" },
           },

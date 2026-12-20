@@ -16,6 +16,7 @@ from ..assessments import rules as assessment_rules
 
 SubmissionKind = Literal[
     "paper",
+    "patent",
     "annual",
     "software_copyright",
     "research_project",
@@ -25,7 +26,14 @@ SubmissionKind = Literal[
     "midterm",
 ]
 ACHIEVEMENT_KINDS: frozenset[str] = frozenset(
-    {"paper", "software_copyright", "research_project", "competition", "exchange"}
+    {
+        "paper",
+        "patent",
+        "software_copyright",
+        "research_project",
+        "competition",
+        "exchange",
+    }
 )
 
 _PAPER_STATUS_DATE_KEY: dict[str, str] = {
@@ -44,14 +52,16 @@ def _validate_paper_submit(
     if find_missing_text_fields(form, required):
         raise ValueError("缺少必填信息：" + "、".join(required))
     canonical = canonicalize_paper_form(form)
-    state = canonical["publication_status"]
-    if state not in _PAPER_STATUS_DATE_KEY:
+    state = form["publication_status"]
+    if not isinstance(state, str) or state not in _PAPER_STATUS_DATE_KEY:
         raise ValueError("论文状态无效")
     date_key = _PAPER_STATUS_DATE_KEY[state]
-    try:
-        datetime.strptime(str(canonical.get(date_key, "")), "%Y-%m-%d")
-    except (ValueError, TypeError) as exc:
-        raise ValueError(f"请填写有效的 {date_key}") from exc
+    if state != "published" or date_key in canonical:
+        canonical[date_key] = _normalize_date(
+            canonical.get(date_key),
+            "发表日期" if state == "published" else date_key,
+            required=state != "published",
+        )
     if not file_ids:
         raise ValueError("至少提供一份证明或报告附件")
     return canonical
@@ -149,6 +159,12 @@ def missing_required_fields(
 ) -> list[str]:
     """Check frozen form completeness across all submission kinds for Agent review."""
     kind = requirements.get("kind")
+    if kind == "patent":
+        missing = find_missing_text_fields(form, _PATENT_TEXT_FIELDS)
+        order = form.get("inventor_order")
+        if isinstance(order, bool) or not isinstance(order, int) or order < 1:
+            missing.append("inventor_order")
+        return missing
     if kind == "software_copyright" or "software_name" in form:
         return missing_software_copyright_fields(form)
     if kind == "research_project" or "project_name" in form:
@@ -164,7 +180,9 @@ def missing_required_fields(
 def missing_review_fields(form, requirements, has_files):
     missing = missing_required_fields(form, requirements)
     version = requirements.get("version")
-    if version == "competition-1":
+    if version == "patent-1" and not has_files:
+        missing.append("proof_attachment")
+    elif version == "competition-1":
         members = form.get("team_members")
         if not isinstance(members, list) or not members:
             missing.append("team_members")
@@ -303,6 +321,8 @@ def canonicalize_paper_form(form):
     identity = result.get("author_identity")
     if identity not in AUTHOR_IDENTITIES:
         raise ValueError("请选择本人身份")
+    if identity == "first_author" and author_order != 1:
+        raise ValueError("第一作者的本人顺位应为 1，请核对作者顺序或本人身份")
     doi = _normalize_doi(result.get("doi", ""))
     article_url = _normalize_paper_url(result.get("article_url", ""))
     if not doi and not article_url:
@@ -588,7 +608,7 @@ VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,49}$")
 REGISTRATION_NUMBER_RE = re.compile(
     r"^[\u4e00-\u9fffA-Za-z0-9][\u4e00-\u9fffA-Za-z0-9\-/._]{3,63}$"
 )
-_HOLDER_SPLIT_RE = re.compile(r"[\r\n,，、;；]+")
+_NAME_SPLIT_RE = re.compile(r"[\r\n,，、;；]+")
 _SOFTWARE_COPYRIGHT_FIELDS = frozenset(
     {
         "metadata_version",
@@ -608,7 +628,7 @@ def _normalize_copyright_holders(value: object) -> list[str]:
     raw_items: list[object]
     if isinstance(value, str):
         raw_items = [
-            part.strip() for part in _HOLDER_SPLIT_RE.split(value) if part.strip()
+            part.strip() for part in _NAME_SPLIT_RE.split(value) if part.strip()
         ]
     elif isinstance(value, list):
         raw_items = value
@@ -705,6 +725,98 @@ def missing_software_copyright_fields(form: dict[str, Any]) -> list[str]:
     if form.get("registration_status") == "registered":
         missing.extend(find_missing_text_fields(form, _REGISTERED_EXTRA_KEYS))
     return missing
+
+
+_PATENT_TEXT_FIELDS = (
+    "title",
+    "patent_type",
+    "application_number",
+    "applicant",
+    "inventors",
+    "application_date",
+    "patent_status",
+)
+_PATENT_REQUIRED_FIELDS = (*_PATENT_TEXT_FIELDS, "inventor_order")
+_PATENT_FIELDS = frozenset(
+    {
+        *_PATENT_REQUIRED_FIELDS,
+        "publication_number",
+        "publication_date",
+        "grant_number",
+        "grant_date",
+        "period",
+    }
+)
+
+
+def _validate_patent_submit(
+    form: dict[str, Any],
+    file_ids: list[str],
+    _task_requirements: dict[str, Any] | None,
+) -> dict[str, Any]:
+    reject_unknown_fields(form, _PATENT_FIELDS, "专利表单")
+    status = form.get("patent_status")
+    if status not in ("applied", "preliminary", "published", "granted"):
+        raise ValueError("请选择有效的专利状态")
+    inventors = clean_required_text(form.get("inventors"), "发明人", 4000)
+    names = [part for part in _NAME_SPLIT_RE.split(inventors) if part.strip()]
+    order = form.get("inventor_order")
+    if (
+        isinstance(order, bool)
+        or not isinstance(order, int)
+        or not 1 <= order <= len(names)
+    ):
+        raise ValueError("本人位次须为发明人名单中的有效顺序")
+    application_date = validate_iso_date(form.get("application_date"), "申请日期")
+    result: dict[str, Any] = {
+        "title": clean_required_text(form.get("title"), "专利名称", 500),
+        "patent_type": clean_required_text(form.get("patent_type"), "专利类型", 100),
+        "application_number": clean_required_text(
+            form.get("application_number"), "申请号", 100
+        ),
+        "applicant": clean_required_text(form.get("applicant"), "申请人", 500),
+        "inventors": inventors,
+        "inventor_order": order,
+        "application_date": application_date,
+        "patent_status": status,
+    }
+    for key, label, limit in (
+        ("publication_number", "公开号", 100),
+        ("grant_number", "授权公告号", 100),
+        ("period", "所属学年", 40),
+    ):
+        value = clean_optional_text(form.get(key), label, limit)
+        if value:
+            result[key] = value
+    for key, label in (("publication_date", "公开日期"), ("grant_date", "授权日期")):
+        value = clean_optional_text(form.get(key), label, 10)
+        if value:
+            result[key] = validate_iso_date(value, label)
+            if result[key] < application_date:
+                raise ValueError(f"{label}不能早于申请日期")
+    if (
+        status == "published"
+        or "publication_number" in result
+        or "publication_date" in result
+    ):
+        if "publication_number" not in result:
+            raise ValueError("请填写公开号")
+        if "publication_date" not in result:
+            raise ValueError("请填写公开日期")
+    if status == "granted":
+        if "grant_number" not in result:
+            raise ValueError("请填写授权公告号")
+        if "grant_date" not in result:
+            raise ValueError("请填写授权日期")
+    if (
+        "publication_date" in result
+        and "grant_date" in result
+        and result["grant_date"] < result["publication_date"]
+    ):
+        raise ValueError("授权日期不能早于公开日期")
+    if not file_ids:
+        raise ValueError("至少提供一份专利证明附件")
+    return result
 
 
 RESEARCH_PROJECT_METADATA_VERSION = 1
@@ -897,6 +1009,9 @@ ResearchProjectAttachmentRole = Literal[
 ]
 
 AttachmentRole = Literal[
+    "patent_application",
+    "patent_publication",
+    "patent_certificate",
     "paper_fulltext",
     "submission_proof",
     "author_order_proof",
@@ -931,6 +1046,13 @@ PAPER_ATTACHMENT_ROLE_LABELS: dict[str, str] = {
     "publication_proof": "发表证明",
     "article_page": "文章页面或 DOI 证明",
     "contribution_proof": "本人贡献证明",
+    "other_proof": "其他证明材料",
+}
+
+PATENT_ATTACHMENT_ROLE_LABELS: dict[str, str] = {
+    "patent_application": "专利申请或受理证明",
+    "patent_publication": "专利公开文件",
+    "patent_certificate": "专利证书或授权证明",
     "other_proof": "其他证明材料",
 }
 
@@ -969,6 +1091,7 @@ EXCHANGE_ATTACHMENT_ROLE_LABELS = {
 
 ATTACHMENT_ROLE_LABELS: dict[str, str] = {
     **PAPER_ATTACHMENT_ROLE_LABELS,
+    **PATENT_ATTACHMENT_ROLE_LABELS,
     **SOFTWARE_COPYRIGHT_ATTACHMENT_ROLE_LABELS,
     **RESEARCH_PROJECT_ATTACHMENT_ROLE_LABELS,
     **COMPETITION_ATTACHMENT_ROLE_LABELS,
@@ -1008,6 +1131,18 @@ _FORMS = {
         PAPER_ATTACHMENT_ROLE_LABELS,
         _validate_annual_submit,
         _PAPER_REQUIREMENTS,
+    ),
+    "patent": _SubmissionForm(
+        ("title", "专利"),
+        PATENT_ATTACHMENT_ROLE_LABELS,
+        _validate_patent_submit,
+        {
+            "version": "patent-1",
+            "kind": "patent",
+            "required_fields": _PATENT_REQUIRED_FIELDS,
+            "attachment_required": True,
+            "review_policy": "manual_all",
+        },
     ),
     "software_copyright": _SubmissionForm(
         ("software_name", "软件著作权"),

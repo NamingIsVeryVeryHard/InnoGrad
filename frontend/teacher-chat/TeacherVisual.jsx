@@ -10,6 +10,7 @@ import { Catalog, MessageProcessor, peekValue } from "@a2ui/web_core/v0_9";
 import { z } from "zod";
 import { layouts, literals, chartTypes, resultViews } from "./answer.js";
 import { ResultView, Tabs } from "./ResultViews.jsx";
+import { assistantText } from "./field-labels.js";
 
 const TurnData = createContext(null);
 
@@ -77,7 +78,8 @@ function View({ props, buildChild }) {
     region.answer.blocks[index]?.node,
   );
   if (!node) return null;
-  const { component, text, result } = node;
+  const { component, result } = node;
+  const text = assistantText(node.text);
   if (component === "Tabs") return <Tabs node={node}>{children}</Tabs>;
   if (component === "Accordion")
     return (
@@ -92,7 +94,7 @@ function View({ props, buildChild }) {
         <button
           type="button"
           className="agent-link"
-          onClick={() => submit(text)}
+          onClick={() => submit(node.text, text)}
         >
           {text}
         </button>

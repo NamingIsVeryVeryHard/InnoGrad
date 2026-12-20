@@ -11,7 +11,7 @@ from .contract import (
 
 SELECTED_STUDENT = "selected-student"
 TEXT_FIELDS = {"major", "direction", "stage", "journal", "title", "award_name", "award_level",
-               "keyword", "period", "task_id", "registration_number", "organizer"}
+               "keyword", "period", "task_id", "registration_number", "application_number", "organizer"}
 
 
 def _roster_mentions(message, students):
@@ -116,7 +116,7 @@ def has_free_text(spec):
     return any(free_text_filter(item) for item in spec.filters)
 
 
-def planner_view(spec):
+def planner_view(spec: QuerySpec | None) -> QuerySpec | None:
     if spec is None:
         return None
     safe = with_subject(spec, [SELECTED_STUDENT]) if student_ids(spec) else spec

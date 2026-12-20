@@ -2,7 +2,7 @@ import React from "react";
 import { useLocalControls } from "./local-controls.js";
 import BarComparison from "./BarComparison.jsx";
 import RecordSearch from "./RecordSearch.jsx";
-import { formatValue, labelFor } from "./field-labels.js";
+import { assistantText, resultValue, labelFor } from "./field-labels.js";
 import { groupAction, metricAction } from "./answer.js";
 import {
   CountLink,
@@ -28,10 +28,7 @@ function DataTable({ node, onOpen, drill }) {
   const records =
     rows.some((row) => row.item_kind) &&
     (fields.length > 2 || withMaterials || labels.size > 0);
-  const heading = (key) =>
-    key === "application_status"
-      ? "申请状态"
-      : labelFor(key, result.applied_query?.domain);
+  const heading = (key) => labelFor(key, result.applied_query?.domain);
   return (
     <div
       className={records ? "answer-table record-table" : "answer-table"}
@@ -54,7 +51,7 @@ function DataTable({ node, onOpen, drill }) {
           {rows.map((row, i) => (
             <tr key={i}>
               {fields.map((key) => {
-                const value = formatValue(row[key]);
+                const value = resultValue(key, row[key]);
                 const count = key === "student_count" || key === "record_count";
                 return (
                   <td
@@ -67,7 +64,7 @@ function DataTable({ node, onOpen, drill }) {
                     {count ? (
                       <CountLink
                         action={groupAction(row, key)}
-                        label={`${row.groupLabel} · ${labelFor(key)} ${value}`}
+                        label={`${row.groupLabel} · ${heading(key)} ${value}`}
                         drill={drill}
                       >
                         {value}
@@ -95,6 +92,7 @@ function DataTable({ node, onOpen, drill }) {
                     type="submission"
                     url={row.links?.submission_url}
                     expectedId={row.submission_id ?? row.application_id}
+                    versionId={row.version_id ?? row.source_ids?.[0]}
                     onOpen={onOpen}
                   >
                     材料详情
@@ -127,6 +125,7 @@ export function ResultView({
       return (
         <FilterChips
           query={result.applied_query}
+          items={result.items}
           basis={result.applied_query.basis}
           names={
             new Map(
@@ -194,6 +193,7 @@ export function ResultView({
 
 export function Tabs({ node, children, context }) {
   const id = React.useId();
+  const title = assistantText(node.text);
   const [{ selected = 0 }, run] = useLocalControls(context);
   const active = selected < children.length ? selected : 0;
   function navigate(event, index) {
@@ -210,8 +210,8 @@ export function Tabs({ node, children, context }) {
   }
   return (
     <div data-component="Tabs">
-      {node.text && <h3>{node.text}</h3>}
-      <div role="tablist" aria-label={node.text || "查询视图"}>
+      {title && <h3>{title}</h3>}
+      <div role="tablist" aria-label={title || "查询视图"}>
         {node.children.map((child, index) => (
           <button
             key={index}
@@ -224,7 +224,7 @@ export function Tabs({ node, children, context }) {
             onClick={() => run("selectTab", { index })}
             onKeyDown={(event) => navigate(event, index)}
           >
-            {child.text || `视图 ${index + 1}`}
+            {assistantText(child.text) || `视图 ${index + 1}`}
           </button>
         ))}
       </div>

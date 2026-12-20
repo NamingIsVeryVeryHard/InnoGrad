@@ -2,15 +2,17 @@
 
 import argparse
 import json
+import logging
 import os
 import secrets
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .access import can_read
@@ -26,11 +28,22 @@ from .db import (
     Submission,
     User,
     Version,
+    WorkerHeartbeat,
     connect,
     now,
 )
-from .model_client.innoagent import InnoAgentError
-from .model_client.requests import NATIVE_REVIEW_MODES
+from .harness.contracts import (
+    PlannerConfigError,
+    PlannerInvalidOutputError,
+    PlannerUnavailableError,
+)
+from .model_client.requests import (
+    REVIEW_MODES,
+    ReviewConfigError,
+    review_runtime,
+)
+from .model_client.settings import RUNTIME_MODES
+from .review_trace import ReviewTrace
 from .submissions import annual, commands
 from .submissions.review import CACHED_BLOCKS_KEY, Check, analyze
 
@@ -137,6 +150,9 @@ def _fail_expired_jobs(session: Session) -> None:
         expired_job = session.get(AIJob, expired_id)
         if expired_job is not None:
             commands.apply_auto_decision(session, expired_job)
+            trace = ReviewTrace(expired_job)
+            trace.fields.update(code="lease_exhausted", retryable=False)
+            trace.log("failed")
 
 
 class _PackFile(BaseModel):
@@ -166,6 +182,74 @@ def _load_reusable_blocks(
     return {row.file_id: list(row.blocks) for row in rows if row.blocks}
 
 
+def _review_error(exc: Exception, stage: str) -> tuple[str, str, bool]:
+    cause = exc.__cause__ or exc
+    if isinstance(exc, ReviewConfigError) or isinstance(cause, PlannerConfigError):
+        return "configuration", "审核服务配置无效或与提交时不一致", False
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout", "等待模型服务响应超时", True
+    if isinstance(cause, PlannerUnavailableError):
+        return "service_unavailable", "审核服务暂时不可用", True
+    if isinstance(cause, PlannerInvalidOutputError):
+        return "rpc_invalid", "审核服务返回了无效的执行事件", False
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return (
+            "http_status",
+            f"模型服务拒绝请求（HTTP {status}）",
+            status >= 500 or status == 429,
+        )
+    if isinstance(exc, httpx.TransportError):
+        return "network", "无法连接模型服务或连接中断", True
+    if (
+        isinstance(cause, json.JSONDecodeError)
+        or stage == "json"
+        and isinstance(exc, ValueError)
+    ):
+        return "invalid_json", "模型返回内容无法解析为 JSON", False
+    if (
+        isinstance(exc, ValidationError)
+        or stage == "schema"
+        and isinstance(exc, ValueError)
+    ):
+        return "schema", "审核响应缺少必需字段或格式不符", False
+    if stage == "evidence" and isinstance(exc, ValueError):
+        return "evidence", "审核数据或原文证据未通过校验", False
+    return "internal", "后台审核执行异常", False
+
+
+_CONFIG_WAIT = timedelta(minutes=10)
+
+
+def _waiting_for_runtime(session: Session, job: AIJob) -> bool:
+    config = cast(dict[str, object], job.config)
+    if config.get("mode") not in RUNTIME_MODES:
+        return False
+    try:
+        review_runtime(config)
+    except ReviewConfigError as exc:
+        if job.status == "queued" and job.lease_until:
+            return job.lease_until > now()
+        deadline = (datetime.now(UTC) + _CONFIG_WAIT).isoformat()
+        changed = session.scalar(
+            update(AIJob)
+            .where(
+                AIJob.id == job.id,
+                AIJob.status == job.status,
+                AIJob.lease_until == job.lease_until,
+                AIJob.execution_token == job.execution_token,
+            )
+            .values(status="queued", execution_token=None, lease_until=deadline)
+            .returning(AIJob.id)
+        )
+        if changed:
+            trace = ReviewTrace(job)
+            trace.failure(exc, "configuration", False)
+            trace.log("awaiting_compatible_worker")
+        return True
+    return False
+
+
 def run_ai(factory, root=None, processor=None):
     """One attempt outside DB transaction. Expired leases recover, fenced writes reject late workers."""
     root = root or os.getenv("FILE_ROOT", "runtime/files")
@@ -174,17 +258,29 @@ def run_ai(factory, root=None, processor=None):
             AIJob.status == "queued",
             and_(AIJob.status == "running", AIJob.lease_until < now()),
         )
-        job = session.scalar(
+        candidates = cast(Session, session).scalars(
             select(AIJob)
             .where(candidate, AIJob.attempts < annual.MAX_ATTEMPTS)
             .order_by(AIJob.created_at)
-            .limit(1)
+            .execution_options(yield_per=1)
         )
+        job = next(
+            (
+                row
+                for row in candidates
+                if processor is not None
+                or not _waiting_for_runtime(cast(Session, session), row)
+            ),
+            None,
+        )
+        candidates.close()
         if not job:
             _fail_expired_jobs(cast(Session, session))
             return False
+        pack = cast(dict[str, Any], job.input_pack)
+        config = cast(dict[str, Any], job.config)
         is_assessment = (
-            job.input_pack.get("snapshot", {}).get("requirements", {}).get("kind")
+            pack.get("snapshot", {}).get("requirements", {}).get("kind")
             in ASSESSMENT_KINDS
         )
         token = secrets.token_hex(24)
@@ -196,18 +292,20 @@ def run_ai(factory, root=None, processor=None):
                 execution_token=token,
                 attempts=AIJob.attempts + 1,
                 lease_until=(
-                    datetime.now(timezone.utc)
-                    + timedelta(minutes=15 if is_assessment else 10)
+                    datetime.now(UTC) + timedelta(minutes=15 if is_assessment else 10)
                 ).isoformat(),
             )
         )
         if result.rowcount != 1:
             return False
-        ident, pack, config, attempts = job.id, job.input_pack, job.config, job.attempts
-        sub = session.get(Submission, job.submission_id)
-        is_annual = sub is not None and annual.enabled(sub, pack["snapshot"], job)
+        ident, attempts = job.id, job.attempts
+        trace = ReviewTrace(job)
+        sub = cast(Session, session).get(Submission, job.submission_id)
+        is_annual = sub is not None and cast(
+            bool, annual.enabled(sub, pack["snapshot"], job)
+        )
         if sub and (
-            is_annual or config.get("mode") in NATIVE_REVIEW_MODES and not is_assessment
+            is_annual or config.get("mode") in RUNTIME_MODES and not is_assessment
         ):
             pack = {**pack, "kind": sub.kind}
         parsed_blocks = (
@@ -244,21 +342,31 @@ def run_ai(factory, root=None, processor=None):
                     AIJob.id == ident,
                     AIJob.status == "running",
                     AIJob.execution_token == token,
+                    AIJob.lease_until >= now(),
                 )
                 .values(result=dict(partial))
             )
 
     try:
-        progress("parsing")
-        if processor is None:
-            result = analyze(
-                {**pack, CACHED_BLOCKS_KEY: parsed_blocks} if parsed_blocks else pack,
-                config,
-                root,
-                progress=progress if is_assessment else None,
-            )
-        else:
-            result = processor(pack, config, root)
+        if config.get("mode") not in REVIEW_MODES:
+            trace.enter("configuration")
+            raise ReviewConfigError("审核模式无效，请重新发起审核")
+        trace.enter("parsing")
+        trace.log("running")
+        with trace.active():
+            progress("parsing")
+            if processor is None:
+                result = analyze(
+                    {**pack, CACHED_BLOCKS_KEY: parsed_blocks}
+                    if parsed_blocks
+                    else pack,
+                    config,
+                    root,
+                    progress=progress if is_assessment else None,
+                )
+            else:
+                result = processor(pack, config, root)
+        trace.enter("validate_report")
         # Validate processor result even if adapter implementations are replaced later.
         if result.get("automatic_approval") is not False:
             raise ValueError("Invalid approval field")
@@ -271,32 +379,19 @@ def run_ai(factory, root=None, processor=None):
         progress(stage)
         if is_assessment:
             result["progress"] = partial["progress"]
-        values = {
+        values: dict[str, Any] = {
             "status": "failed" if assessment_error else "succeeded",
             "result": result,
             "error": assessment_error,
         }
     except Exception as exc:
-        # Only expose fixed categories and HTTP status, never response or document content.
-        if isinstance(exc, InnoAgentError):
-            reason = str(exc)
-        elif isinstance(exc, httpx.HTTPStatusError):
-            reason = f"模型服务拒绝请求（HTTP {exc.response.status_code}）"
-        elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
-            reason = "等待模型服务响应超时"
-        elif isinstance(exc, httpx.TransportError):
-            reason = "无法连接模型服务或连接中断"
-        elif isinstance(exc, json.JSONDecodeError):
-            reason = "模型返回内容无法解析为 JSON"
-        elif isinstance(exc, (ValidationError, KeyError, IndexError)):
-            reason = "审核响应缺少必需字段或格式不符"
-        elif isinstance(exc, ValueError):
-            reason = "审核数据或原文证据未通过校验"
-        else:
-            reason = "后台审核执行异常"
+        code, reason, retryable = _review_error(exc, trace.current)
+        trace.failure(exc, code, retryable)
         values = {
             "status": "queued"
-            if is_annual and attempts < annual.MAX_ATTEMPTS
+            if is_annual
+            and config.get("mode") not in RUNTIME_MODES
+            and attempts < annual.MAX_ATTEMPTS
             else "failed",
             "result": {
                 **partial,
@@ -304,26 +399,37 @@ def run_ai(factory, root=None, processor=None):
             }
             if is_assessment
             else None,
-            "error": reason if is_annual else reason + "，请联系教师复核",
+            "error": reason,
         }
-    with factory.begin() as session:
-        completed = session.execute(
-            update(AIJob)
-            .where(
-                AIJob.id == ident,
-                AIJob.status == "running",
-                AIJob.execution_token == token,
+    outcome = "lease_lost"
+    trace.enter("persist")
+    try:
+        with factory.begin() as session:
+            completed = session.execute(
+                update(AIJob)
+                .where(
+                    AIJob.id == ident,
+                    AIJob.status == "running",
+                    AIJob.execution_token == token,
+                    AIJob.lease_until >= now(),
+                )
+                .values(
+                    **values,
+                    finished_at=None if values["status"] == "queued" else now(),
+                    execution_token=None,
+                    lease_until=None,
+                )
             )
-            .values(
-                **values,
-                finished_at=None if values["status"] == "queued" else now(),
-                execution_token=None,
-                lease_until=None,
-            )
-        )
-        if completed.rowcount == 1:
-            completed_job = session.get(AIJob, ident)
-            commands.apply_auto_decision(session, completed_job)
+            if completed.rowcount == 1:
+                completed_job = session.get(AIJob, ident)
+                trace.enter("routing")
+                commands.apply_auto_decision(session, completed_job)
+                outcome = values["status"]
+    except Exception as exc:
+        trace.failure(exc, "transaction", True)
+        trace.log("rolled_back")
+        raise
+    trace.log(outcome)
     # Job completion, automatic decision, and outbox are committed together.
     return True
 
@@ -357,7 +463,7 @@ def drain(factory, limit=100):
     return count
 
 
-def main():
+def main() -> None:
     from threading import Thread
 
     from .model_client.settings import load_model_settings
@@ -368,21 +474,26 @@ def main():
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     _, factory = connect()
-    import logging
+    logging.getLogger("app.review_trace").setLevel(logging.INFO)
+    logging.basicConfig(format="%(message)s")
 
-    def analyze_drafts() -> None:
+    def heartbeat() -> None:
         while True:
             try:
-                if run_analysis(factory):
-                    continue
-            except Exception:
-                logging.getLogger(__name__).exception(
-                    "Draft attachment analysis failed"
+                with factory.begin() as session:
+                    session.merge(WorkerHeartbeat(id="main", last_seen=now()))
+            except SQLAlchemyError as exc:
+                logging.getLogger(__name__).error(
+                    "Worker heartbeat failed: %s", type(exc).__name__
                 )
-            time.sleep(1)
+            if args.once:
+                return
+            time.sleep(5)
 
     if not args.once:
-        Thread(target=analyze_drafts, daemon=True).start()
+        Thread(target=heartbeat, name="worker-heartbeat", daemon=True).start()
+    # Claim each model job only when its turn starts. Waiting in a local queue
+    # would consume its lease while the previous Pi/DSH call was still running.
     while True:
         processed = 0
         for name, handler in [
@@ -392,21 +503,31 @@ def main():
         ]:
             try:
                 processed += int(handler(factory))
-            except Exception:
-                logging.getLogger(__name__).error(
-                    "%s processing failed; durable job retained", name
+            except Exception as exc:
+                logging.getLogger(__name__).exception(
+                    "%s processing failed; durable job retained: %s",
+                    name,
+                    type(exc).__name__,
+                    exc_info=False,
                 )
                 if args.once:
-                    raise
-        from .db import WorkerHeartbeat, now
-
-        with factory.begin() as session:
-            session.merge(WorkerHeartbeat(id="main", last_seen=now()))
-        if args.once:
+                    raise SystemExit(1) from None
+        try:
             processed += int(run_analysis(factory))
+        except Exception as exc:
+            logging.getLogger(__name__).exception(
+                "Draft attachment analysis failed: %s",
+                type(exc).__name__,
+                exc_info=False,
+            )
+            if args.once:
+                raise SystemExit(1) from None
+        if args.once:
+            heartbeat()
             print(f"Processed {processed} jobs/events")
             return
-        time.sleep(1)
+        if not processed:
+            time.sleep(1)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any, cast
 
 import pytest
 from app.growth import portraits
@@ -319,7 +320,7 @@ def test_direct_commands_reject_revoked_scope(app_env):
     app, clients, ids = app_env
     student, teacher = clients["student1"], clients["teacher"]
 
-    def submit_paper():
+    def submit_paper() -> tuple[str, str, dict[str, Any]]:
         sid, _, _ = paper(app_env)
         path = f"/api/v1/submissions/{sid}"
         response = post(student, path + "/submit", {"expected_lock_version": 1})
@@ -349,7 +350,7 @@ def test_direct_commands_reject_revoked_scope(app_env):
         },
     )
     assert requested.status_code == 201, requested.text
-    correction = requested.json()
+    correction = cast(dict[str, Any], requested.json())
     pending_id, _, pending = submit_paper()
 
     def record_counts(session):
@@ -359,8 +360,8 @@ def test_direct_commands_reject_revoked_scope(app_env):
         ]
 
     with app.state.sessions.begin() as session:
-        teacher_actor = session.get(User, ids["teacher"])
-        manager_actor = session.get(User, ids["manager"])
+        teacher_actor = cast(User, session.get(User, ids["teacher"]))
+        manager_actor = cast(User, session.get(User, ids["manager"]))
         before = record_counts(session)
         pending_row = session.get(Submission, pending_id)
         correction_row = session.get(Correction, correction["id"])
@@ -396,33 +397,35 @@ def test_direct_commands_reject_revoked_scope(app_env):
                 .values(valid_to="2000-01-01T00:00:00+00:00")
             )
 
-        calls = (
-            (
-                commands.decide,
-                (
-                    teacher_actor,
-                    pending_id,
-                    pending["lock_version"],
-                    pending["version_id"],
-                    "approved",
-                    "通过",
-                ),
-            ),
-            (commands.rerun_review, (teacher_actor, pending_id, pending["version_id"])),
-            (
-                commands.handle_correction,
-                (
-                    manager_actor,
-                    correction["id"],
-                    correction["lock_version"],
-                    "approve",
-                    "请更正",
-                ),
-            ),
-        )
-        for action, args in calls:
+        def decide() -> None:
+            commands.decide(
+                session,
+                teacher_actor,
+                pending_id,
+                pending["lock_version"],
+                pending["version_id"],
+                "approved",
+                "通过",
+            )
+
+        def rerun() -> None:
+            commands.rerun_review(
+                session, teacher_actor, pending_id, pending["version_id"]
+            )
+
+        def correct() -> None:
+            commands.handle_correction(
+                session,
+                manager_actor,
+                correction["id"],
+                correction["lock_version"],
+                "approve",
+                "请更正",
+            )
+
+        for action in (decide, rerun, correct):
             with pytest.raises(commands.CommandError) as denied:
-                action(session, *args)
+                action()
             assert denied.value.status_code == 404
         assert record_counts(session) == before
         assert not session.new and not session.dirty

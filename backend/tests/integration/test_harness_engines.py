@@ -146,11 +146,14 @@ def check_review(calls: list[ModelCall]) -> None:
     from app.model_client.requests import job_config, request_submission_review
 
     os.environ["REVIEW_WORKFLOW"] = "agent"
-    payload = {"title": "REVIEW_SYNTHETIC", "files": []}
+    payload: dict[str, object] = {"title": "REVIEW_SYNTHETIC", "files": []}
     assert request_submission_review(job_config(), "Only answer in JSON.", payload) == REVIEW
     review, = calls
     assert not review.get("tools")
     assert "REVIEW_SYNTHETIC" in str(review["messages"])
+    if os.environ["AI_MODE"] == "pi":
+        assert "直接读取本次消息中的 JSON 材料" in str(review["messages"])
+        assert "/skill:submission-review" not in str(review["messages"])
 
 
 def check_teacher(calls: list[ModelCall]) -> None:

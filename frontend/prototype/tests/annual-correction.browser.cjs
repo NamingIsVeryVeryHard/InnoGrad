@@ -130,7 +130,7 @@ async function archiveDetail(page, id) {
   await openSidebarPage(page, "archives");
   await page.locator(`main [data-action="record:${id}"]`).click();
   const dialog = page.locator("#dialog");
-  await expect(dialog.getByText(/有效认定 V[12] ·/)).toBeVisible();
+  await expect(dialog.getByText(/有效认定 · 第 [12] 次提交 ·/)).toBeVisible();
   return dialog;
 }
 
@@ -231,7 +231,7 @@ test(
         `
 import io, sys
 from pypdf import PdfReader, PdfWriter
-from benchmarks.annual_innoagent_acceptance import SUBMITTED, notice_pdf
+from benchmarks.annual_pi_acceptance import SUBMITTED, notice_pdf
 writer = PdfWriter()
 writer.add_page(PdfReader(io.BytesIO(notice_pdf(SUBMITTED))).pages[1])
 output = io.BytesIO()
@@ -309,7 +309,9 @@ sys.stdout.buffer.write(output.getvalue())
       ).toBeVisible();
       await expect(reopened.getByText(opinion, { exact: true })).toBeVisible();
       await expect(
-        reopened.getByText(/有效认定 V1 ·.*新版本归档前，此认定持续有效/),
+        reopened.getByText(
+          /有效认定 · 第 1 次提交 ·.*新版本归档前，此认定持续有效/,
+        ),
       ).toBeVisible();
       await expect(
         reopened.getByRole("button", { name: "修改报告或上传新证明" }),
@@ -406,7 +408,7 @@ sys.stdout.buffer.write(output.getvalue())
     );
     await student.reload();
     const result = await archiveDetail(student, id);
-    await expect(result.getByText(/有效认定 V2 ·/)).toBeVisible();
+    await expect(result.getByText(/有效认定 · 第 2 次提交 ·/)).toBeVisible();
     await expect(result.getByText("更正批准意见", { exact: true })).toHaveCount(
       0,
     );
@@ -420,7 +422,7 @@ sys.stdout.buffer.write(output.getvalue())
         [first, second].map(async ({ ai_job_id, version_id }) => {
           const job = await read(student)(`/ai-jobs/${ai_job_id}`);
           assert.equal(job.status, "succeeded");
-          assert.equal(job.mode, "innoagent");
+          assert.equal(job.mode, "pi");
           return {
             id: ai_job_id,
             version: version_id,

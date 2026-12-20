@@ -417,7 +417,8 @@ async function run() {
       }
       const answer = await (await first).json();
       observations.runtimeFrames = await page.evaluate(() => window.endRuntimeCapture());
-      check("valid final answer", Boolean(answer.turn?.answer && !answer.turn.answer_error), true);
+      const components = turn => turn.messages.flatMap(message => message.createSurface?.components ?? []);
+      check("valid final answer", components(answer.turn).length > 0 && !answer.turn.answer_error, true);
       check("completed query in answer", answer.turn?.steps?.some(step => step.status === "completed"), true);
       check('recorded degree request', answer.turn?.user_message.includes(extra), true);
       const narrowed = answer.results?.find(result =>
@@ -453,7 +454,8 @@ async function run() {
       await panel.getByRole('button', {name:'退出全屏'}).click();
       await openMore(panel);
       await panel.getByRole('button', {name:'偏好设置'}).click();
-      await panel.getByText(process.env.TEST_ENGINE === 'dsh' ? 'DSH' : 'Pi', {exact: true}).waitFor();
+      await panel.getByLabel('回答详略').waitFor();
+      check('deployment engine hidden in preferences', await panel.getByText(/^(Pi|DSH)$/).count(), 0);
       await panel.getByLabel('回答详略').selectOption('brief');
       await panel.getByLabel('呈现方式').selectOption('text');
       await panel.getByText('保存偏好').click();
@@ -518,17 +520,22 @@ async function run() {
         await panel.locator("button.send").click();
         const reply = await (await response).json();
         check("ordinary chat has no tools", reply.turn?.run_ids, []);
-        check("ordinary chat has no generated panels", roots(reply.turn?.answer), []);
-        const publicText = reply.turn?.answer?.blocks?.filter(b => b.type === "Text").map(b => b.text) ?? [];
+        const blocks = components(reply.turn);
+        check("ordinary chat has no generated panels", blocks.filter(b => b.component !== "Text"), []);
+        const publicText = blocks.map(b => b.text).filter(text => text?.trim());
         check("ordinary chat has text", publicText.length > 0, true);
-        replies.push(publicText);
+        replies.push(reply.turn.messages);
+        await panel.locator(`[data-turn-id="${reply.turn.id}"] .teacher-answer`).waitFor();
         await input.waitFor();
       }
-      await refresh(page, panel);
+      const answers = panel.locator(".teacher-turn .teacher-answer");
+      const rendered = await answers.allTextContents();
+      check("two nonempty chat replies", rendered.filter(text => text.trim()).length, 2);
+      const reopened = await refresh(page, panel);
+      check("original messages preserved", reopened.body.turns.map(turn => turn.messages), replies);
       await panel.locator(".teacher-answer").nth(1).waitFor();
       const messages = await panel.locator(".teacher-turn .bubble.assistant").allTextContents();
-      check("both original replies visible after reopening", replies.every((parts, i) =>
-        parts.every(text => messages[i]?.includes(text))), true);
+      check("both original replies visible after reopening", await answers.allTextContents(), rendered);
       check("plain replies have no tool or source panels",
         await panel.locator(".teacher-turn :is(details, .agent-result, .teacher-visual)").count(), 0);
       check("no repeated assistant headings", messages.some(s => /助手解读|加粗数值来自查询/.test(s)), false);

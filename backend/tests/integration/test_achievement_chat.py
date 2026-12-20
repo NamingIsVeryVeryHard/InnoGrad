@@ -7,12 +7,40 @@ import pytest
 from app.teacher_agent.mcp_tools import parse_tool
 import test_dsh_achievement_queries as achievements
 from test_dsh_achievement_queries import archive, fixture_form, submit_record
+from test_patent import APPLICATION
+from test_task_references import achievements as archive_fixtures
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, AppEnv, post_json
 import test_teacher_agent_tools as tools
 from test_teacher_agent_tools import assert_persisted, tool_result
 
 agent, clock, env = tools.agent, tools.clock, tools.env
 achievement_case = achievements.achievement_case
+
+
+def test_patent_list_through_teacher_login_and_chat(agent: tools.Agent, env: AppEnv) -> None:
+    original, first = submit_record(env, "patent", APPLICATION, "patent_application")
+    archive_fixtures.archive(env, original, first)
+    current, second = submit_record(env, "patent", APPLICATION, "patent_application")
+    archive_fixtures.archive(env, current, second)
+    args = {"year": 2024, "patent_status": "applied"}
+    public = tool_result(agent.query(agent.teacher.cookies["session"], name="list_patents", **args))
+    assert public["pagination"]["total"] == 1
+    item, = public["items"]
+    assert item["submission_id"] == current
+    assert item["related_submissions"][0]["submission_id"] == original
+    assert len(item["files"]) == 2
+
+    def analyze(token: str) -> str:
+        view = tool_result(agent.query(token, name="list_patents", **args))
+        assert view["metrics"]["patent_record_count"] == 1
+        assert view["items"][0]["application_number"] == APPLICATION["application_number"]
+        return json.dumps({"blocks": [{"type": "Fact", "run": view["run"], "metric": "patent_record_count"}]})
+
+    reply = agent.ask(analyze, message="2024 年申请的专利有几项？")
+    assert reply.status_code == 200, reply.text
+    result = reply.json()["result"]
+    replay = agent.teacher.get(ROOT + "/runs/" + result["query_run_id"]).raise_for_status().json()
+    assert {row["submission_id"] for row in replay["sources"]} == {original, current}
 
 
 @pytest.mark.parametrize("domain,tool,path,proof,message,date_field", [

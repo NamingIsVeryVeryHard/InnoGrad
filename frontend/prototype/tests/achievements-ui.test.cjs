@@ -41,6 +41,50 @@ test("safeHttpUrl permits http/https and rejects dangerous schemes or credential
   assert.equal(safeHttpUrl("not a url"), "");
 });
 
+test("专利详情、补正记录和教师查询使用专利状态与公开日期", () => {
+  const { computeDraftDiff } = require("../attachment-correction.js");
+  const {
+    resultValue,
+    labelFor,
+    reviewText,
+  } = require("../../teacher-chat/field-labels.js");
+  const { renderTaskReferenceFields } = require("../reference-options.js");
+  const form = {
+    title: "装置<原型>",
+    patent_status: "published",
+    publication_date: "2026-04-12",
+    inventors: "甲、乙",
+    inventor_order: 2,
+  };
+  for (const html of [
+    renderAchievementDetail("patent", form, [], esc),
+    renderVersionStructuredFields("patent", form, esc),
+  ]) {
+    assert.match(html, /专利名称.*装置&lt;原型&gt;/);
+    assert.match(html, /已公开.*公开日期.*2026-04-12/);
+    assert.doesNotMatch(html, /已发表|论文标题|patent_status/);
+  }
+  const diff = computeDraftDiff({
+    kind: "patent",
+    baselineVersion: { number: 1, snapshot: { form } },
+    currentForm: { ...form, patent_status: "granted" },
+  });
+  assert.deepEqual(diff.changedFields, [
+    {
+      key: "patent_status",
+      label: "专利状态",
+      before: "已公开",
+      after: "已授权",
+    },
+  ]);
+  assert.equal(labelFor("publication_date", "patent"), "公开日期");
+  assert.equal(resultValue("patent_status", "applied"), "已申请");
+  assert.equal(resultValue("patent_status", "preliminary"), "初审通过");
+  assert.equal(resultValue("publication_status", "published"), "已发表");
+  assert.equal(reviewText("patent_status=published"), "专利状态：已公开");
+  assert.match(renderTaskReferenceFields(), /value="patent" checked>专利成果/);
+});
+
 test("software copyright form conditionally requires registration fields only when registered", () => {
   const unregHtml = renderSoftwareCopyrightFields(
     {
@@ -256,7 +300,97 @@ test("kind-specific role maps, titles, summaries, and growth bars handle new kin
       notice: "材料观察",
     },
   });
+  assert.match(growthHtml, /第 1 次提交/);
+  assert.match(growthHtml, /系统V1/);
   assert.ok(growthHtml.includes("1 份软著"));
   assert.ok(growthHtml.includes("1 份科研项目"));
   assert.ok(growthHtml.includes("2026-11归档2份"));
+});
+
+test("自动退回按审核人类型识别，兼容旧意见并保留教师原话", () => {
+  const { extractReviewFeedback } = require("../attachment-correction.js");
+  const feedback = (actor_type, opinion, checks = []) =>
+    extractReviewFeedback(
+      { decisions: [{ actor_type, outcome: "returned", opinion }] },
+      { result: { checks } },
+    ).items;
+  const text = "请按以下意见修改材料后重新提交。\n请补充本人贡献证明。";
+  const [auto] = feedback("agent", text);
+  assert.equal(auto.title, "退回补正意见");
+  assert.equal(auto.summary, text);
+  const [legacy] = feedback(undefined, "Agent 材料审核退回补正\n请补交证明。");
+  assert.equal(legacy.title, "退回补正意见");
+  assert.equal(legacy.summary, "请补交证明。");
+  const [teacher] = feedback("human", text);
+  assert.equal(teacher.title, "教师复核退回意见");
+  assert.equal(teacher.summary, text);
+  const checks = [
+    {
+      rule_id: "paper_title",
+      conclusion: "non_compliant",
+      explanation: "请核对标题",
+    },
+  ];
+  assert.deepEqual(
+    feedback("agent", text, checks).map((item) => item.summary),
+    ["请核对标题"],
+  );
+});
+
+test("未知类别与角色使用中文提示，保留用户填写的名称与软件版本", () => {
+  const { renderFrozenReferences } = require("../reference-options.js");
+  const ref = renderFrozenReferences(
+    [{ title: "课题 V1", kind: "future_kind", version_number: 2 }],
+    { esc },
+  );
+  assert.match(ref, /课题 V1/);
+  assert.match(ref, /第 2 次提交/);
+  assert.doesNotMatch(ref, /future_kind|V2/);
+  const project = renderAchievementDetail(
+    "research_project",
+    {
+      student_role: "future_role",
+      linked_artifacts: [{ artifact_type: "future_type", name: "报告" }],
+    },
+    [],
+    esc,
+  );
+  assert.match(project, /角色待确认/);
+  assert.match(project, /其他材料/);
+  assert.doesNotMatch(project, /future_/);
+  const software = renderSoftwareCopyrightFields({ version: "V1.2" }, esc);
+  assert.match(software, /软件版本号/);
+  assert.match(software, /value="V1.2"/);
+});
+
+test("补正核对显示提交次数和选项名称，保留标题与 DOI 原文", () => {
+  const {
+    computeDraftDiff,
+    renderDiffListHtml,
+    renderSubmitConfirmPanel,
+  } = require("../attachment-correction.js");
+  const diff = computeDraftDiff({
+    kind: "paper",
+    baselineVersion: {
+      number: 1,
+      snapshot: { form: { publication_status: "submitted" } },
+    },
+    currentForm: {
+      title: "paper",
+      doi: "10.1234/V2",
+      publication_status: "future_state",
+    },
+  });
+  const html = renderDiffListHtml(diff, esc);
+  assert.match(html, /已投稿 → 待确认/);
+  assert.match(html, /paper/);
+  assert.match(html, /10\.1234\/V2/);
+  assert.doesNotMatch(html, /publication_status|future_state/);
+  const panel = renderSubmitConfirmPanel({
+    diff,
+    esc,
+    effectiveArchive: { number: 1 },
+  });
+  assert.match(panel, /第 2 次提交/);
+  assert.match(panel, /原有效归档（第 1 次提交）/);
 });

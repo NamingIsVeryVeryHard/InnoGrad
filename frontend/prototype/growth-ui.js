@@ -1,3 +1,6 @@
+import { achievementStatusSummary } from "./achievements-ui.js";
+import { submissionLabel } from "./achievements-labels.js";
+
 export function renderGrowth(c) {
   const {
     esc: e,
@@ -48,6 +51,7 @@ export function renderGrowth(c) {
     `${g.counts.papers || 0} 份论文`,
     `${g.counts.annual || 0} 份年报`,
   ];
+  if (g.counts.patents) archiveParts.push(`${g.counts.patents} 项专利`);
   if (g.counts.software_copyrights)
     archiveParts.push(`${g.counts.software_copyrights} 份软著`);
   if (g.counts.research_projects)
@@ -67,7 +71,7 @@ export function renderGrowth(c) {
     )
     .join("")}</div>`;
   html += "</div></section>";
-  html += `<section class="career-section"><div class="career-label"><h2>成长画像</h2><span>${icon("chart", 17)}</span></div><div class="career-body"><div class="growth-main-grid"><section class="card"><div class="card-head"><div><h2>研究成长画像 <span class="badge gray">材料观察</span></h2><p>图中数字表示六个方向各自的材料来源数量，不代表能力得分</p></div><button class="linkbtn" data-action="growth-method">指标口径 ↗</button></div><div class="growth-radar-layout">${growthRadar(g.dimensions, e)}<div class="dimension-list">${g.dimensions.map((d, i) => `<button class="dimension-row" data-action="growth-dimension:${d.key}"><span class="dimension-dot" style="background:${["#447eff", "#9071e8", "#39b8d8", "#b16aa2", "#32b6a7", "#ff8b60"][i]}"></span><span class="dimension-name">${e(d.label)}<small>${d.count ? "来源可追溯" : "尚未关联依据"}</small></span><strong>${d.count || "—"}<small>${d.count ? "条" : ""}</small></strong><span class="muted">›</span></button>`).join("")}</div></div><div class="growth-card-foot">${icon("shield", 13)} 缺少材料不等于能力不足。点击方向可查看原文、提交版本与依据。</div></section><section class="card next-actions"><div class="card-head"><div><h2>下一步行动</h2><p>把反馈转化为可完成的任务</p></div><span class="badge ${warnings.length ? "amber" : "gray"}">${warnings.length} 项待跟进</span></div>${
+  html += `<section class="career-section"><div class="career-label"><h2>成长画像</h2><span>${icon("chart", 17)}</span></div><div class="career-body"><div class="growth-main-grid"><section class="card"><div class="card-head"><div><h2>研究成长画像 <span class="badge gray">材料观察</span></h2><p>图中数字表示六个方向各自的材料来源数量，不代表能力得分</p></div><button class="linkbtn" data-action="growth-method">指标口径 ↗</button></div><div class="growth-radar-layout">${growthRadar(g.dimensions, e)}<div class="dimension-list">${g.dimensions.map((d, i) => `<button class="dimension-row" data-action="growth-dimension:${d.key}"><span class="dimension-dot" style="background:${["#447eff", "#9071e8", "#39b8d8", "#b16aa2", "#32b6a7", "#ff8b60"][i]}"></span><span class="dimension-name">${e(d.label)}<small>${d.count ? "来源可追溯" : "尚未关联依据"}</small></span><strong>${d.count || "—"}<small>${d.count ? "条" : ""}</small></strong><span class="muted">›</span></button>`).join("")}</div></div><div class="growth-card-foot">${icon("shield", 13)} 缺少材料不等于能力不足。点击方向可查看原文、提交记录与依据。</div></section><section class="card next-actions"><div class="card-head"><div><h2>下一步行动</h2><p>把反馈转化为可完成的任务</p></div><span class="badge ${warnings.length ? "amber" : "gray"}">${warnings.length} 项待跟进</span></div>${
     warnings
       .slice(0, 3)
       .map(
@@ -84,7 +88,7 @@ export function renderGrowth(c) {
           .slice(0, 8)
           .map(
             (x) =>
-              `<div class="growth-milestone ${x.status === "done" ? "done" : ""}"><span class="milestone-mark">${icon(x.status === "done" ? "check" : "clock", 13)}</span><div><small>${x.kind === "goal" ? "阶段目标" : "研究节点"} · ${e(x.period)}${x.due_date ? " · " + e(x.due_date) : ""}</small><h3>${e(x.title)}</h3><p>${e(x.body)}</p>${x.source ? `<button class="linkbtn" data-action="record:${x.source.submission_id}">查看${x.source.current ? "有效" : "历史"}来源 V${x.source.number} ↗</button>` : ""}</div><div class="milestone-end"><span class="badge ${x.status === "done" ? "" : "gray"}">${x.status === "done" ? "已记录完成" : "计划中"}</span>${me.id === x.created_by || me.id === x.student_id ? `<button class="linkbtn" data-action="growth-complete:${x.id}:${x.status === "done" ? "planned" : "done"}">${x.status === "done" ? "重新计划" : "记录完成"}</button><button class="linkbtn" data-action="growth-edit:${x.id}">调整计划</button>` : ""}</div></div>`,
+              `<div class="growth-milestone ${x.status === "done" ? "done" : ""}"><span class="milestone-mark">${icon(x.status === "done" ? "check" : "clock", 13)}</span><div><small>${x.kind === "goal" ? "阶段目标" : "研究节点"} · ${e(x.period)}${x.due_date ? " · " + e(x.due_date) : ""}</small><h3>${e(x.title)}</h3><p>${e(x.body)}</p>${x.source ? `<button class="linkbtn" data-action="record:${x.source.submission_id}">查看${submissionLabel(x.source.number)}（${x.source.current ? "当前有效" : "历史记录"}） ↗</button>` : ""}</div><div class="milestone-end"><span class="badge ${x.status === "done" ? "" : "gray"}">${x.status === "done" ? "已记录完成" : "计划中"}</span>${me.id === x.created_by || me.id === x.student_id ? `<button class="linkbtn" data-action="growth-complete:${x.id}:${x.status === "done" ? "planned" : "done"}">${x.status === "done" ? "重新计划" : "记录完成"}</button><button class="linkbtn" data-action="growth-edit:${x.id}">调整计划</button>` : ""}</div></div>`,
           )
           .join("")
       : '<div class="empty">尚无研究目标或里程碑。<p>添加计划时，可将研究目标拆分为具体步骤。</p></div>'
@@ -92,6 +96,7 @@ export function renderGrowth(c) {
   html += "</div></section>";
   const kindMeta = {
     paper: ["paper", "论文申报"],
+    patent: ["shield", "专利成果"],
     software_copyright: ["shield", "软件著作权"],
     research_project: ["book", "科研项目"],
     annual: ["task", "年度报告"],
@@ -100,12 +105,19 @@ export function renderGrowth(c) {
     competition: ["trophy", "竞赛与获奖"],
     exchange: ["globe", "学术交流"],
   };
-  html += `<section class="career-section"><div class="career-label"><h2>成果材料</h2><span>${icon("archive", 17)}</span></div><div class="career-body"><section class="card growth-evidence-section"><div class="card-head"><div><h2>成果与证据</h2><p>每项材料都关联明确版本，观察记录可补充研究情境</p></div><div class="actions">${role !== "student" ? btn("关联材料观察", "growth-new:observation", false, "plus") : ""}${btn("全部成长记录", "growth-history", false, "history")}</div></div><div class="growth-evidence-grid">${
+  html += `<section class="career-section"><div class="career-label"><h2>成果材料</h2><span>${icon("archive", 17)}</span></div><div class="career-body"><section class="card growth-evidence-section"><div class="card-head"><div><h2>成果与证据</h2><p>可查看每次提交的材料，补充研究情况</p></div><div class="actions">${role !== "student" ? btn("关联材料观察", "growth-new:observation", false, "plus") : ""}${btn("全部成长记录", "growth-history", false, "history")}</div></div><div class="growth-evidence-grid">${
     g.sources
       .map((r) => {
         const [ico, label] = kindMeta[r.kind] || ["task", "培养材料"];
         const snippet = String(
-          r.form.contribution ||
+          (r.kind === "patent" &&
+            [
+              achievementStatusSummary(r.kind, r.form),
+              r.form.application_number,
+            ]
+              .filter(Boolean)
+              .join(" · ")) ||
+            r.form.contribution ||
             r.form.development_work ||
             r.form.stage_deliverables ||
             r.form.my_role ||
@@ -116,7 +128,7 @@ export function renderGrowth(c) {
             r.form.summary ||
             "",
         );
-        return `<article class="growth-source"><span class="source-kind">${icon(ico, 17)} ${label}<span>V${r.number}</span></span><h3>${e(r.title)}</h3><p>${e(snippet.slice(0, 125))}${snippet.length > 125 ? "…" : ""}</p><div><small>${e(r.archived_at.slice(0, 10))} · ${r.files.length} 份原件</small><button class="linkbtn" data-action="record:${r.submission_id}">查看依据 ↗</button></div></article>`;
+        return `<article class="growth-source"><span class="source-kind">${icon(ico, 17)} ${label}<span>${submissionLabel(r.number)}</span></span><h3>${e(r.title)}</h3><p>${e(snippet.slice(0, 125))}${snippet.length > 125 ? "…" : ""}</p><div><small>${e(r.archived_at.slice(0, 10))} · ${r.files.length} 份原件</small><button class="linkbtn" data-action="record:${r.submission_id}">查看依据 ↗</button></div></article>`;
       })
       .join("") ||
     '<div class="empty">所选范围暂无已归档材料。<p>材料审核通过并归档后，系统会自动将其列入来源清单。</p></div>'
@@ -158,6 +170,7 @@ function growthBars(trend, e) {
     return '<div class="growth-chart-empty">尚无归档时间记录<br><small>不会用虚构历史补齐趋势</small></div>';
   const monthTotal = (r) =>
     (r.paper || 0) +
+    (r.patent || 0) +
     (r.annual || 0) +
     (r.scholarship || 0) +
     (r.midterm || 0) +
@@ -175,7 +188,7 @@ export function renderCohort(c) {
   if (!o)
     return '<section class="card"><div class="empty">正在读取培养范围总览…</div></section>';
   const rows = o.items.filter((s) => s.name.includes(query));
-  return `<section class="card"><div class="card-head"><div><h2>培养范围内的材料概览</h2><p>${o.items.length} 位学生 · ${o.items.filter((s) => s.coverage).length} 位有可追溯材料 · 不展示正式排名</p></div></div><div class="toolbar"><input id="list-query" value="${e(query)}" placeholder="搜索学生姓名" aria-label="搜索画像学生">${btn("查询", "search-list", false, "search")}</div><div class="table-wrap"><table class="cohort-table"><thead><tr><th>学生</th>${o.dimensions.map((d) => `<th>${e(d.label)}</th>`).join("")}<th>待跟进</th><th></th></tr></thead><tbody>${rows.map((s) => `<tr><td><strong>${e(s.name)}</strong><small style="display:block;margin-top:6px">${s.counts.archives} 份有效档案</small></td>${s.dimensions.map((d) => `<td><span class="coverage-cell ${d.count ? "has-evidence" : ""}">${d.count ? d.count + " 条" : "—"}</span></td>`).join("")}<td><span class="badge ${s.warnings ? "amber" : "gray"}">${s.warnings} 项</span></td><td><button class="linkbtn" data-action="growth-person:${s.student_id}">个人画像 ↗</button></td></tr>`).join("")}</tbody></table></div><div class="growth-card-foot">${e(o.notice)} “—”表示尚无关联材料，不表示零分。</div></section>`;
+  return `<section class="card"><div class="card-head"><div><h2>培养范围内的材料概览</h2><p>${o.items.length} 位学生 · ${o.items.filter((s) => s.coverage).length} 位有可追溯材料 · 不展示正式排名</p></div></div><div class="toolbar"><input id="list-query" value="${e(query)}" placeholder="搜索学生姓名" aria-label="搜索画像学生">${btn("查询", "search-list", false, "search")}</div><div class="table-wrap"><table class="cohort-table"><thead><tr><th>学生</th>${o.dimensions.map((d) => `<th>${e(d.label)}</th>`).join("")}<th>待跟进</th><th>操作</th></tr></thead><tbody>${rows.map((s) => `<tr><td><strong>${e(s.name)}</strong><small style="display:block;margin-top:6px">${s.counts.archives} 份有效档案</small></td>${s.dimensions.map((d) => `<td><span class="coverage-cell ${d.count ? "has-evidence" : ""}">${d.count ? d.count + " 条" : "—"}</span></td>`).join("")}<td><span class="badge ${s.warnings ? "amber" : "gray"}">${s.warnings} 项</span></td><td><button class="linkbtn" data-action="growth-person:${s.student_id}">个人画像 ↗</button></td></tr>`).join("")}</tbody></table></div><div class="growth-card-foot">${e(o.notice)} “—”表示尚无关联材料，不表示零分。</div></section>`;
 }
 
 export function renderReviewNoticeList(
@@ -198,8 +211,8 @@ export function renderReviewNoticeList(
       const staleBadge =
         !compact && n.isStale ? '<span class="badge gray">历史通知</span>' : "";
       const meta = compact
-        ? `<p class="review-notice-meta">V${e(n.version_number)} · ${e(n.timeText || n.created_at)}${n.isStale ? ` · <strong>${e(n.staleSummary)}</strong>` : ""}</p>`
-        : `<div class="review-notice-meta"><span>版本 V${e(n.version_number)}</span><span>${e(n.timeText || n.created_at)}</span>${n.isStale ? `<span class="review-notice-stale">${e(n.staleSummary)}</span>` : ""}</div>`;
+        ? `<p class="review-notice-meta">${submissionLabel(n.version_number)} · ${e(n.timeText || n.created_at)}${n.isStale ? ` · <strong>${e(n.staleSummary)}</strong>` : ""}</p>`
+        : `<div class="review-notice-meta"><span>${submissionLabel(n.version_number)}</span><span>${e(n.timeText || n.created_at)}</span>${n.isStale ? `<span class="review-notice-stale">${e(n.staleSummary)}</span>` : ""}</div>`;
       const nextStep = compact
         ? `<p>${e(n.nextStep || "点击查看对应材料")}</p>`
         : `<p class="review-notice-next">下一步：${e(n.nextStep || "点击查看对应材料")}</p>`;
@@ -284,6 +297,6 @@ export function renderWarnings(c) {
       )
       .join(
         "",
-      )}</div><div class="toolbar"><input id="list-query" aria-label="搜索预警" value="${e(query)}" placeholder="搜索学生、预警事项或依据">${btn("查询", "search-list", false, "search")}</div><div class="warning-list">${rows.map((w) => `<article class="warning-item ${w.severity === "high" ? "priority" : ""}"><span class="warning-item-icon">${icon(w.status === "cleared" ? "check" : "bell", 19)}</span><div class="warning-item-body"><div class="warning-item-title"><h3>${e(w.title)}</h3><span class="badge ${["open", "tracking"].includes(w.status) ? "amber" : "gray"}">${{ open: "待跟进", tracking: "跟进中", resolved: "已处理", dismissed: "已排除", cleared: "条件已消除" }[w.status]}</span></div><p>${w.active ? "" : "触发时依据："}${e(w.text)}</p><div class="warning-meta"><span>${e(student(w.student).name)}</span><span>${{ overdue: "任务截止规则", due_soon: "7 天内截止", returned: "材料补正规则", agent_exception: "审核异常规则", goal_overdue: "计划到期规则" }[w.kind]}</span><span>${w.history.length} 条跟进记录</span></div>${w.note ? `<div class="warning-last-note">最近跟进：${e(w.note)}</div>` : ""}</div><button class="btn" data-action="warning:${w.id}">${role === "student" ? "查看依据" : "查看与跟进"} →</button></article>`).join("") || `<div class="growth-calm">${icon("check", 30)}<h3>没有符合筛选条件的预警</h3><p>系统根据任务、材料和研究计划的状态生成提醒。</p></div>`}</div></section><section class="card" style="margin-top:22px"><div class="card-head"><div><h2>站内沟通与提醒</h2><p>可记录反馈并更新处理状态</p></div><span class="badge gray">${manualAlerts.length} 项</span></div>${manualAlerts.map((a) => `<div class="notice"><div style="flex:1"><h3>${e(student(a.student).name)} · ${e(a.title)}</h3><p>${e(a.text)}</p>${a.note ? `<p>${e(a.note)}</p>` : ""}</div>${btn(a.status === "done" ? "查看记录" : "记录反馈", "alert:" + a.id)}</div>`).join("") || '<div class="growth-card-foot">暂无人工创建的站内提醒。</div>'}</section><div class="growth-disclosure">${icon("shield", 14)} 同一事项在同一来源版本中只提醒一次。提交材料、完成审核或完成计划后，相应的预警条件会自动消除。学生和授权教师可查看跟进记录。</div>`
+      )}</div><div class="toolbar"><input id="list-query" aria-label="搜索预警" value="${e(query)}" placeholder="搜索学生、预警事项或依据">${btn("查询", "search-list", false, "search")}</div><div class="warning-list">${rows.map((w) => `<article class="warning-item ${w.severity === "high" ? "priority" : ""}"><span class="warning-item-icon">${icon(w.status === "cleared" ? "check" : "bell", 19)}</span><div class="warning-item-body"><div class="warning-item-title"><h3>${e(w.title)}</h3><span class="badge ${["open", "tracking"].includes(w.status) ? "amber" : "gray"}">${{ open: "待跟进", tracking: "跟进中", resolved: "已处理", dismissed: "已排除", cleared: "条件已消除" }[w.status] || "状态待确认"}</span></div><p>${w.active ? "" : "触发时依据："}${e(w.text)}</p><div class="warning-meta"><span>${e(student(w.student).name)}</span><span>${{ overdue: "任务截止规则", due_soon: "7 天内截止", returned: "材料补正规则", agent_exception: "审核异常规则", goal_overdue: "计划到期规则" }[w.kind] || "其他提醒"}</span><span>${w.history.length} 条跟进记录</span></div>${w.note ? `<div class="warning-last-note">最近跟进：${e(w.note)}</div>` : ""}</div><button class="btn" data-action="warning:${w.id}">${role === "student" ? "查看依据" : "查看与跟进"} →</button></article>`).join("") || `<div class="growth-calm">${icon("check", 30)}<h3>没有符合筛选条件的预警</h3><p>系统根据任务、材料和研究计划的状态生成提醒。</p></div>`}</div></section><section class="card" style="margin-top:22px"><div class="card-head"><div><h2>站内沟通与提醒</h2><p>可记录反馈并更新处理状态</p></div><span class="badge gray">${manualAlerts.length} 项</span></div>${manualAlerts.map((a) => `<div class="notice"><div style="flex:1"><h3>${e(student(a.student).name)} · ${e(a.title)}</h3><p>${e(a.text)}</p>${a.note ? `<p>${e(a.note)}</p>` : ""}</div>${btn(a.status === "done" ? "查看记录" : "记录反馈", "alert:" + a.id)}</div>`).join("") || '<div class="growth-card-foot">暂无人工创建的站内提醒。</div>'}</section><div class="growth-disclosure">${icon("shield", 14)} 同一次提交中的同一事项只提醒一次。提交材料、完成审核或完成计划后，相应的预警条件会自动消除。学生和授权教师可查看跟进记录。</div>`
   );
 }
