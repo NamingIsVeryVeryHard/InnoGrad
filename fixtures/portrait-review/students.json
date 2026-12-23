@@ -1,0 +1,222 @@
+[
+  {
+    "user_id": "e5c53a2c-6c4a-56ba-bc36-d0fb41a7d5da",
+    "name": "林知远（模拟）",
+    "username": "sim_student_01",
+    "number": "SIM20230001",
+    "year": "2023级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "学习分析与教育测评",
+    "stage": "毕业研究"
+  },
+  {
+    "user_id": "134ff6a3-2471-5759-9b1f-b132b74eebe6",
+    "name": "陈予安（模拟）",
+    "username": "sim_student_02",
+    "number": "SIM20230002",
+    "year": "2023级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "多智能体与数学导学",
+    "stage": "成果整理"
+  },
+  {
+    "user_id": "2277cd78-87f1-541d-950d-57fe863080ff",
+    "name": "周沐清（模拟）",
+    "username": "sim_student_03",
+    "number": "SIM20230003",
+    "year": "2023级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "跨域视觉与教学行为",
+    "stage": "论文研究"
+  },
+  {
+    "user_id": "de712d93-19be-5b54-a032-baf520bf2ee8",
+    "name": "许景行（模拟）",
+    "username": "sim_student_04",
+    "number": "SIM20240004",
+    "year": "2024级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "个性化学习支持",
+    "stage": "课题研究"
+  },
+  {
+    "user_id": "9c1eac8b-70ba-5abb-a1e3-28232b0a16d2",
+    "name": "苏以宁（模拟）",
+    "username": "sim_student_05",
+    "number": "SIM20240005",
+    "year": "2024级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "教育大模型与学习反馈",
+    "stage": "实验验证"
+  },
+  {
+    "user_id": "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36",
+    "name": "沈书言（模拟）",
+    "username": "sim_student_06",
+    "number": "SIM20240006",
+    "year": "2024级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "智能教育系统与实践",
+    "stage": "系统试验"
+  },
+  {
+    "user_id": "13ad2e96-2a92-552d-ae2d-589075b44d0b",
+    "name": "顾南乔（模拟）",
+    "username": "sim_student_07",
+    "number": "SIM20250007",
+    "year": "2025级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "学习分析与教育测评",
+    "stage": "方案设计"
+  },
+  {
+    "user_id": "d9cc3aaf-4f40-5253-b211-a017457962b0",
+    "name": "陆星禾（模拟）",
+    "username": "sim_student_08",
+    "number": "SIM20250008",
+    "year": "2025级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "多智能体与数学导学",
+    "stage": "科研训练"
+  },
+  {
+    "user_id": "ba783017-4ab3-56bb-b882-c37e74101543",
+    "name": "江映月（模拟）",
+    "username": "sim_student_09",
+    "number": "SIM20250009",
+    "year": "2025级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "跨域视觉与教学行为",
+    "stage": "实验验证"
+  },
+  {
+    "user_id": "9c71b6d6-e961-5462-a72d-6a7848aa9f31",
+    "name": "程亦舟（模拟）",
+    "username": "sim_student_10",
+    "number": "SIM20260010",
+    "year": "2026级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "个性化学习支持",
+    "stage": "课程与文献训练"
+  },
+  {
+    "user_id": "3634e612-04eb-577e-819b-5aedfa212241",
+    "name": "叶清和（模拟）",
+    "username": "sim_student_11",
+    "number": "SIM20260011",
+    "year": "2026级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "教育大模型与学习反馈",
+    "stage": "入学训练"
+  },
+  {
+    "user_id": "5173fd58-96f1-538e-851f-83db8df6e1f1",
+    "name": "唐若溪（模拟）",
+    "username": "sim_student_12",
+    "number": "SIM20260012",
+    "year": "2026级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "智能教育系统与实践",
+    "stage": "入学训练"
+  },
+  {
+    "user_id": "509687b6-9573-5d86-9d22-d6561ce16737",
+    "name": "谢明澈（模拟）",
+    "username": "sim_student_13",
+    "number": "SIM20230013",
+    "year": "2023级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "学习分析与教育测评",
+    "stage": "毕业研究"
+  },
+  {
+    "user_id": "e097a7e3-91fa-5a64-b43d-a85b0e0d6ff0",
+    "name": "孟知夏（模拟）",
+    "username": "sim_student_14",
+    "number": "SIM20240014",
+    "year": "2024级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "教育大模型与学习反馈",
+    "stage": "论文研究"
+  },
+  {
+    "user_id": "9edbc741-8373-5ab9-ac98-a0daeb5dea89",
+    "name": "方奕辰（模拟）",
+    "username": "sim_student_15",
+    "number": "SIM20240015",
+    "year": "2024级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "跨域视觉与教学行为",
+    "stage": "实验验证"
+  },
+  {
+    "user_id": "d22f6d06-be79-574c-9435-d2470537b80d",
+    "name": "宋清禾（模拟）",
+    "username": "sim_student_16",
+    "number": "SIM20250016",
+    "year": "2025级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "智能教育系统与实践",
+    "stage": "原型试用"
+  },
+  {
+    "user_id": "5627350b-3356-5e8b-bcf4-54d7224e4425",
+    "name": "季云舟（模拟）",
+    "username": "sim_student_17",
+    "number": "SIM20250017",
+    "year": "2025级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "学习分析与教育测评",
+    "stage": "实验设计"
+  },
+  {
+    "user_id": "7bf0604c-9cd9-5c7e-b5e2-ca43a5dbc12a",
+    "name": "许安然（模拟）",
+    "username": "sim_student_18",
+    "number": "SIM20260018",
+    "year": "2026级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "智能教育系统与实践",
+    "stage": "入学训练"
+  },
+  {
+    "user_id": "e2bbe855-d656-5f13-9ee1-133719e0203c",
+    "name": "贺景川（模拟）",
+    "username": "sim_student_19",
+    "number": "SIM20240019",
+    "year": "2024级",
+    "degree": "博士",
+    "major": "智能教育",
+    "direction": "多智能体与数学导学",
+    "stage": "课题研究"
+  },
+  {
+    "user_id": "23fdaa3e-b66b-5f3b-a4ae-d6393ad13137",
+    "name": "余思齐（模拟）",
+    "username": "sim_student_20",
+    "number": "SIM20260020",
+    "year": "2026级",
+    "degree": "硕士",
+    "major": "人工智能",
+    "direction": "个性化学习支持",
+    "stage": "课程与文献训练"
+  }
+]
