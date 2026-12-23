@@ -2,6 +2,8 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, func
 from test_workflow import env, post
 from test_extensions import archive
+from fastapi import FastAPI
+from httpx import Client
 from app.db import GrowthEntry, WarningAction, Supervision
 from app.growth.warnings import warning_candidates, warnings_for
 
@@ -46,12 +48,24 @@ def test_growth_persistence_scope_and_stale_update(env):
     assert post(c["student1"], url, entry("feedback")).status_code == 403
 
 
-def test_evidence_mapping_deduplication_and_period_boundaries(env):
+def test_evidence_mapping_deduplication_and_period_boundaries(
+    env: tuple[FastAPI, dict[str, Client], dict[str, str]],
+) -> None:
     app, c, ids = env
     ident, _, _ = archive(env)
     url = "/api/v1/students/" + ids["student1"] + "/growth"
     baseline = c["teacher"].get(url).json()
     assert baseline["coverage"] == 2
+    overview = c["teacher"].get("/api/v1/growth-overview").json()["items"]
+    student = next(item for item in overview if item["student_id"] == ids["student1"])
+    assert student["progress"] == baseline["progress"]
+    assert len(student["progress"]) == 1
+    assert student["progress"][0]["submission_id"] == ident
+    assert "form" not in student["progress"][0]
+    assert (
+        c["student2"].get("/api/v1/growth-overview").json()["items"][0]["progress"]
+        == []
+    )
     assert all(d["score"] is None for d in baseline["dimensions"])
     body = entry(
         "observation",
@@ -273,3 +287,47 @@ def test_plan_revision_recalculates_due_warning(env):
         .status_code
         == 409
     )
+
+
+def test_plan_link_scope_and_period(
+    app_env: tuple[FastAPI, dict[str, Client], dict[str, str]],
+) -> None:
+    _, clients, ids = app_env
+    student, teacher = clients["student1"], clients["teacher"]
+    path = f"/api/v1/students/{ids['student1']}/growth"
+    other = f"/api/v1/students/{ids['student2']}/growth"
+
+    def create(
+        client: Client,
+        route: str,
+        kind: str,
+        key: str,
+        plan: str | None = None,
+        period: str = "2026",
+    ) -> int:
+        return client.post(
+            route,
+            json={
+                "kind": kind,
+                "title": "研究计划",
+                "body": "验证实验方案",
+                "period": period,
+                "plan_id": plan,
+            },
+            headers={"Idempotency-Key": key},
+        ).status_code
+
+    assert create(student, path, "goal", "plan-link-goal") == 201
+    goal: str = teacher.get(path).json()["entries"][0]["id"]
+    assert create(teacher, path, "feedback", "plan-link-feedback", goal) == 201
+    assert create(student, path, "reflection", "plan-link-reflection", goal) == 201
+    rows: list[dict[str, str]] = student.get(path).json()["entries"]
+    assert [r["plan_id"] for r in rows if r["kind"] != "goal"] == [goal, goal]
+    assert create(student, path, "feedback", "plan-no-teacher", goal) == 403
+    assert (
+        create(clients["student2"], other, "reflection", "plan-cross-user", goal) == 422
+    )
+    assert create(student, path, "reflection", "plan-year", goal, "2027") == 422
+    assert create(student, path, "goal", "plan-nested", goal) == 422
+    ref = next(r["id"] for r in rows if r["kind"] == "feedback")
+    assert create(student, path, "reflection", "plan-wrong-kind", ref) == 422

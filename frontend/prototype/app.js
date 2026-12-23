@@ -675,6 +675,13 @@ function studentReviewStatusText(raw, ai) {
 
 function materialReview(raw, ai, action, options = {}) {
   const isStudent = role === "student";
+  const simulatedDecision =
+    !ai &&
+    raw.decisions?.find(
+      (d) =>
+        d.version_id === raw.current_version_id &&
+        d.actor_type === "simulation",
+    );
   const {
     canCorrect = false,
     canUpdate = false,
@@ -752,7 +759,7 @@ function materialReview(raw, ai, action, options = {}) {
       : action;
   const status = isStudent
     ? studentReviewStatusText(raw, ai)
-    : ai?.result?.simulation
+    : ai?.result?.simulation || simulatedDecision
       ? "演示报告，仅供预览"
       : ai
         ? jobLabels[ai.status] || "等待更新"
@@ -778,7 +785,7 @@ function materialReview(raw, ai, action, options = {}) {
   const toolsHtml = isStudent
     ? `<div class="actions">${btn("刷新进度", "record:" + raw.id)}</div>`
     : `<details class="review-tools" ${busy || ai?.error || !ai ? "open" : ""}><summary>审核任务</summary>
-      ${!ai ? "<p>材料正式提交后将排队审核。</p>" : ""}
+      ${!ai && !simulatedDecision ? "<p>材料正式提交后将排队审核。</p>" : ""}
       <div class="actions">
         ${raw.current_version_id && !busy ? btn(capabilities.model_configured ? "启动或重新审核" : "查看服务状态", "ai:" + raw.id) : ""}
         ${["queued", "running"].includes(ai?.status) ? btn("取消本次审核", "cancel-ai:" + ai.id + ":" + raw.id) : ""}
@@ -788,6 +795,7 @@ function materialReview(raw, ai, action, options = {}) {
   return `<section class="material-review" aria-label="材料审核">
     <div class="review-line"><h3>${title}</h3><span role="status">${history ? "历史参考 · " : ""}${esc(status)}</span></div>
     ${materialReviewNotice(raw, ai)}
+    ${simulatedDecision ? `<p>${esc(reviewOpinion(simulatedDecision))}</p>` : ""}
     ${studentProgressHint}
     ${!isStudent && ai?.error ? `<p class="warn">${esc(reviewText(ai.error))}</p>` : ""}
     ${findingsHtml}
@@ -1783,8 +1791,17 @@ function bind(root = document) {
     $("#list-query").onkeydown = (e) => {
       if (e.key === "Enter") action("search-list");
     };
+  const selectedPlan = $(".pa-scroll [aria-pressed=true]");
+  if (selectedPlan) {
+    const list = selectedPlan.closest(".pa-scroll");
+    const bottom =
+      selectedPlan.getBoundingClientRect().bottom -
+      list.getBoundingClientRect().bottom;
+    if (bottom > 0) list.scrollTop = bottom;
+  }
   if ($("#growth-period"))
     $("#growth-period").onchange = (e) => {
+      growthFocus = "";
       growthPeriod = e.target.value;
       refresh().catch(showError);
     };
@@ -2062,6 +2079,7 @@ function normalize(r, versionId = "") {
 let growthCache = {},
   growthPeriod = "",
   growthTab = "personal",
+  growthFocus = "",
   growthOverview = null,
   warningsData = [];
 async function loadSubmissions() {
@@ -2096,7 +2114,8 @@ function refreshStateKey() {
       page === "portraits"
         ? growthCache[selectedStudent + "|" + growthPeriod] || null
         : null,
-    go: page === "portraits" && growthTab === "cohort" ? growthOverview : null,
+    go:
+      page === "portraits" && growthTab !== "personal" ? growthOverview : null,
   });
 }
 let refreshInFlight = null;
@@ -2234,7 +2253,7 @@ async function refresh(manual = false, { silent = false } = {}) {
                 ? "?period=" + encodeURIComponent(growthPeriod)
                 : ""),
           ),
-          growthTab === "cohort" && role !== "student"
+          growthTab !== "personal" && role !== "student"
             ? api(
                 "/growth-overview" +
                   (growthPeriod
@@ -2406,6 +2425,7 @@ function growthContext() {
     period: growthPeriod,
     tab: growthTab,
     overview: growthOverview,
+    focus: growthFocus,
     query,
   };
 }
@@ -3751,6 +3771,7 @@ async function action(raw) {
     loginView();
   } else if (a === "export") await exportData(arg);
   else if (a === "search-list") {
+    growthFocus = "";
     query = $("#list-query").value.trim();
     pageNum = 1;
     render();
@@ -4260,7 +4281,9 @@ function agentReviewView() {
                     statusLabels,
                   )
                 : q.simulation
-                  ? "模拟审核异常"
+                  ? q.institution_required
+                    ? "模拟审核异常"
+                    : `模拟审核 · ${statusLabels[q.business_status] || q.outcome.label}`
                   : q.business_status === "archived"
                     ? studentAdvice
                       ? "已归档 · 建议学生更新"
@@ -4283,8 +4306,38 @@ function agentReviewView() {
 }
 async function growthAction(a, arg, extra) {
   if (a === "growth-tab") {
+    query = "";
+    growthFocus = "";
     growthTab = arg;
     await refresh();
+    return;
+  }
+  if (a === "growth-node") {
+    const scroll = $(".pa-scroll");
+    const top = scroll.scrollTop,
+      left = scroll.scrollLeft;
+    growthFocus = arg;
+    render();
+    const next = $(".pa-scroll");
+    next.scrollTop = top;
+    next.scrollLeft = left;
+    next.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+    return;
+  }
+  if (a === "growth-focus") {
+    const board = $(".rs-board")?.parentElement;
+    const top = board?.scrollTop || 0,
+      left = board?.scrollLeft || 0;
+    growthFocus = arg;
+    render();
+    const next = $(".rs-board")?.parentElement;
+    if (next) {
+      next.scrollTop = top;
+      next.scrollLeft = left;
+      next
+        .querySelector('[aria-pressed="true"]')
+        ?.focus({ preventScroll: true });
+    }
     return;
   }
   if (a === "growth-person") {
@@ -4319,7 +4372,7 @@ async function growthAction(a, arg, extra) {
   if (a === "growth-history") {
     modal(
       "成长记录 · " + student(selectedStudent).name,
-      `${(current?.entries || []).map((x) => `<div class="evidence"><h4>${esc({ goal: "阶段目标", milestone: "里程碑", reflection: "研究反思", feedback: "阶段反馈", observation: "材料观察" }[x.kind])} · ${esc(x.title)}</h4><p style="white-space:pre-wrap">${esc(x.body)}</p><small>${esc(x.author)} · ${esc(x.period)} · ${date(x.created_at)}</small>${x.source ? `<blockquote>${esc(x.source.quote)}</blockquote><button class="linkbtn" data-action="record:${x.source.submission_id}">来源 ${submissionLabel(x.source.number)} · ${x.source.current ? "当前有效" : "历史版本"}</button>` : ""}</div>`).join("") || empty("暂无成长记录")}`,
+      `${(current?.entries || []).map((x) => `<div class="evidence"><h4>${esc({ goal: "阶段目标", milestone: "里程碑", reflection: "研究反思", feedback: "阶段反馈", observation: "材料观察" }[x.kind])} · ${esc(x.title)}</h4>${x.plan_id ? `<small>关联节点 · ${esc(current.entries.find((p) => p.id === x.plan_id)?.title || "历史节点")}</small>` : ""}<p style="white-space:pre-wrap">${esc(x.body)}</p><small>${esc(x.author)} · ${esc(x.period)} · ${date(x.created_at)}</small>${x.source ? `<blockquote>${esc(x.source.quote)}</blockquote><button class="linkbtn" data-action="record:${x.source.submission_id}">来源 ${submissionLabel(x.source.number)} · ${x.source.current ? "当前有效" : "历史版本"}</button>` : ""}</div>`).join("") || empty("暂无成长记录")}`,
     );
     return;
   }
@@ -4362,14 +4415,31 @@ async function growthAction(a, arg, extra) {
       observation: "关联材料观察",
     };
     const dims = current.dimensions;
+    const plan =
+      extra && ["feedback", "reflection"].includes(arg)
+        ? current.entries.find(
+            (x) => x.id === extra && ["goal", "milestone"].includes(x.kind),
+          )
+        : null;
+    if (extra && !plan) throw Error("节点已更新，请重新选择");
+    const periodInput = plan
+      ? `<div class="full callout">关联节点 · ${esc(plan.title)}（${esc(plan.period)}）</div>`
+      : field(
+          "所属学年 / 周期",
+          "period",
+          growthPeriod ||
+            current.periods[0] ||
+            String(new Date().getFullYear()),
+        );
     formModal(
       names[arg],
-      `<div class="full callout">该学生和授权教师可查看记录。计划和反思不会自动认定为成果。</div>${field("记录标题", "title", "", "text", true)}${field("所属学年 / 周期", "period", growthPeriod || current.periods[0] || String(new Date().getFullYear()))}${["goal", "milestone"].includes(arg) ? '<label>计划完成日期（选填）<input name="due_date" type="date"></label>' : ""}${area(arg === "feedback" ? "具体反馈与下一步建议" : arg === "observation" ? "观察内容与关联理由" : "具体内容", "body")}<label class="full">材料观察方向${arg === "observation" ? "（必选）" : "（选填）"}<select name="dimension" ${arg === "observation" ? "required" : ""}><option value="">不关联方向</option>${dims.map((d) => `<option value="${d.key}">${esc(d.label)}</option>`).join("")}</select></label><label class="full">来源档案${arg === "observation" ? "（必选）" : "（选填）"}<select id="growth-source" name="source_submission_id" ${arg === "observation" ? "required" : ""}><option value="">不关联档案</option>${current.sources.map((s) => `<option value="${s.submission_id}">${esc(s.title)} · ${submissionLabel(s.number)}</option>`).join("")}</select></label><div class="full" id="growth-source-fields"></div>`,
+      `<div class="full callout">该学生和授权教师可查看记录。计划和反思不会自动认定为成果。</div>${field("记录标题", "title", "", "text", true)}${periodInput}${["goal", "milestone"].includes(arg) ? '<label>计划完成日期（选填）<input name="due_date" type="date"></label>' : ""}${area(arg === "feedback" ? "具体反馈与下一步建议" : arg === "observation" ? "观察内容与关联理由" : "具体内容", "body")}<label class="full">材料观察方向${arg === "observation" ? "（必选）" : "（选填）"}<select name="dimension" ${arg === "observation" ? "required" : ""}><option value="">不关联方向</option>${dims.map((d) => `<option value="${d.key}">${esc(d.label)}</option>`).join("")}</select></label><label class="full">来源档案${arg === "observation" ? "（必选）" : "（选填）"}<select id="growth-source" name="source_submission_id" ${arg === "observation" ? "required" : ""}><option value="">不关联档案</option>${current.sources.map((s) => `<option value="${s.submission_id}">${esc(s.title)} · ${submissionLabel(s.number)}</option>`).join("")}</select></label><div class="full" id="growth-source-fields"></div>`,
       async (d) => {
         const body = {
           kind: arg,
           title: d.get("title"),
-          period: d.get("period"),
+          plan_id: plan?.id || null,
+          period: plan?.period || d.get("period"),
           body: d.get("body"),
           dimension: d.get("dimension") || null,
           due_date: d.get("due_date") || null,
@@ -4377,7 +4447,11 @@ async function growthAction(a, arg, extra) {
           source_field: d.get("source_field") || null,
           source_quote: d.get("source_quote") || null,
         };
-        await post("/students/" + selectedStudent + "/growth", body);
+        const result = await post(
+          "/students/" + selectedStudent + "/growth",
+          body,
+        );
+        if (["goal", "milestone"].includes(arg)) growthFocus = result.id;
         toast("成长记录已保存");
       },
     );

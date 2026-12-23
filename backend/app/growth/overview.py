@@ -63,6 +63,7 @@ def _archive_dimension_field(key, source):
 
 
 class _Entry(TypedDict):
+    plan_id: str | None
     id: str
     student_id: str
     created_by: str
@@ -92,6 +93,7 @@ def serialize_entry(session: Session, row: GrowthEntry) -> _Entry:
     )
     author = session.get_one(User, row.created_by)
     return _Entry(
+        plan_id=row.plan_id,
         id=row.id,
         student_id=row.student_id,
         created_by=row.created_by,
@@ -154,7 +156,31 @@ class _Dimension(TypedDict):
     status: str
 
 
+def _progress_record(source: _ArchiveSource) -> dict[str, object]:
+    """Expose only display fields for an authorized, deduplicated archive."""
+    record: dict[str, object] = {
+        "kind": source["kind"],
+        "title": source["title"],
+        "submission_id": source["submission_id"],
+        "archived_at": source["archived_at"],
+    }
+    form = source["form"]
+    if source["kind"] == "research_project":
+        for key in ("project_number", "approving_institution", "stage_deliverables"):
+            record[key] = form.get(key)
+        artifacts = form.get("linked_artifacts")
+        if isinstance(artifacts, list):
+            record["artifacts"] = [
+                {"name": fields.get("name"), "type": fields.get("artifact_type")}
+                for item in cast(list[object], artifacts)
+                if isinstance(item, dict)
+                for fields in [cast(dict[str, object], item)]
+            ]
+    return record
+
+
 class _Dashboard(TypedDict):
+    progress: list[dict[str, object]]
     student_id: str
     period: str | None
     periods: list[str]
@@ -336,6 +362,19 @@ def dashboard_data(
     if period:
         assignments = [r for r in assignments if r[0].period == period]
     return _Dashboard(
+        progress=[
+            _progress_record(source)
+            for source in achievements
+            if source["kind"]
+            in (
+                "paper",
+                "competition",
+                "exchange",
+                "research_project",
+                "patent",
+                "software_copyright",
+            )
+        ],
         student_id=student_id,
         period=period,
         periods=sorted(periods, reverse=True),
@@ -387,6 +426,13 @@ def overview(
                 student_id=sid,
                 name=person.name,
                 counts=data["counts"],
+                periods=data["periods"],
+                progress=data["progress"],
+                followups=[
+                    {"title": w["title"], "kind": w["kind"]}
+                    for w in data["warnings"]
+                    if w["status"] in ("open", "tracking")
+                ],
                 coverage=data["coverage"],
                 dimensions=[
                     dict(key=d["key"], label=d["label"], count=d["count"], score=None)

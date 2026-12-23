@@ -1,3 +1,5 @@
+import { personal } from "./personal-ui.js";
+import { renderResearch } from "./research-ui.js";
 import { achievementStatusSummary } from "./achievements-ui.js";
 import { submissionLabel } from "./achievements-labels.js";
 
@@ -9,7 +11,6 @@ export function renderGrowth(c) {
     heading,
     state,
     role,
-    me,
     selectedStudent: sid,
     data: g,
     period,
@@ -22,14 +23,10 @@ export function renderGrowth(c) {
       '<section class="card"><div class="empty">当前没有可访问的学生档案。</div></section>'
     );
   const actions = `<select id="portrait-student" aria-label="选择画像学生">${state.students.map((x) => `<option value="${x.id}" ${x.id === sid ? "selected" : ""}>${e(x.name)}</option>`).join("")}</select><select id="growth-period" aria-label="画像学年"><option value="">全部记录</option>${(g?.periods || []).map((p) => `<option value="${e(p)}" ${period === p ? "selected" : ""}>${e(p)}</option>`).join("")}</select>${btn("导出画像", "export:portrait", false, "download")}`;
-  let html =
-    `<section class="campus-career-hero"><h1>${role === "student" ? "我的学业生涯" : "学生学业生涯"}</h1><p>研究生成长画像 · 每一步积累都有据可循</p></section>` +
-    heading("研究成长画像", "查看研究进展、相关材料和阶段反馈。", actions)
-      .replace("<h1>", "<h2>")
-      .replace("</h1>", "</h2>");
+  let html = "";
   if (role !== "student")
-    html += `<div class="growth-tabs"><button class="${tab === "personal" ? "active" : ""}" data-action="growth-tab:personal">${icon("users", 15)} 个人成长档案</button><button class="${tab === "cohort" ? "active" : ""}" data-action="growth-tab:cohort">${icon("chart", 15)} 培养范围总览</button><span>材料观察 · 不生成学生排名</span></div>`;
-  if (tab === "cohort" && role !== "student") return html + renderCohort(c);
+    html += `<div class="growth-tabs"><button class="${tab === "personal" ? "active" : ""}" data-action="growth-tab:personal">${icon("users", 15)} 个人成长档案</button><button class="${tab === "cohort" ? "active" : ""}" data-action="growth-tab:cohort">${icon("chart", 15)} 培养范围总览</button><button class="${tab === "graph" ? "active" : ""}" data-action="growth-tab:graph">${icon("users", 15)} 研究知识图谱</button><span>材料观察 · 不生成学生排名</span></div>`;
+  if (tab !== "personal" && role !== "student") return html + renderResearch(c);
   if (!g)
     return (
       html +
@@ -45,8 +42,9 @@ export function renderGrowth(c) {
     feedback = g.entries.filter((x) =>
       ["feedback", "reflection"].includes(x.kind),
     );
-  const tags = s.direction && s.direction !== "待补录" ? [s.direction] : [];
-  html += `<div class="career-timeline"><section class="career-section"><div class="career-label"><h2>基本信息</h2><span>${icon("users", 17)}</span></div><div class="career-body"><section class="growth-banner"><div class="growth-id"><div class="growth-avatar">${e(s.name.replace(/（模拟）$/, "").slice(-2))}</div><div><div class="growth-overline">学生培养档案</div><h2>${e(s.name.replace(/（模拟）$/, ""))} <span>${e(s.year)}${s.degree && s.degree !== "未标注" ? " · " + e(s.degree) : ""}</span></h2><p>${e(s.number)} · ${e(s.major)}</p><div class="growth-tags">${s.name.endsWith("（模拟）") ? '<span class="badge amber">模拟数据</span>' : ""}${tags.map((t) => `<span>${e(t)}</span>`).join("") || "<span>研究方向待补录</span>"}</div></div></div><div class="growth-goal"><small>当前研究目标</small><h3>${e(latestGoal?.title || "让下一步研究计划更清晰")}</h3><p>${e(latestGoal?.body || "记录阶段目标、关键节点与支持需求，逐步积累研究过程。")}</p><button data-action="growth-new:goal" class="linkbtn">${icon("plus", 13)} ${latestGoal ? "新增阶段目标" : "记录研究目标"}</button></div><div class="growth-banner-status"><span class="badge ${warnings.length ? "amber" : ""}">${warnings.length ? `${warnings.length} 项需要跟进` : "暂无待处理预警"}</span><small>${period ? e(period) : "全部学年 · 当前有效档案"}</small><small>指导：${e(s.teacher)}</small></div></section>`;
+  html += `<div class="rs-tools pa-tools"><h2>个人成长档案</h2>${actions}</div>`;
+  html += personal(c, s, goals, latestGoal);
+  html += `<div class="career-timeline"><section class="career-section"><div class="career-label"><h2>档案概况</h2><span>${icon("users", 17)}</span></div><div class="career-body">`;
   const archiveParts = [
     `${g.counts.papers || 0} 份论文`,
     `${g.counts.annual || 0} 份年报`,
@@ -82,17 +80,7 @@ export function renderGrowth(c) {
     `<div class="growth-calm">${icon("check", 27)}<h3>当前没有待处理的预警</h3><p>可继续记录研究进展和后续计划。</p></div>`
   }<div class="growth-add-action">${btn(role === "student" ? "写一条研究反思" : "记录阶段反馈", "growth-new:" + (role === "student" ? "reflection" : "feedback"), false, "plus")}</div></section></div>`;
   html += "</div></section>";
-  html += `<section class="career-section"><div class="career-label"><h2>培养进展</h2><span>${icon("task", 17)}</span></div><div class="career-body"><div class="growth-main-grid lower"><section class="card"><div class="card-head"><div><h2>研究里程碑</h2><p>计划与完成分别记录，不从材料数量推断进步</p></div>${btn("添加里程碑", "growth-new:milestone", false, "plus")}</div><div class="growth-milestones">${
-    goals.length
-      ? goals
-          .slice(0, 8)
-          .map(
-            (x) =>
-              `<div class="growth-milestone ${x.status === "done" ? "done" : ""}"><span class="milestone-mark">${icon(x.status === "done" ? "check" : "clock", 13)}</span><div><small>${x.kind === "goal" ? "阶段目标" : "研究节点"} · ${e(x.period)}${x.due_date ? " · " + e(x.due_date) : ""}</small><h3>${e(x.title)}</h3><p>${e(x.body)}</p>${x.source ? `<button class="linkbtn" data-action="record:${x.source.submission_id}">查看${submissionLabel(x.source.number)}（${x.source.current ? "当前有效" : "历史记录"}） ↗</button>` : ""}</div><div class="milestone-end"><span class="badge ${x.status === "done" ? "" : "gray"}">${x.status === "done" ? "已记录完成" : "计划中"}</span>${me.id === x.created_by || me.id === x.student_id ? `<button class="linkbtn" data-action="growth-complete:${x.id}:${x.status === "done" ? "planned" : "done"}">${x.status === "done" ? "重新计划" : "记录完成"}</button><button class="linkbtn" data-action="growth-edit:${x.id}">调整计划</button>` : ""}</div></div>`,
-          )
-          .join("")
-      : '<div class="empty">尚无研究目标或里程碑。<p>添加计划时，可将研究目标拆分为具体步骤。</p></div>'
-  }</div>${feedback.length ? `<div class="growth-feedback"><span>${icon("book", 15)} ${feedback[0].kind === "feedback" ? "阶段反馈" : "研究反思"}</span><h3>${e(feedback[0].title)}</h3><p>${e(feedback[0].body)}</p><small>${e(feedback[0].author)} · ${e(feedback[0].created_at.slice(0, 10))} · 学生与授权教师可见</small><button class="linkbtn" data-action="growth-history">全部成长记录 →</button></div>` : ""}</section><section class="card"><div class="card-head"><div><h2>材料与记录</h2><p>按有效档案的真实归档月份展示</p></div></div>${growthBars(g.trend, e)}<div class="growth-record-summary"><div><strong>${g.counts.pending}</strong><small>正在审核</small></div><div><strong>${g.counts.returned}</strong><small>需要补正</small></div><div><strong>${goals.filter((x) => x.status === "done").length}</strong><small>已完成计划</small></div></div><div class="growth-card-foot">更正只保留一份当前有效认定，曲线不代表能力变化。</div></section></div>`;
+  html += `<section class="career-section"><div class="career-label"><h2>培养进展</h2><span>${icon("task", 17)}</span></div><div class="career-body"><div class="growth-main-grid lower"><section class="card"><div class="card-head"><div><h2>反馈与反思</h2><p>最近一次记录 · 含未关联节点的反馈</p></div><button class="linkbtn" data-action="growth-history">全部记录 →</button></div>${feedback.length ? `<div class="growth-feedback"><span>${icon("book", 15)} ${feedback[0].kind === "feedback" ? "阶段反馈" : "研究反思"}</span><h3>${e(feedback[0].title)}</h3><p>${e(feedback[0].body)}</p><small>${e(feedback[0].author)} · ${e(feedback[0].created_at.slice(0, 10))} · 学生与授权教师可见</small><button class="linkbtn" data-action="growth-history">全部成长记录 →</button></div>` : '<div class="empty">暂无反馈或反思。</div>'}</section><section class="card"><div class="card-head"><div><h2>材料与记录</h2><p>按有效档案的真实归档月份展示</p></div></div>${growthBars(g.trend, e)}<div class="growth-record-summary"><div><strong>${g.counts.pending}</strong><small>正在审核</small></div><div><strong>${g.counts.returned}</strong><small>需要补正</small></div><div><strong>${goals.filter((x) => x.status === "done").length}</strong><small>已完成计划</small></div></div><div class="growth-card-foot">更正只保留一份当前有效认定，曲线不代表能力变化。</div></section></div>`;
   html += "</div></section>";
   const kindMeta = {
     paper: ["paper", "论文申报"],
@@ -181,14 +169,6 @@ function growthBars(trend, e) {
   const rows = trend.slice(-8),
     max = Math.max(1, ...rows.map(monthTotal));
   return `<div class="growth-bars" role="img" aria-label="${rows.map((r) => e(r.month) + "归档" + monthTotal(r) + "份").join("，")}">${rows.map((r) => `<div class="growth-bar"><span>${monthTotal(r)}</span><div class="bar-column"><i style="height:${(monthTotal(r) / max) * 90}%"></i></div><small>${e(r.month)}</small></div>`).join("")}</div>`;
-}
-
-export function renderCohort(c) {
-  const { overview: o, esc: e, btn, query } = c;
-  if (!o)
-    return '<section class="card"><div class="empty">正在读取培养范围总览…</div></section>';
-  const rows = o.items.filter((s) => s.name.includes(query));
-  return `<section class="card"><div class="card-head"><div><h2>培养范围内的材料概览</h2><p>${o.items.length} 位学生 · ${o.items.filter((s) => s.coverage).length} 位有可追溯材料 · 不展示正式排名</p></div></div><div class="toolbar"><input id="list-query" value="${e(query)}" placeholder="搜索学生姓名" aria-label="搜索画像学生">${btn("查询", "search-list", false, "search")}</div><div class="table-wrap"><table class="cohort-table"><thead><tr><th>学生</th>${o.dimensions.map((d) => `<th>${e(d.label)}</th>`).join("")}<th>待跟进</th><th>操作</th></tr></thead><tbody>${rows.map((s) => `<tr><td><strong>${e(s.name)}</strong><small style="display:block;margin-top:6px">${s.counts.archives} 份有效档案</small></td>${s.dimensions.map((d) => `<td><span class="coverage-cell ${d.count ? "has-evidence" : ""}">${d.count ? d.count + " 条" : "—"}</span></td>`).join("")}<td><span class="badge ${s.warnings ? "amber" : "gray"}">${s.warnings} 项</span></td><td><button class="linkbtn" data-action="growth-person:${s.student_id}">个人画像 ↗</button></td></tr>`).join("")}</tbody></table></div><div class="growth-card-foot">${e(o.notice)} “—”表示尚无关联材料，不表示零分。</div></section>`;
 }
 
 export function renderReviewNoticeList(
