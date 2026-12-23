@@ -2,12 +2,17 @@
 :root {
   --campus-red: #a51f35;
   --campus-red-dark: #85172b;
+  --campus-action: #aa233c;
+  --campus-action-hover: #8d1c32;
+  --campus-surface: #f7f9fc;
+  --campus-secondary: #606c7e;
   --campus-blue: #447cff;
   --campus-teal: #25b3a4;
   --campus-purple: #8872df;
   --campus-orange: #ff8a4c;
   --green: #a51f35;
-  --ink: #303744;
+  --campus-ink: #303744;
+  --ink: var(--campus-ink);
   --muted: #8b94a4;
   --line: #e8ecf2;
   --soft: #fbecf0;
@@ -490,13 +495,13 @@ small,
   border-color: #cbd4e2;
 }
 .btn.primary {
-  background: #aa233c;
-  border-color: #aa233c;
+  background: var(--campus-action);
+  border-color: var(--campus-action);
   color: #fff;
 }
 .btn.primary:hover {
-  background: #8d1c32;
-  border-color: #8d1c32;
+  background: var(--campus-action-hover);
+  border-color: var(--campus-action-hover);
 }
 .btn.danger {
   color: #c3624a;
@@ -1897,7 +1902,7 @@ dialog::backdrop {
   padding: 16px 20px 4px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--campus-surface);
   color: var(--ink);
   overflow-wrap: anywhere;
   line-height: 1.7;
@@ -2036,7 +2041,7 @@ dialog::backdrop {
   gap: 4px 12px;
   margin: 6px 0 4px;
   font-size: 12px;
-  color: #6b788a;
+  color: var(--campus-secondary);
 }
 .review-notice-stale {
   color: #8b4714;
@@ -2077,7 +2082,7 @@ dialog::backdrop {
 }
 .paper-upload-card.is-dragover {
   border-style: dashed;
-  border-color: var(--campus-red);
+  border-color: var(--campus-action);
   background: #faecf0;
 }
 .paper-upload-card.is-uploading,
@@ -2098,14 +2103,14 @@ dialog::backdrop {
 }
 .paper-upload-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 16px;
+  font-weight: 600;
   color: var(--ink);
   line-height: 1.35;
 }
 .paper-upload-desc {
   margin: 3px 0 0;
-  font-size: 12.5px;
+  font-size: 12px;
   color: #4b5563;
   line-height: 1.5;
 }
@@ -2140,13 +2145,13 @@ dialog::backdrop {
   flex-shrink: 0;
 }
 .upload-trigger.primary {
-  background: var(--campus-red);
-  border-color: var(--campus-red);
+  background: var(--campus-action);
+  border-color: var(--campus-action);
   color: #fff;
 }
 .upload-trigger.primary:hover:not(:disabled) {
-  background: var(--campus-red-dark);
-  border-color: var(--campus-red-dark);
+  background: var(--campus-action-hover);
+  border-color: var(--campus-action-hover);
 }
 .upload-trigger:disabled {
   opacity: 0.6;
@@ -2205,14 +2210,14 @@ dialog::backdrop {
   padding: 12px 14px;
   border: 1px solid #dfe5ee;
   border-radius: 10px;
-  background: #f8fafc;
+  background: var(--campus-surface);
   transition:
     border-color 140ms ease-out,
     background-color 140ms ease-out;
 }
 .upload-field.is-dragover {
   border-style: dashed;
-  border-color: var(--campus-red);
+  border-color: var(--campus-action);
   background: #fdf8f9;
 }
 .upload-field-title {
@@ -2225,7 +2230,7 @@ dialog::backdrop {
 .upload-field-hint {
   margin: 2px 0 0;
   font-size: 12px;
-  color: #526074;
+  color: var(--campus-secondary);
   line-height: 1.45;
 }
 .upload-field .upload-trigger {
@@ -2234,7 +2239,7 @@ dialog::backdrop {
   color: var(--ink);
 }
 .upload-field .upload-trigger:hover:not(:disabled) {
-  border-color: var(--campus-red);
+  border-color: var(--campus-action);
   color: var(--campus-red);
   background: #fdf8f9;
 }
@@ -2263,7 +2268,7 @@ dialog::backdrop {
   align-items: center;
   gap: 6px;
   margin-left: auto;
-  color: #526074;
+  color: var(--campus-secondary);
   white-space: nowrap;
 }
 @media (max-width: 600px) {
@@ -2304,7 +2309,7 @@ dialog::backdrop {
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--campus-surface);
 }
 .attachment-analysis:focus-visible {
   outline: 2px solid var(--campus-red);
@@ -2328,7 +2333,7 @@ dialog::backdrop {
 .analysis-hint,
 .analysis-muted {
   font-size: 12px;
-  color: #6b788a;
+  color: var(--campus-secondary);
   margin: 0;
 }
 .analysis-notice {
@@ -2393,7 +2398,7 @@ dialog::backdrop {
   gap: 10px;
 }
 .analysis-badge-auto {
-  background: #dbeafe;
+  background: #f4d6dc;
   color: #1d4ed8;
 }
 .analysis-conflict-tip {
@@ -2455,7 +2460,7 @@ dialog::backdrop {
   flex-wrap: wrap;
   gap: 4px 10px;
   font-size: 12px;
-  color: #6b788a;
+  color: var(--campus-secondary);
 }
 .analysis-diff {
   color: #9a3412;
@@ -2465,7 +2470,7 @@ dialog::backdrop {
   margin: 2px 0 0;
   padding: 4px 8px;
   border-left: 3px solid #cbd5e1;
-  background: #f8fafc;
+  background: var(--campus-surface);
   font-size: 12px;
   line-height: 1.45;
   color: #475569;
@@ -2482,13 +2487,13 @@ dialog::backdrop {
   font-size: 12px;
 }
 .analysis-adopt-all {
-  background: var(--campus-red);
-  border-color: var(--campus-red);
+  background: var(--campus-action);
+  border-color: var(--campus-action);
   color: #fff;
 }
 .analysis-adopt-all:hover {
-  background: var(--campus-red-dark);
-  border-color: var(--campus-red-dark);
+  background: var(--campus-action-hover);
+  border-color: var(--campus-action-hover);
 }
 .analysis-autofilled {
   border-color: #60a5fa;
@@ -2555,13 +2560,13 @@ dialog::backdrop {
   color: #92400e;
 }
 .analysis-evidence-details {
-  border-top: 1px dashed #e2e8f0;
+  border-top: 1px dashed var(--line);
   padding-top: 6px;
 }
 .analysis-evidence-summary {
   cursor: pointer;
   font-size: 12px;
-  color: #526074;
+  color: var(--campus-secondary);
   user-select: none;
   list-style-position: inside;
 }
@@ -2572,7 +2577,7 @@ dialog::backdrop {
   margin-bottom: 6px;
 }
 .analysis-field.is-targeted {
-  border-color: var(--campus-red);
+  border-color: var(--campus-action);
   box-shadow: 0 0 0 2px rgba(165, 31, 53, 0.14);
 }
 .analysis-return-btn {
@@ -2581,10 +2586,10 @@ dialog::backdrop {
 
 /* Task & submission achievement reference options */
 .ref-task-config {
-  border: 1px solid #d9e1ec;
+  border: 1px solid var(--line);
   border-radius: 10px;
   padding: 14px 16px;
-  background: #f8fafc;
+  background: var(--campus-surface);
 }
 .ref-task-config legend {
   font-weight: 600;
@@ -2602,10 +2607,10 @@ dialog::backdrop {
   margin-top: 12px;
 }
 .ref-panel {
-  border: 1px solid #d9e1ec;
+  border: 1px solid var(--line);
   border-radius: 10px;
   padding: 14px 16px;
-  background: #f8fafc;
+  background: var(--campus-surface);
   margin-top: 8px;
 }
 .ref-panel-head {
@@ -2617,12 +2622,12 @@ dialog::backdrop {
 }
 .ref-panel-head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
 }
 .ref-panel-scope {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #526074;
+  color: var(--campus-secondary);
 }
 .ref-panel-hint {
   margin: 8px 0 6px;
@@ -2630,7 +2635,7 @@ dialog::backdrop {
 }
 .ref-panel-status {
   font-size: 12px;
-  color: #334155;
+  color: var(--ink);
   margin-bottom: 10px;
 }
 .ref-groups {
@@ -2638,7 +2643,7 @@ dialog::backdrop {
   gap: 10px;
 }
 .ref-group {
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px 12px;
   background: #fff;
@@ -2689,7 +2694,7 @@ dialog::backdrop {
   gap: 10px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: #f8fafc;
+  background: var(--campus-surface);
 }
 .ref-row.is-correction {
   background: #fffbeb;
@@ -2742,7 +2747,7 @@ dialog::backdrop {
 .ref-corrections {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px dashed #e2e8f0;
+  border-top: 1px dashed var(--line);
 }
 .ref-corrections-title {
   margin: 0 0 6px;
@@ -2811,7 +2816,7 @@ dialog::backdrop {
   padding: 1px 6px;
   border-radius: 4px;
   background: #f1f5f9;
-  color: #334155;
+  color: var(--ink);
 }
 @media (max-width: 700px) {
   .ref-task-dates {
@@ -2874,13 +2879,13 @@ dialog:has(.assessment-results-view) {
   flex-wrap: wrap;
   gap: 8px 28px;
   margin: 0 0 8px;
-  color: #334155;
+  color: var(--ink);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 .assessment-results-summary strong {
   margin-left: 4px;
-  color: #0f554b;
+  color: var(--campus-red);
   font-size: 18px;
 }
 .assessment-batch-status,
@@ -2907,10 +2912,10 @@ dialog:has(.assessment-results-view) {
   display: none;
 }
 .assessment-batch-bar {
-  border: 1px solid #d9e1ec;
+  border: 1px solid var(--line);
   border-radius: 10px;
   padding: 12px 14px;
-  background: #f8fafc;
+  background: var(--campus-surface);
   margin-bottom: 14px;
   display: grid;
   gap: 10px;
@@ -2981,7 +2986,7 @@ dialog:has(.assessment-results-view) {
   gap: 8px;
   min-height: 40px;
   cursor: pointer;
-  color: #334155;
+  color: var(--ink);
 }
 .assessment-confirm-check input[type="checkbox"] {
   width: 18px;
@@ -3026,12 +3031,12 @@ dialog:has(.assessment-results-view) {
 }
 .assessment-person-no {
   font-size: 12px;
-  color: #526074;
+  color: var(--campus-secondary);
   font-variant-numeric: tabular-nums;
 }
 .assessment-person-name {
   font-weight: 600;
-  color: #1e293b;
+  color: var(--ink);
 }
 .assessment-badges {
   display: flex;
@@ -3055,12 +3060,12 @@ dialog:has(.assessment-results-view) {
   align-items: baseline;
   gap: 6px 16px;
   margin: 12px 0;
-  color: #526074;
+  color: var(--campus-secondary);
 }
 .assessment-student-score strong {
   font-size: 20px;
   font-variant-numeric: tabular-nums;
-  color: #1e293b;
+  color: var(--ink);
 }
 .assessment-student-score p {
   flex-basis: 100%;
@@ -3074,19 +3079,19 @@ dialog:has(.assessment-results-view) {
 .assessment-basis > summary {
   padding: 12px;
   border-radius: 8px;
-  color: #1e40af;
-  background: #eff6ff;
+  color: var(--campus-red);
+  background: var(--soft);
   font-weight: 600;
   cursor: pointer;
 }
 .assessment-basis > summary:hover {
-  background: #dbeafe;
+  background: #f4d6dc;
 }
 .assessment-evidence {
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--line);
   border-radius: 10px;
   padding: 12px 14px;
-  background: #f8fafc;
+  background: var(--campus-surface);
   margin: 12px 0;
   display: grid;
   gap: 8px;
@@ -3096,7 +3101,7 @@ dialog:has(.assessment-results-view) {
   font-size: 14px;
 }
 .assessment-evidence-item {
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 8px 10px;
   background: #fff;
@@ -3112,15 +3117,15 @@ dialog:has(.assessment-results-view) {
   margin: 4px 0 0;
   padding: 6px 10px;
   border-left: 3px solid #cbd5e1;
-  background: #f8fafc;
-  color: #334155;
+  background: var(--campus-surface);
+  color: var(--ink);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
 .assessment-appeal-section {
   margin-top: 18px;
   padding-top: 14px;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--line);
 }
 .assessment-appeal-list {
   display: grid;
@@ -3128,10 +3133,10 @@ dialog:has(.assessment-results-view) {
   margin: 10px 0 14px;
 }
 .assessment-appeal-card {
-  border: 1px solid #d9e1ec;
+  border: 1px solid var(--line);
   border-radius: 10px;
   padding: 12px 14px;
-  background: #f8fafc;
+  background: var(--campus-surface);
   overflow-wrap: anywhere;
 }
 .assessment-appeal-card.is-pending {
@@ -3159,9 +3164,9 @@ dialog:has(.assessment-results-view) {
   flex-wrap: wrap;
   gap: 16px;
   padding: 8px 12px;
-  border: 1px solid #d9e1ec;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--campus-surface);
 }
 .assessment-resolve-modes label {
   display: inline-flex;
@@ -3235,7 +3240,7 @@ dialog:has(.assessment-results-view) {
     gap: 8px;
     padding: 12px;
     margin-bottom: 10px;
-    border: 1px solid #d9e1ec;
+    border: 1px solid var(--line);
     border-radius: 10px;
     background: #fff;
   }
@@ -3261,7 +3266,7 @@ dialog:has(.assessment-results-view) {
     grid-column: 1;
     font-size: 12px;
     font-weight: 600;
-    color: #526074;
+    color: var(--campus-secondary);
     line-height: 1.5;
   }
   .assessment-results-table td > *,
@@ -3290,5 +3295,60 @@ dialog:has(.assessment-results-view) {
   .assessment-appeal-card .assessment-score-table tr {
     padding: 10px;
     background: #fff;
+  }
+}
+
+.campus-records .cell-title {
+  max-width: var(--title-width);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 700px) {
+  .campus-records table,
+  .campus-records tbody {
+    display: block;
+    white-space: normal;
+  }
+  .campus-records thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .campus-records tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 12px;
+    align-items: center;
+    padding: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .campus-records td {
+    grid-column: 1 / -1;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  .campus-records td[data-label]::before {
+    content: attr(data-label);
+    display: inline-block;
+    width: 5em;
+    color: var(--campus-secondary);
+  }
+  .campus-records .cell-title {
+    max-width: none;
+    white-space: normal;
+    line-height: 1.6;
+  }
+  .campus-records td:nth-last-child(2) {
+    grid-column: 1;
+  }
+  .campus-records td:last-child {
+    grid-column: 2;
+  }
+  .campus-records .linkbtn {
+    min-height: 36px;
+    font-size: 13px;
   }
 }

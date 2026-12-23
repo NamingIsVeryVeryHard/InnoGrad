@@ -443,7 +443,6 @@ const navs = [
   ["tasks", "task", "培养任务"],
   ["scholarship", "trophy", "奖学金评审"],
   ["midterm", "task", "中期考核"],
-  ["reviews", "spark", "自动审核"],
   ["papers", "paper", "论文成果"],
   ["patents", "shield", "专利成果"],
   ["software", "shield", "软件著作权"],
@@ -452,6 +451,7 @@ const navs = [
   ["exchanges", "globe", "学术交流"],
   ["archives", "archive", "成果档案"],
   ["portraits", "chart", "成长画像"],
+  ["reviews", "spark", "自动审核"],
   ["alerts", "bell", "关注与提醒"],
   ["rules", "shield", "规则与模板"],
   ["logs", "history", "操作记录"],
@@ -1009,7 +1009,7 @@ function statCards(statusCounts) {
 function recordTable(rr, compact = false) {
   if (!rr.length)
     return empty("暂无相关材料", "材料提交后，可在这里查看审核进度。");
-  return `<div class="table-wrap"><table><thead><tr><th>学生</th><th>材料类型 / 名称</th>${compact ? "" : "<th>复核教师</th><th>更新时间</th>"}<th>状态</th><th>操作</th></tr></thead><tbody>${rr
+  return `<div class="table-wrap campus-records"><table><thead><tr><th>学生</th><th>材料类型 / 名称</th>${compact ? "" : "<th>复核教师</th><th>更新时间</th>"}<th>状态</th><th>操作</th></tr></thead><tbody>${rr
     .map((r) => {
       const compactTitle =
         r.kind === "paper"
@@ -1040,7 +1040,7 @@ function recordTable(rr, compact = false) {
                       r.raw.reviewer_id === me.id)
                   ? "去审核"
                   : "查看详情";
-      return `<tr><td>${person(r.student)}</td><td><div class="cell-title" style="max-width:${compact ? "190" : "280"}px;overflow:hidden;text-overflow:ellipsis">${esc(compact ? compactTitle : r.title)}</div><small style="display:block;margin-top:6px">${esc(KIND_LABELS[r.kind] || "培养材料")}${subBadges ? " " + subBadges : ""} · ${versionNumber ? submissionLabel(versionNumber) : "草稿"}</small></td>${compact ? "" : `<td>${esc(r.reviewer)}</td><td>${esc(date(r.updated))}</td>`}<td>${badge(r.status, r.raw.annual_review, r.id)}${archivedAdvice ? ' <span class="badge amber">可补充证明</span>' : ""}</td><td><button class="linkbtn" data-action="record:${r.id}">${studentActionLabel} &nbsp;↗</button></td></tr>`;
+      return `<tr><td>${person(r.student)}</td><td><div class="cell-title" style="--title-width:${compact ? "190" : "280"}px">${esc(compact ? compactTitle : r.title)}</div><small style="display:block;margin-top:6px">${esc(KIND_LABELS[r.kind] || "培养材料")}${subBadges ? " " + subBadges : ""} · ${versionNumber ? submissionLabel(versionNumber) : "草稿"}</small></td>${compact ? "" : `<td data-label="复核教师">${esc(r.reviewer)}</td><td data-label="更新时间">${esc(date(r.updated))}</td>`}<td>${badge(r.status, r.raw.annual_review, r.id)}${archivedAdvice ? ' <span class="badge amber">可补充证明</span>' : ""}</td><td><button class="linkbtn" data-action="record:${r.id}">${studentActionLabel} &nbsp;↗</button></td></tr>`;
     })
     .join("")}</tbody></table></div>`;
 }

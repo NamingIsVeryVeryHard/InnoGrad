@@ -92,7 +92,9 @@ before(async () => {
   server = await createServer({
     root: path.resolve(__dirname, "../.."),
     server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
-    optimizeDeps: { entries: ["index.html", "prototype/index.html"] },
+    optimizeDeps: {
+      entries: ["index.html", "prototype/index.html", "console.html"],
+    },
     logLevel: "error",
   });
   await server.listen();
@@ -1114,7 +1116,7 @@ async function openWorkspace(
   await page.goto(origin + entry);
   await page
     .getByRole("button", {
-      name: entry === "/" ? "退出" : "当前账号与系统设置",
+      name: entry === "/console.html" ? "退出" : "当前账号与系统设置",
       exact: true,
     })
     .waitFor();
@@ -1152,7 +1154,11 @@ async function menuAction(panel, name) {
 }
 
 test("更多菜单可键盘导航、点外收起，Escape 不关闭对话", async (t) => {
-  const { panel, openAgent, page } = await openWorkspace(t, "teacher", "/");
+  const { panel, openAgent, page } = await openWorkspace(
+    t,
+    "teacher",
+    "/console.html",
+  );
   await openAgent();
   const more = panel.getByRole("button", { name: "更多", exact: true });
   const list = panel.getByRole("navigation", { name: "助手菜单" });
@@ -1186,7 +1192,7 @@ test("管理面板可检索历史、保存和清除偏好，隐藏部署引擎",
   const { panel, openAgent, errors, page } = await openWorkspace(
     t,
     "teacher",
-    "/",
+    "/console.html",
     { harness },
   );
   await page.setViewportSize({ width: 360, height: 640 });
@@ -1226,7 +1232,7 @@ test("全部历史支持翻页、冲突重试、重命名、归档当前对话�
   const { page, panel, openAgent, errors } = await openWorkspace(
     t,
     "teacher",
-    "/",
+    "/console.html",
   );
   await page.setViewportSize({ width: 360, height: 640 });
   const items = Array.from({ length: 55 }, (_, i) => ({
@@ -1323,7 +1329,7 @@ test("切换账号后忽略旧账号未完成的重命名", async (t) => {
   const { page, panel, openAgent, errors } = await openWorkspace(
     t,
     "teacher",
-    "/",
+    "/console.html",
   );
   const switchAccount = (title) =>
     page.evaluate((title) => {
@@ -1450,7 +1456,7 @@ test("提交后收起并重开窗口，运行结束后读取原结果，不重�
   };
   let streams = 0;
   const { panel, openAgent, sendQuestion, errors, writes, hold } =
-    await openWorkspace(t, "teacher", "/", {
+    await openWorkspace(t, "teacher", "/console.html", {
       harness,
       runtime: (route) => route.fulfill({ json: run }),
       turnResponse(reply) {
@@ -1498,7 +1504,7 @@ test("同一进度序号更新公开回答，断线清空，最终只保留提�
     ],
   };
   const { page, panel, openAgent, sendQuestion, hold, errors } =
-    await openWorkspace(t, "teacher", "/", {
+    await openWorkspace(t, "teacher", "/console.html", {
       runtime: (route) => route.fulfill({ json: snapshot }),
     });
   // Control delivery and disconnect independently of the response body ending.
@@ -1621,7 +1627,7 @@ test("同一进度序号更新公开回答，断线清空，最终只保留提�
 
 test("完成、重载和撤权后均隐藏工具调用记录", async (t) => {
   const { page, panel, openAgent, sendQuestion, faults, errors } =
-    await openWorkspace(t, "teacher", "/", {
+    await openWorkspace(t, "teacher", "/console.html", {
       turnResponse(reply) {
         reply.turn.steps =
           reply.turn.turn_index === 1
@@ -1670,7 +1676,7 @@ test("进度失败或切换新对话后不再显示草稿", async (t) => {
   const { panel, openAgent, sendQuestion, hold, errors } = await openWorkspace(
     t,
     "teacher",
-    "/",
+    "/console.html",
     {
       runtime: (route) => route.fulfill({ json: run }),
     },
@@ -1700,7 +1706,7 @@ test("教师在手机上查看运行进度、保留下一问草稿、停止并�
   const calls = [];
   const state = { status: "waiting", tools: [], steering: [] };
   const { page, panel, openAgent, sendQuestion, hold, faults, writes, errors } =
-    await openWorkspace(t, "teacher", "/", {
+    await openWorkspace(t, "teacher", "/console.html", {
       harness: { runtime: "dsh", can_steer: true, runs: [] },
       async runtime(route, endpoint) {
         const request = route.request();
@@ -1826,7 +1832,11 @@ function assertTurnRequest(write, expectedVersion, input) {
 }
 
 test("teacher can open the assistant during identity loading at /", async (t) => {
-  const { page, panel, hold } = await openWorkspace(t, "teacher", "/");
+  const { page, panel, hold } = await openWorkspace(
+    t,
+    "teacher",
+    "/console.html",
+  );
   const identity = hold("holdIdentity");
   await page.reload({ waitUntil: "commit" });
   await identity.entered;
@@ -1967,7 +1977,7 @@ test("teacher renders Chinese results, citations, evidence, and material details
   assert.deepEqual(errors, []);
 });
 
-for (const entry of ["/", "/prototype/"]) {
+for (const entry of ["/console.html", "/prototype/"]) {
   test(`answer names and titles open the matching student and submission after reload in ${entry}`, async (t) => {
     const { page, panel, openAgent, sendQuestion, errors } =
       await openWorkspace(t, "teacher", entry, {
@@ -2009,7 +2019,7 @@ for (const entry of ["/", "/prototype/"]) {
       .getByText("负责实验与论文撰写")
       .waitFor();
     await panel.getByRole("button", { name: "打开材料页面" }).click();
-    if (entry === "/") {
+    if (entry === "/console.html") {
       await page
         .locator("#detail h2")
         .filter({ hasText: "联调学生甲" })
@@ -2178,7 +2188,7 @@ test("失败历史保留具体原因，缺少原因时给出重试方式", async
   const { page, panel, openAgent, sendQuestion } = await openWorkspace(
     t,
     "teacher",
-    "/",
+    "/console.html",
     {
       turnResponse(reply) {
         return {
@@ -2434,7 +2444,7 @@ test("A2UI 1.0 preserves streamed surfaces and toggles metric details in one tur
     },
   };
   const { page, panel, openAgent, sendQuestion, hold, writes, errors } =
-    await openWorkspace(t, "teacher", "/", {
+    await openWorkspace(t, "teacher", "/console.html", {
       runtime: (route) => route.fulfill({ json: snapshot }),
       turnResponse(reply) {
         const result = {
@@ -2699,7 +2709,7 @@ test("草稿失败时保留折叠来源，正文不铺开原始查询记录", as
   const { panel, openAgent, sendQuestion } = await openWorkspace(
     t,
     "teacher",
-    "/",
+    "/console.html",
     {
       turnResponse: (reply) => ({
         ...reply,
@@ -3495,7 +3505,7 @@ test("card and turn clarifications survive reload and disappear after revocation
   };
   const cardPrompt = { message: "论文统计需要补充发表状态。" };
   const { page, panel, openAgent, sendQuestion, reads, faults, errors } =
-    await openWorkspace(testContext, "teacher", "/", {
+    await openWorkspace(testContext, "teacher", "/console.html", {
       resultMode: { 1: "duplicate" },
       turnResponse: (reply) => {
         const [overview, doctor] = reply.results;
@@ -3565,7 +3575,7 @@ test("a turn clarification shows one prompt with no cards or links across reload
   const { page, panel, openAgent, sendQuestion, errors } = await openWorkspace(
     testContext,
     "teacher",
-    "/",
+    "/console.html",
     {
       turnResponse: (reply) => ({
         ...reply,
@@ -4082,7 +4092,7 @@ test("a legacy free-form reply renders as text and survives reload", async (test
   const { page, panel, openAgent, sendQuestion, errors } = await openWorkspace(
     testContext,
     "teacher",
-    "/",
+    "/console.html",
     {
       turnResponse: (reply) => ({
         ...reply,
@@ -4244,7 +4254,7 @@ test("the console portrait button opens the student's workspace portrait", async
   const { page, panel, openAgent, sendQuestion } = await openWorkspace(
     testContext,
     "teacher",
-    "/",
+    "/console.html",
     {
       turnResponse: (reply) =>
         withVisual(reply, [
@@ -4617,7 +4627,7 @@ test("operator keeps preset guides without teacher-agent calls", async (testCont
 
 test("manager starts a separate paper conversation in the root workspace", async (testContext) => {
   const { page, panel, openAgent, sendQuestion, reads, writes, errors } =
-    await openWorkspace(testContext, "manager", "/");
+    await openWorkspace(testContext, "manager", "/console.html");
   await openAgent();
   await panel
     .getByRole("heading", { name: "有什么可以帮你？", exact: true })
@@ -4630,7 +4640,7 @@ test("manager starts a separate paper conversation in the root workspace", async
     mode: "natural_language",
     message: "查看论文成果统计",
   });
-  assert.equal(new URL(page.url()).pathname, "/");
+  assert.equal(new URL(page.url()).pathname, "/console.html");
   assert.equal(
     await page
       .getByRole("button", { name: "Agent 论文问答", exact: true })
