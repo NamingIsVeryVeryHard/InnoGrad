@@ -30,6 +30,20 @@ test -x "$HOME/.local/share/innograd-agent/node_modules/.bin/pi"
 
 设置 `AI_MODE=pi` 和 `PI_BIN`。服务端通过 RPC 调用 Pi。教师工具由项目扩展注册。
 
+#### 本机从 Chat Completions 切换到 Pi
+
+如果材料审核正常，教师发消息却返回 503，先查看助手的引擎状态。旧的 `AI_MODE=chat` 只支持审核，教师自然语言查询还需要 Pi 或 DSH 和本机 MCP 回调。引擎未启用时，助手会显示配置提示，历史对话仍可查看。
+
+对于使用默认 8000 端口的本机部署，先按上面的步骤安装 Pi，确认 `backend/.env` 中的 `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` 允许用于教师问答和材料审核。在仓库根目录运行以下命令。
+
+```sh
+backend/.venv/bin/python code/configure_pi.py
+```
+
+脚本将本机配置切换为 Pi，填写引擎路径和查询回调，保留现有审核开关和自定义回调。由 chat 切换时，若没有独立的材料整理配置，脚本会用变量引用复用原模型连接。已有专用配置会保留，请确认其地址、模型名和密钥齐全。使用其他端口时请先填写实际的 `TEACHER_AGENT_MCP_URL`。进程环境变量优先于文件配置，需同步检查。
+
+重启 API 和 Worker 后，在助手中点击“重新检查”，用教师账号提问“今年博士生发表了多少篇论文？”，核对年份、学位和已发表状态。仅检查 `/health` 无法确认教师查询链路正常。
+
 ### DSH ACP
 
 ```sh

@@ -364,6 +364,7 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
     finishRun,
     viewRun,
     activity,
+    runtimeDisabled,
     available,
     status,
     scrollTarget,
@@ -420,7 +421,7 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
     messages,
     convertMessage,
     isRunning: !!monitor,
-    isSendDisabled: !available,
+    isSendDisabled: !available || runtimeDisabled,
     onNew: async ({ content }) => {
       const text = content.find((part) => part.type === "text")?.text;
       if (text) submit(text);
@@ -547,7 +548,7 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
           />
         )}
         <div hidden={managing} className="teacher-content" ref={contentRef}>
-          {available && !turns.length ? (
+          {available && !runtimeDisabled && !turns.length ? (
             <div className="teacher-welcome">
               <h2>有什么可以帮你？</h2>
             </div>
@@ -602,12 +603,21 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
               )}
             </p>
           ) : null}
+          {runtimeDisabled && !activity && !monitor && (
+            <p className="teacher-status" role="status">
+              智能问答未启用，请联系管理员检查 Pi 或 DSH
+              引擎、模型连接和查询回调配置。
+              <button type="button" onClick={refresh}>
+                重新检查
+              </button>
+            </p>
+          )}
           <ComposerPrimitive.Root>
             <ComposerPrimitive.Input
               ref={inputRef}
               aria-label="你的问题"
               onChange={(event) => setDraft(event.target.value)}
-              disabled={!available && !monitor}
+              disabled={(!available || runtimeDisabled) && !monitor}
               maxLength={2000}
               minRows={1}
               maxRows={5}
@@ -626,7 +636,7 @@ export function TeacherChat({ session, open, wide, onWidthChange, onClose }) {
               <ComposerPrimitive.Send
                 className="send"
                 aria-label={turns.length ? "发送追问" : "发送问题"}
-                disabled={!available || !draft.trim()}
+                disabled={!available || runtimeDisabled || !draft.trim()}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 20V4m-7 7 7-7 7 7" />
