@@ -418,6 +418,9 @@ class WorkerHeartbeat(Base):
 
 class GrowthEntry(Base):
     __tablename__ = "growth_entries"
+    plan_id: Mapped[str | None] = mapped_column(
+        ForeignKey("growth_entries.id"), nullable=True
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     student_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))

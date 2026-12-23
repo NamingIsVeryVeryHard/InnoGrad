@@ -1,0 +1,325 @@
+.pa-tools select {
+  max-width: 260px;
+}
+.pa {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.pa .pa-id {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) 29%;
+  align-items: center;
+  gap: 20px;
+  padding: 25px 32% 25px 25px;
+  background:
+    url("./assets/profile-campus.svg") right 3% bottom 14px/32% auto no-repeat,
+    linear-gradient(110deg, #fff 54%, #fbeef1);
+  min-height: 145px;
+}
+.pa-id h2 {
+  font-size: 23px;
+  line-height: 1.5;
+  margin: 0;
+}
+.pa-id h2 small {
+  display: inline-block;
+  font-size: 12px;
+  background: #fbedf1;
+  padding: 2px 8px;
+  vertical-align: middle;
+  border-radius: 6px;
+  color: var(--wine);
+}
+.pa-avatar {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #c14a60, #8c1333);
+  color: white;
+  border-radius: 50%;
+  width: 64px;
+  height: 64px;
+  font-size: 26px;
+  box-shadow: 0 0 0 6px #fae8ed;
+}
+.pa-stage {
+  padding-left: 20px;
+  border-left: 1px solid var(--line);
+}
+.pa-stage strong {
+  font-size: 18px;
+  display: block;
+  margin: 8px 0;
+}
+.pa-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 2fr) minmax(310px, 1fr);
+}
+.pa-grid .rs-top,
+.pa-controls,
+.pa-summary,
+.pa-status {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pa-controls .btn,
+.pa .rs-top .btn {
+  height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.pa .rs-top {
+  margin-bottom: 12px;
+}
+.pa .rs-top h3 {
+  font-size: 16px;
+}
+.pa .pa-scroll {
+  max-height: 397px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scroll-padding-top: 35px;
+}
+.pa-row {
+  display: grid;
+  grid-template-columns: minmax(115px, 29%) 55px 1fr 54px;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0 8px;
+  border-radius: 7px;
+  height: 45px;
+  text-align: left;
+  font-size: 13px;
+  color: inherit;
+  min-width: 495px;
+}
+.pa-row b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pa-row strong,
+.pa-summary b,
+.pa-status {
+  font-size: 12px;
+  color: var(--state);
+}
+.pa-row strong {
+  text-align: right;
+}
+.pa .done {
+  --state: #147f72;
+}
+.pa .planned {
+  --state: #657898;
+}
+.pa .late {
+  --state: #b06513;
+}
+.pa-row:hover {
+  background: #f4f7fc;
+}
+.pa-row[aria-pressed="true"] {
+  background: #fcedf1;
+  color: var(--wine);
+}
+.pa .pa-axis {
+  height: 35px;
+  color: var(--muted);
+  font-size: 12px;
+  background: white;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.pa-axis div,
+.pa-track {
+  position: relative;
+  height: 100%;
+  margin-right: 4px;
+}
+.pa-axis div span {
+  position: absolute;
+  top: 9px;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.pa-axis > span:last-child {
+  text-align: right;
+}
+.pa-track i,
+.pa-track em,
+.pa-track u {
+  position: absolute;
+}
+.pa-track i {
+  height: 100%;
+  border-left: 1px dashed #dde5ee;
+}
+.pa-track i.pa-today {
+  border-color: #cc607a;
+}
+.pa-track em {
+  top: calc(50% - 6px);
+  height: 12px;
+  background: var(--state);
+  border-radius: 9px;
+}
+.pa-track u {
+  background: var(--state);
+  transform: translate(-50%, -50%);
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+}
+.pa-summary,
+.pa-source,
+.pa-recent,
+.pa-note {
+  border-top: 1px solid var(--line);
+  margin-top: 13px;
+  padding-top: 12px;
+}
+.pa-summary small {
+  font-size: 11px;
+}
+.pa .rs-mix {
+  min-height: 165px;
+}
+.pa-recent button {
+  margin-top: 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.pa h4 {
+  font-size: 16px;
+  color: var(--wine);
+  margin: 18px 0 6px;
+}
+.pa-grid p {
+  font-size: 14px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  color: #35485e;
+}
+.pa-status {
+  justify-content: space-between;
+  font-weight: 600;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--state) 9%, white);
+}
+.pa-note b {
+  display: block;
+  margin-top: 6px;
+}
+.pa-note {
+  max-height: 230px;
+  overflow: auto;
+}
+.pa .rs-record:hover,
+.pa .linkbtn:hover {
+  text-decoration: underline;
+}
+@container (max-width:920px) {
+  .pa-grid {
+    grid-template-columns: 1fr;
+  }
+  .pa .rs-mix {
+    max-width: 420px;
+    margin: auto;
+  }
+  .pa .pa-id {
+    padding-right: 21%;
+    background-size:
+      22% auto,
+      cover;
+  }
+  .pa-id h2 {
+    font-size: 20px;
+  }
+}
+@container (max-width:610px) {
+  .pa .card {
+    padding: 15px;
+  }
+  .pa .pa-id {
+    grid-template-columns: 48px 1fr;
+    gap: 13px;
+    background-size:
+      32% auto,
+      cover;
+  }
+  .pa-stage {
+    grid-column: 1/-1;
+    border: none;
+    padding: 0 35% 0 0;
+  }
+  .pa-stage strong {
+    font-size: 16px;
+    margin: 3px 0;
+  }
+  .pa-avatar {
+    width: 42px;
+    height: 42px;
+    font-size: 20px;
+  }
+  .pa-controls {
+    gap: 5px;
+  }
+  .pa .rs-top {
+    gap: 7px;
+  }
+  .pa .pa-row {
+    grid-template-columns: 1fr 52px 55px;
+    min-width: 0;
+    height: 59px;
+    padding-top: 5px;
+    gap: 0;
+  }
+  .pa .pa-axis {
+    height: 50px;
+  }
+  .pa-track,
+  .pa-axis div {
+    grid-row: 2;
+    grid-column: 1/-1;
+    height: 26px;
+    margin: 0 11px 0 4px;
+  }
+  .pa-axis div span {
+    top: 4px;
+  }
+  .pa-axis div span,
+  .pa-row small {
+    font-size: 10px;
+  }
+  .pa .pa-scroll {
+    scroll-padding-top: 50px;
+    max-height: 350px;
+  }
+  .pa-grid p {
+    font-size: 13px;
+  }
+}
+@media (max-width: 680px) {
+  .pa-tools h2 {
+    width: 100%;
+  }
+  .pa-tools select {
+    flex: 1;
+    min-width: 85px;
+  }
+  .pa-tools .btn {
+    font-size: 11px;
+    padding: 6px;
+  }
+  .pa-tools {
+    gap: 6px;
+  }
+}

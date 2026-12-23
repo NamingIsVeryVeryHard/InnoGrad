@@ -22,6 +22,7 @@ router = APIRouter()
 
 
 class EntryInput(Input):
+    plan_id: str | None = Field(default=None, min_length=1, max_length=36)
     kind: Literal["goal", "milestone", "reflection", "feedback", "observation"]
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=6000)
@@ -80,6 +81,16 @@ def create_entry(
     old, idem = replay(session, request, user, body.model_dump(mode="json"))
     if old is not None:
         return old
+    if body.plan_id is not None:
+        plan = session.get(GrowthEntry, body.plan_id)
+        if (
+            body.kind not in ("feedback", "reflection")
+            or not plan
+            or plan.student_id != student_id
+            or plan.kind not in ("goal", "milestone")
+            or plan.period != body.period
+        ):
+            error(422, "请选择该学生同一周期的研究目标或里程碑")
     source_version = None
     if body.source_submission_id:
         sub = session.get(Submission, body.source_submission_id)
@@ -99,6 +110,7 @@ def create_entry(
     if body.kind == "observation" and (not source_version or not body.dimension):
         error(422, "材料观察需要维度和有效档案依据")
     row = GrowthEntry(
+        plan_id=body.plan_id,
         id=uid(),
         student_id=student_id,
         created_by=user.id,
