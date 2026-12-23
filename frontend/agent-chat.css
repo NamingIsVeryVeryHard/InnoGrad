@@ -73,11 +73,11 @@ svg {
   animation: enter 0.2s ease-out;
 }
 .teacher-panel {
-  --school: #96273e;
-  --ink: #1d1d20;
+  --school: var(--campus-red, #96273e);
+  --ink: var(--campus-ink, #1d1d20);
   --muted: #6b6b72;
   --line: #e6e6e9;
-  --tint: #fbf0f2;
+  --tint: var(--soft, #fbf0f2);
   color: var(--ink);
   border-radius: 16px;
   width: 420px;
@@ -1574,7 +1574,7 @@ form:focus-within {
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: #2c6e68;
+  color: var(--campus-red, #2c6e68);
   font-size: 0.72em;
   font-weight: 500;
   line-height: 1.35;
@@ -1599,7 +1599,7 @@ form:focus-within {
 .teacher-chat .answer-sources .visual-evidence-toggle > summary {
   display: flex;
   gap: 10px;
-  color: #226760;
+  color: var(--campus-red, #226760);
   padding: 3px 0;
   font-size: 14px;
   line-height: 1.55;
@@ -1650,7 +1650,7 @@ form:focus-within {
   cursor: pointer;
 }
 .teacher-chat .material-disclosure > summary:hover {
-  color: #2c6e68;
+  color: var(--campus-red, #2c6e68);
 }
 .material-disclosure .material-citations {
   margin-top: 6px;
@@ -1790,12 +1790,12 @@ form:focus-within {
 }
 .bubble.assistant .analysis-citation:hover,
 .analysis-citation:hover {
-  color: #195650;
-  background: #e6f3f1;
+  color: var(--campus-red, #195650);
+  background: var(--soft, #e6f3f1);
   text-decoration: none;
 }
 .analysis-citation:focus-visible {
-  outline: 2px solid #226760;
+  outline: 2px solid var(--campus-red, #226760);
   outline-offset: 1px;
 }
 .count-link:focus-visible,

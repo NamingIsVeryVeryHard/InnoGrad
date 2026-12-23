@@ -620,7 +620,7 @@ test(
       }
       await student.locator("#dialog [data-close]").first().click();
       await student.setViewportSize({ width: 1440, height: 1000 });
-      await student.goto(origin + "/");
+      await student.goto(origin + "/console.html");
       const record = await (
         await student.request.get(
           origin + "/api/v1/submissions/" + submissionId,

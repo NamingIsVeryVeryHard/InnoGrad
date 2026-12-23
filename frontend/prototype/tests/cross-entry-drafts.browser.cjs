@@ -85,17 +85,47 @@ async function login(t, username, entry = "/prototype/") {
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
   await page.goto(origin + entry);
-  const form = page.locator(entry === "/" ? "#loginForm" : "#auth-form");
+  const form = page.locator(
+    entry === "/console.html" ? "#loginForm" : "#auth-form",
+  );
   await form.locator("[name=username]").fill(username);
   await form.locator("input[type=password]").fill(credentials[username]);
   await form.locator("button").click();
   await page
     .locator(
-      entry === "/" ? '#identity button:has-text("退出")' : ".campus-masthead",
+      entry === "/console.html"
+        ? '#identity button:has-text("退出")'
+        : ".campus-masthead",
     )
     .waitFor();
   return page;
 }
+
+test("根地址保留查询参数和页面定位，进入合并版校园工作台", async (t) => {
+  const page = await login(t, "student1", "/?from=home#papers");
+  const url = new URL(page.url());
+  assert.equal(url.pathname, "/prototype/");
+  assert.equal(url.searchParams.get("from"), "home");
+  assert.equal(url.hash, "#papers");
+  await page
+    .locator(
+      '.sidebar [data-group="achievements"][open] [data-page="papers"][aria-current="page"]',
+    )
+    .waitFor();
+  assert.match(
+    await page.locator(".campus-crumbs").innerText(),
+    /成果管理.*论文成果/s,
+  );
+  await page.locator('.sidebar [data-group="training"] summary').click();
+  await page.locator('.sidebar [data-page="tasks"]').click();
+  await page
+    .locator('.sidebar [data-page="tasks"][aria-current="page"]')
+    .waitFor();
+  assert.match(
+    await page.locator(".campus-crumbs").innerText(),
+    /培养管理.*培养任务/s,
+  );
+});
 
 async function write(page, endpoint, method, trigger, status) {
   const [response] = await Promise.all([
@@ -134,7 +164,7 @@ async function seedDraftFields(page, record, fields) {
 }
 
 async function archivePaper(t, student, id) {
-  const teacher = await login(t, "teacher", "/");
+  const teacher = await login(t, "teacher", "/console.html");
   const { csrf_token } = await (
     await teacher.request.get(origin + "/api/v1/me")
   ).json();
@@ -207,7 +237,7 @@ async function saveCampus(page, id) {
 }
 
 async function openFromRoot(page, title) {
-  await page.goto(origin + "/");
+  await page.goto(origin + "/console.html");
   await page
     .locator("#records button")
     .filter({ hasText: title })
@@ -215,7 +245,7 @@ async function openFromRoot(page, title) {
 }
 
 test("工作台可直接登记专利、移除误传附件并保存未完成的草稿", async (t) => {
-  const page = await login(t, "student1", "/");
+  const page = await login(t, "student1", "/console.html");
   const { id } = await write(
     page,
     "/submissions",
@@ -342,7 +372,7 @@ test("校园端登记专利后从工作台续填，教师可核对公开信息�
     inventor_order: 2,
   });
   assert.deepEqual(snapshot.file_roles, { [file]: "patent_publication" });
-  const teacher = await login(t, "teacher", "/");
+  const teacher = await login(t, "teacher", "/console.html");
   await openFromRoot(teacher, patent.title);
   const version = teacher
     .locator("#detail .version")
@@ -461,7 +491,7 @@ for (const spec of [
       await saveCampus(page, id);
       let referenced;
       if (spec.kind === "research_project") {
-        await page.goto(origin + "/");
+        await page.goto(origin + "/console.html");
         const paper = await write(
           page,
           "/submissions",
@@ -563,7 +593,7 @@ for (const spec of [
       assert.equal(download.status(), 200);
       assert.deepEqual(await download.body(), await readFile(attachment));
 
-      const teacher = await login(t, "teacher", "/");
+      const teacher = await login(t, "teacher", "/console.html");
       const panel = teacher.getByRole("dialog", {
         name: "InnoGrad Agent 对话",
       });
@@ -613,7 +643,7 @@ for (const spec of [
         .locator("#detail")
         .getByRole("button", { name: "退回补正" })
         .waitFor();
-      assert.equal(new URL(teacher.url()).pathname, "/");
+      assert.equal(new URL(teacher.url()).pathname, "/console.html");
       await teacher
         .locator(
           '#detail textarea[placeholder="填写审核依据或可执行的补正意见"]',
@@ -690,7 +720,7 @@ test(
     const student = await (
       await page.request.get(`${origin}/api/v1/me`)
     ).json();
-    const manager = await login(t, "manager", "/");
+    const manager = await login(t, "manager", "/console.html");
     const task = await write(
       manager,
       "/cultivation-tasks",

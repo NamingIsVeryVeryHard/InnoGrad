@@ -306,13 +306,17 @@ async function login(t, username, entry = "/prototype/") {
     assert.deepEqual(errors, []);
   });
   await page.goto(origin + entry);
-  const form = page.locator(entry === "/" ? "#loginForm" : "#auth-form");
+  const form = page.locator(
+    entry === "/console.html" ? "#loginForm" : "#auth-form",
+  );
   await form.locator("[name=username]").fill(username);
   await form.locator('input[type="password"]').fill(credentials[username]);
   await form.locator("button").click();
   await page
     .locator(
-      entry === "/" ? '#identity button:has-text("退出")' : ".campus-masthead",
+      entry === "/console.html"
+        ? '#identity button:has-text("退出")'
+        : ".campus-masthead",
     )
     .waitFor();
   return page;
@@ -791,9 +795,9 @@ test(
   { timeout: nativeUrl ? 900_000 : 90_000 },
   async (t) => {
     const [student, manager, teacher] = await Promise.all([
-      login(t, "student1", "/"),
-      login(t, "manager", "/"),
-      login(t, "teacher", "/"),
+      login(t, "student1", "/console.html"),
+      login(t, "manager", "/console.html"),
+      login(t, "teacher", "/console.html"),
     ]);
     const baseline = Number(await (await rootReviewCount(teacher)).innerText());
     const data = nativeUrl
@@ -999,7 +1003,7 @@ controlledTest(
   async (t) => {
     const [student, manager, teacher] = await Promise.all([
       login(t, "student1"),
-      login(t, "manager", "/"),
+      login(t, "manager", "/console.html"),
       login(t, "teacher"),
     ]);
     const document = await submit(student, manager, "齐全材料", [primary]);
@@ -1022,7 +1026,7 @@ controlledTest(
   async (t) => {
     const [student, manager, teacher] = await Promise.all([
       login(t, "student1"),
-      login(t, "manager", "/"),
+      login(t, "manager", "/console.html"),
       login(t, "teacher"),
     ]);
     for (const [label, fixture, target, source] of [
@@ -1128,7 +1132,7 @@ controlledTest(
     const [student, manager, teacher, observer, campusManager] =
       await Promise.all([
         login(t, "student1"),
-        login(t, "manager", "/"),
+        login(t, "manager", "/console.html"),
         login(t, "teacher"),
         login(t, "observer"),
         login(t, "manager"),
@@ -1254,7 +1258,7 @@ controlledTest(
         await student.locator("#dialog [data-close]").last().click();
         continue;
       }
-      await student.goto(origin + "/");
+      await student.goto(origin + "/console.html");
       await student
         .locator("#records")
         .getByRole("button", { name: /^申诉/ })
@@ -1385,9 +1389,9 @@ controlledTest(
     const [student, manager, teacher, operator, campusOperator] =
       await Promise.all([
         login(t, "student1"),
-        login(t, "manager", "/"),
+        login(t, "manager", "/console.html"),
         login(t, "teacher"),
-        login(t, "operator", "/"),
+        login(t, "operator", "/console.html"),
         login(t, "operator", "/prototype/#settings"),
       ]);
     const recovering = await submit(student, manager, "恢复服务", [primary]);
@@ -1468,7 +1472,7 @@ controlledTest(
   async (t) => {
     const [student, manager, teacher] = await Promise.all([
       login(t, "student1"),
-      login(t, "manager", "/"),
+      login(t, "manager", "/console.html"),
       login(t, "teacher"),
     ]);
     const document = await submit(student, manager, "旧版等待", [primary]);
@@ -1543,7 +1547,7 @@ test(
   "离开后跨入口查看审核通知，已读保留待补正，旧通知打开重交版本",
   { skip: !!(nativeUrl || campusRun), timeout: 60_000 },
   async (t) => {
-    const student = await login(t, "student2", "/");
+    const student = await login(t, "student2", "/console.html");
     student.setDefaultTimeout(10_000);
     const { id } = await action(
       student,
@@ -1634,7 +1638,7 @@ test(
     assert.doesNotMatch(await returned.innerText(), /未读/);
     await todo.getByText("待补正").waitFor();
 
-    await student.goto(origin + "/");
+    await student.goto(origin + "/console.html");
     const corrections = student.locator('[data-section="pending-corrections"]');
     await corrections.getByText(paperTitle).waitFor();
     const toggle = student.locator("#notifToggle");
@@ -1698,7 +1702,7 @@ test(
       .waitFor();
     await checkStudentActions(dialog);
 
-    await student.goto(origin + "/");
+    await student.goto(origin + "/console.html");
     await toggle.click();
     await cards
       .filter({ hasText: "第 2 次提交" })

@@ -8,6 +8,8 @@ export default defineConfig({
   },
   build: {
     target: "esnext",
-    rollupOptions: { input: ["index.html", "prototype/index.html"] },
+    rollupOptions: {
+      input: ["index.html", "prototype/index.html", "console.html"],
+    },
   },
 });

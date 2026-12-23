@@ -114,7 +114,9 @@ async function login(t, username, section, width = 1440) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.goto(origin + (section ? "/prototype/#" + section : "/"));
+  await page.goto(
+    origin + (section ? "/prototype/#" + section : "/console.html"),
+  );
   const form = page.locator(section ? "#auth-form" : "#loginForm");
   await form.locator("[name=username]").fill(username);
   await form.locator("input[type=password]").fill(credentials[username]);
