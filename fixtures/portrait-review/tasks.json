@@ -1,0 +1,815 @@
+[
+  {
+    "id": "084513bb-beb4-5f5d-b556-35dcd31227e6",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-05-11T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36"
+    ]
+  },
+  {
+    "id": "0a054f80-9e2b-59b2-9779-8fb56923968e",
+    "title": "[模拟] 年度培养报告阶段总结",
+    "period": "2026—2027",
+    "deadline": "2027-01-06T02:00:00+00:00",
+    "requirements": {
+      "kind": "annual",
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "de712d93-19be-5b54-a032-baf520bf2ee8"
+    ]
+  },
+  {
+    "id": "0d7b378b-17db-58a0-83fd-1574e64cf597",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-06-01T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "ba783017-4ab3-56bb-b882-c37e74101543"
+    ]
+  },
+  {
+    "id": "0f3d8531-d354-55c8-aa05-636ad9d22b5b",
+    "title": "[模拟] 阶段材料补充任务",
+    "period": "2026—2027",
+    "deadline": "2026-11-16T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "3634e612-04eb-577e-819b-5aedfa212241"
+    ]
+  },
+  {
+    "id": "165e876e-79e4-5c28-9a14-ccf96bb3addc",
+    "title": "[模拟] 年度培养报告补充材料",
+    "period": "2026—2027",
+    "deadline": "2026-12-28T02:00:00+00:00",
+    "requirements": {
+      "kind": "annual",
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "9c71b6d6-e961-5462-a72d-6a7848aa9f31"
+    ]
+  },
+  {
+    "id": "1bf7e131-9de9-5901-a597-97825b3f3aa2",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "2277cd78-87f1-541d-950d-57fe863080ff"
+    ]
+  },
+  {
+    "id": "1d6334b7-df42-59c9-8a78-aa1ab28cce19",
+    "title": "[模拟] 入学研究训练记录",
+    "period": "2026—2027",
+    "deadline": "2026-10-08T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "9c71b6d6-e961-5462-a72d-6a7848aa9f31"
+    ]
+  },
+  {
+    "id": "1d720110-d5f7-594a-8e98-4b5f0952668a",
+    "title": "[模拟] 阶段材料补充任务",
+    "period": "2026—2027",
+    "deadline": "2026-11-16T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "9c1eac8b-70ba-5abb-a1e3-28232b0a16d2"
+    ]
+  },
+  {
+    "id": "21715f58-e5e1-5d21-acc0-070dd6e0ca5c",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-05-25T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "d9cc3aaf-4f40-5253-b211-a017457962b0"
+    ]
+  },
+  {
+    "id": "31c634b2-b496-5c22-88d1-b7b654bcefdc",
+    "title": "[模拟] 待提交年度补充报告",
+    "period": "2026—2027",
+    "deadline": "2026-11-05T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "134ff6a3-2471-5759-9b1f-b132b74eebe6"
+    ]
+  },
+  {
+    "id": "36e9c65a-7e2b-536b-8e76-b72ddb323650",
+    "title": "[模拟] 年度培养报告补充材料",
+    "period": "2026—2027",
+    "deadline": "2027-01-06T02:00:00+00:00",
+    "requirements": {
+      "kind": "annual",
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "5173fd58-96f1-538e-851f-83db8df6e1f1"
+    ]
+  },
+  {
+    "id": "388f0d1e-2728-5615-94fd-4529c418427b",
+    "title": "[模拟] 阶段材料补充任务",
+    "period": "2026—2027",
+    "deadline": "2026-11-16T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "de712d93-19be-5b54-a032-baf520bf2ee8"
+    ]
+  },
+  {
+    "id": "3d006025-cc1e-5c14-b236-d2b6907c327e",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "e5c53a2c-6c4a-56ba-bc36-d0fb41a7d5da"
+    ]
+  },
+  {
+    "id": "4148d866-da8d-567e-a1ab-12c5a6925935",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-04-13T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "134ff6a3-2471-5759-9b1f-b132b74eebe6"
+    ]
+  },
+  {
+    "id": "48de1644-9304-5749-8397-6ce406a6642f",
+    "title": "[模拟] 年度培养报告补充材料",
+    "period": "2026—2027",
+    "deadline": "2027-01-06T02:00:00+00:00",
+    "requirements": {
+      "kind": "annual",
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36"
+    ]
+  },
+  {
+    "id": "4e8257ac-839d-5a0b-a1cb-f14cb7e71a58",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36"
+    ]
+  },
+  {
+    "id": "5133c0c3-2fdf-5f3a-bd66-b4a1ffc27000",
+    "title": "[模拟] 研究生创新奖学金",
+    "period": "2026—2027",
+    "deadline": "2027-01-06T02:00:00+00:00",
+    "requirements": {
+      "kind": "scholarship",
+      "version": "scholarship-40-40-20-v1",
+      "required_fields": [
+        "title",
+        "summary"
+      ],
+      "attachment_required": true,
+      "review_policy": "assessment_manual",
+      "instructions": "核对论文状态、署名及单位、专利状态、竞赛贡献，分别核对科研应用和社会工作；提供原文依据与修改建议，不作自动获奖决定。"
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "134ff6a3-2471-5759-9b1f-b132b74eebe6",
+      "d9cc3aaf-4f40-5253-b211-a017457962b0",
+      "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36"
+    ]
+  },
+  {
+    "id": "584df6f9-0190-5333-962e-263733c4bc9d",
+    "title": "[模拟] 阶段材料补充任务",
+    "period": "2026—2027",
+    "deadline": "2026-11-16T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "ba783017-4ab3-56bb-b882-c37e74101543"
+    ]
+  },
+  {
+    "id": "654ac3f4-0a26-5448-bbcd-b49b83f9f117",
+    "title": "[模拟] 待提交年度补充报告",
+    "period": "2026—2027",
+    "deadline": "2026-10-26T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "2277cd78-87f1-541d-950d-57fe863080ff"
+    ]
+  },
+  {
+    "id": "6f892b3f-ccfd-5bba-8050-9ad13e6ebe51",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "13ad2e96-2a92-552d-ae2d-589075b44d0b"
+    ]
+  },
+  {
+    "id": "74701df3-f432-5be8-b4e3-a007da569419",
+    "title": "[模拟] 研究生学业奖学金",
+    "period": "2026—2027",
+    "deadline": "2027-01-06T02:00:00+00:00",
+    "requirements": {
+      "kind": "scholarship",
+      "version": "scholarship-40-40-20-v1",
+      "required_fields": [
+        "title",
+        "summary"
+      ],
+      "attachment_required": true,
+      "review_policy": "assessment_manual",
+      "instructions": "核对论文状态、署名及单位、专利状态、竞赛贡献，分别核对科研应用和社会工作；提供原文依据与修改建议，不作自动获奖决定。"
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "134ff6a3-2471-5759-9b1f-b132b74eebe6",
+      "2277cd78-87f1-541d-950d-57fe863080ff",
+      "9c1eac8b-70ba-5abb-a1e3-28232b0a16d2",
+      "d9cc3aaf-4f40-5253-b211-a017457962b0"
+    ]
+  },
+  {
+    "id": "7cbffe31-e2c3-54b6-8fc6-0d9fa5072bc4",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "134ff6a3-2471-5759-9b1f-b132b74eebe6"
+    ]
+  },
+  {
+    "id": "94256a5a-6587-5200-aaa6-0e6038c74b02",
+    "title": "[模拟] 年度培养报告补充材料",
+    "period": "2026—2027",
+    "deadline": "2026-12-28T02:00:00+00:00",
+    "requirements": {
+      "kind": "annual",
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "de712d93-19be-5b54-a032-baf520bf2ee8"
+    ]
+  },
+  {
+    "id": "965bd557-4002-5c4a-accb-fc1c242c63b7",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "9c1eac8b-70ba-5abb-a1e3-28232b0a16d2"
+    ]
+  },
+  {
+    "id": "9b33b1ec-0bba-514a-950f-487c6590de1c",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "ba783017-4ab3-56bb-b882-c37e74101543"
+    ]
+  },
+  {
+    "id": "9fb1a7df-b889-5009-a0c4-20bf59c6c292",
+    "title": "[模拟] 中期考核补充材料",
+    "period": "2026—2027",
+    "deadline": "2027-01-06T02:00:00+00:00",
+    "requirements": {
+      "kind": "midterm",
+      "version": "annual-rubric-2026.9-midterm-v1",
+      "required_fields": [
+        "title",
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "assessment_manual",
+      "profile": "balanced",
+      "weights": {
+        "年级与年度目标": 10,
+        "课程学习": 12,
+        "文献阅读": 12,
+        "科研训练": 16,
+        "课题进展与个人贡献": 16,
+        "智能教育契合度": 12,
+        "学术交流": 10,
+        "实践落地": 12
+      },
+      "targets": {
+        "required_credits": null,
+        "literature": 50,
+        "submissions": 1,
+        "submission_hard": false,
+        "academic_events": null
+      },
+      "instructions": "中期考核沿用年度报告八项指标。信息完整度40分、目标达成度60分；不设证据强度或具体性分。核对年级目标、课程、阅读、科研、贡献、智能教育、交流、落地。文献50篇/学年及高水平投稿1次/学年是建议，不是单独否决条件。未配置学分不得虚构培养标准。AI写作仅提示风险，不确定性判定、不计入八项得分。"
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "d9cc3aaf-4f40-5253-b211-a017457962b0",
+      "de712d93-19be-5b54-a032-baf520bf2ee8"
+    ]
+  },
+  {
+    "id": "a93ee35e-eb5b-5270-b047-8927d1690862",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "de712d93-19be-5b54-a032-baf520bf2ee8"
+    ]
+  },
+  {
+    "id": "b1954314-cf6a-5fe6-a8c1-87a81ff62bc6",
+    "title": "[模拟] 入学研究训练记录",
+    "period": "2026—2027",
+    "deadline": "2026-10-08T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "5173fd58-96f1-538e-851f-83db8df6e1f1"
+    ]
+  },
+  {
+    "id": "b735ffb7-a930-5ba3-a9db-c95ffbb38d8c",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-05-18T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "13ad2e96-2a92-552d-ae2d-589075b44d0b"
+    ]
+  },
+  {
+    "id": "b98f0c5e-77d0-576b-9af9-546418646761",
+    "title": "[模拟] 入学研究训练记录",
+    "period": "2026—2027",
+    "deadline": "2026-10-08T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "3634e612-04eb-577e-819b-5aedfa212241"
+    ]
+  },
+  {
+    "id": "c21df400-24b1-58ab-becb-9d74d27ef74a",
+    "title": "[模拟] 中期考核阶段总结",
+    "period": "2026—2027",
+    "deadline": "2027-01-06T02:00:00+00:00",
+    "requirements": {
+      "kind": "midterm",
+      "version": "annual-rubric-2026.9-midterm-v1",
+      "required_fields": [
+        "title",
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "assessment_manual",
+      "profile": "balanced",
+      "weights": {
+        "年级与年度目标": 10,
+        "课程学习": 12,
+        "文献阅读": 12,
+        "科研训练": 16,
+        "课题进展与个人贡献": 16,
+        "智能教育契合度": 12,
+        "学术交流": 10,
+        "实践落地": 12
+      },
+      "targets": {
+        "required_credits": null,
+        "literature": 50,
+        "submissions": 1,
+        "submission_hard": false,
+        "academic_events": null
+      },
+      "instructions": "中期考核沿用年度报告八项指标。信息完整度40分、目标达成度60分；不设证据强度或具体性分。核对年级目标、课程、阅读、科研、贡献、智能教育、交流、落地。文献50篇/学年及高水平投稿1次/学年是建议，不是单独否决条件。未配置学分不得虚构培养标准。AI写作仅提示风险，不确定性判定、不计入八项得分。"
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "134ff6a3-2471-5759-9b1f-b132b74eebe6",
+      "13ad2e96-2a92-552d-ae2d-589075b44d0b",
+      "ba783017-4ab3-56bb-b882-c37e74101543",
+      "de712d93-19be-5b54-a032-baf520bf2ee8",
+      "e5c53a2c-6c4a-56ba-bc36-d0fb41a7d5da"
+    ]
+  },
+  {
+    "id": "ca5087f6-b1d5-5196-8546-665de45f4afe",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-05-04T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "9c1eac8b-70ba-5abb-a1e3-28232b0a16d2"
+    ]
+  },
+  {
+    "id": "e80446a7-83a7-56bb-ae67-55ef22cc03a9",
+    "title": "[模拟] 秋季阶段研究记录",
+    "period": "2026—2027",
+    "deadline": "2026-11-17T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "d9cc3aaf-4f40-5253-b211-a017457962b0"
+    ]
+  },
+  {
+    "id": "ed608a34-d54c-50d4-9ace-5a20c190a372",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-04-06T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "e5c53a2c-6c4a-56ba-bc36-d0fb41a7d5da"
+    ]
+  },
+  {
+    "id": "f39626e9-169d-58d2-9158-ae994377a7e9",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-04-27T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "de712d93-19be-5b54-a032-baf520bf2ee8"
+    ]
+  },
+  {
+    "id": "f51737d8-32be-5337-9db8-4ebbbcb60324",
+    "title": "[模拟] 年度研究进展报告",
+    "period": "2025—2026",
+    "deadline": "2026-04-20T02:00:00+00:00",
+    "requirements": {
+      "version": "simulation-annual-v1",
+      "required_fields": [
+        "summary",
+        "plan"
+      ],
+      "attachment_required": true,
+      "review_policy": "simulation",
+      "simulation": true
+    },
+    "publication_status": "draft",
+    "review_deadline": null,
+    "students": [
+      "2277cd78-87f1-541d-950d-57fe863080ff"
+    ]
+  }
+]

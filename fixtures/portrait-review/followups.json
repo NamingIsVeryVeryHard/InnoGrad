@@ -1,0 +1,92 @@
+[
+  {
+    "warning_key": "b323b0e93388810d6d4eb0d275ee23abb145e016e94040b6c513ef95f5347324",
+    "student_id": "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36",
+    "status": "tracking",
+    "note": "[模拟跟进] 已核对来源并沟通下一步安排。完成对应计划或补齐材料后，系统自动消除预警。",
+    "payload": {
+      "id": "b323b0e93388810d6d4eb0d275ee23abb145e016e94040b6c513ef95f5347324",
+      "student": "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36",
+      "kind": "goal_overdue",
+      "title": "研究计划需要跟进",
+      "text": "计划「[模拟] 预警演示：补齐研究记录」已到约定日期，尚未记录完成。请确认进展或调整安排。",
+      "severity": "medium",
+      "source_type": "growth",
+      "source_id": "3e2dbcbc-9d28-5fdd-900e-1e2ff6e45fd5",
+      "rule_version": "growth-alerts-1"
+    },
+    "created_at": "2026-11-01T02:00:00+00:00"
+  },
+  {
+    "warning_key": "aa6f6f614a0daf6d4330f75a27c228093663dcb67c99b5e66187dc92f6230c90",
+    "student_id": "13ad2e96-2a92-552d-ae2d-589075b44d0b",
+    "status": "tracking",
+    "note": "[模拟跟进] 已核对来源并沟通下一步安排。完成对应计划或补齐材料后，系统自动消除预警。",
+    "payload": {
+      "id": "aa6f6f614a0daf6d4330f75a27c228093663dcb67c99b5e66187dc92f6230c90",
+      "student": "13ad2e96-2a92-552d-ae2d-589075b44d0b",
+      "kind": "goal_overdue",
+      "title": "研究计划需要跟进",
+      "text": "计划「[模拟] 预警演示：补齐研究记录」已到约定日期，尚未记录完成。请确认进展或调整安排。",
+      "severity": "medium",
+      "source_type": "growth",
+      "source_id": "dc4c4a89-9c8f-5f42-9483-04de48149010",
+      "rule_version": "growth-alerts-1"
+    },
+    "created_at": "2026-11-01T02:00:00+00:00"
+  },
+  {
+    "warning_key": "98941d0d9837401c8353c393f2b6a6841ae589a043d4c842f1b2d5427f863c99",
+    "student_id": "d9cc3aaf-4f40-5253-b211-a017457962b0",
+    "status": "dismissed",
+    "note": "[模拟跟进] 已核对来源并沟通下一步安排。本项仅为测试提醒，核验后排除。",
+    "payload": {
+      "id": "98941d0d9837401c8353c393f2b6a6841ae589a043d4c842f1b2d5427f863c99",
+      "student": "d9cc3aaf-4f40-5253-b211-a017457962b0",
+      "kind": "goal_overdue",
+      "title": "研究计划需要跟进",
+      "text": "计划「[模拟] 预警演示：补齐研究记录」已到约定日期，尚未记录完成。请确认进展或调整安排。",
+      "severity": "medium",
+      "source_type": "growth",
+      "source_id": "4d2974a9-0613-58ba-bca3-c1c03e57db25",
+      "rule_version": "growth-alerts-1"
+    },
+    "created_at": "2026-11-01T02:00:00+00:00"
+  },
+  {
+    "warning_key": "f7b148cd0c3c11f5f95dcdf298a92d129873b0d63d5ec14c3373010b65896acd",
+    "student_id": "3634e612-04eb-577e-819b-5aedfa212241",
+    "status": "tracking",
+    "note": "[模拟跟进] 已核对来源并沟通下一步安排。完成对应计划或补齐材料后，系统自动消除预警。",
+    "payload": {
+      "id": "f7b148cd0c3c11f5f95dcdf298a92d129873b0d63d5ec14c3373010b65896acd",
+      "student": "3634e612-04eb-577e-819b-5aedfa212241",
+      "kind": "returned",
+      "title": "材料需要补充",
+      "text": "材料已退回或重开，请根据处理意见补充后重新提交。",
+      "severity": "medium",
+      "source_type": "submission",
+      "source_id": "f5f5c7f2-ea6a-55a4-90fe-3294f04b49ba",
+      "rule_version": "growth-alerts-1"
+    },
+    "created_at": "2026-11-01T02:00:00+00:00"
+  },
+  {
+    "warning_key": "b323b0e93388810d6d4eb0d275ee23abb145e016e94040b6c513ef95f5347324",
+    "student_id": "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36",
+    "status": "tracking",
+    "note": "[模拟流程演示] 教师已核对到期计划并记录跟进；接下来由学生登录，标记该计划完成，验证预警自动消除。",
+    "payload": {
+      "id": "b323b0e93388810d6d4eb0d275ee23abb145e016e94040b6c513ef95f5347324",
+      "student": "dccb3a7a-43a3-5519-9fc7-2dc2ffd4fb36",
+      "kind": "goal_overdue",
+      "title": "研究计划需要跟进",
+      "text": "计划「[模拟] 预警演示：补齐研究记录」已到约定日期，尚未记录完成。请确认进展或调整安排。",
+      "severity": "medium",
+      "source_type": "growth",
+      "source_id": "3e2dbcbc-9d28-5fdd-900e-1e2ff6e45fd5",
+      "rule_version": "growth-alerts-1"
+    },
+    "created_at": "2026-11-02T06:45:30.114733+00:00"
+  }
+]
