@@ -84,6 +84,7 @@ export function useTeacherConversation(session, open) {
   const [selectedId, setSelectedId] = useState(null);
   const [summaries, setSummaries] = useState([]);
   const [draft, setDraft] = useState("");
+  const [runtimeDisabled, setRuntimeDisabled] = useState(false);
   const [monitor, setMonitor] = useState(null);
   const [updatingId, setUpdatingId] = useState(null);
   const [activity, setActivity] = useState("");
@@ -143,6 +144,8 @@ export function useTeacherConversation(session, open) {
               : null,
           ]);
           signal.throwIfAborted();
+          if (harness?.runtime)
+            setRuntimeDisabled(harness.runtime === "disabled");
           const runs = harness?.runs ?? [];
           if (list) {
             setSummaries(conversations ?? []);
@@ -211,6 +214,7 @@ export function useTeacherConversation(session, open) {
         createKey: null,
         lastWrite: null,
       };
+      setRuntimeDisabled(false);
       setSelectedId(null);
       setSummaries([]);
       setDraft("");
@@ -302,7 +306,12 @@ export function useTeacherConversation(session, open) {
 
   const submit = (input, displayLabel) => {
     const text = typeof input === "string" ? input.trim() : "";
-    if (!available || (!text && input?.mode !== "structured_spec")) return;
+    if (
+      (text && runtimeDisabled) ||
+      !available ||
+      (!text && input?.mode !== "structured_spec")
+    )
+      return;
     if (text) setDraft("");
     const displayText = displayLabel || text || input.label || "查看筛选结果";
     const payload = text ? { mode: "natural_language", message: text } : input;
@@ -535,6 +544,7 @@ export function useTeacherConversation(session, open) {
     finishRun: (ended) =>
       load({ record: { ...monitor.record, status: ended } }),
     activity,
+    runtimeDisabled,
     available,
     status,
     scrollTarget,

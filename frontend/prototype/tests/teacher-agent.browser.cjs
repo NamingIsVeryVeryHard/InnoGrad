@@ -1153,6 +1153,25 @@ async function menuAction(panel, name) {
     .click();
 }
 
+test("教师引擎未配置时提示检查配置，恢复后可以发送", async (t) => {
+  const harness = { runtime: "disabled", runs: [] };
+  const { panel, openAgent, writes } = await openWorkspace(
+    t,
+    "teacher",
+    "/prototype/",
+    { harness },
+  );
+  await openAgent();
+  await panel.getByText(/智能问答未启用/).waitFor();
+  const input = panel.getByLabel("你的问题");
+  assert.ok(await input.isDisabled());
+  assert.equal(writes.length, 0);
+  harness.runtime = "pi";
+  await panel.getByRole("button", { name: "重新检查" }).click();
+  await input.fill("今年博士生发表了多少篇论文？");
+  assert.ok(await panel.locator("button.send").isEnabled());
+});
+
 test("更多菜单可键盘导航、点外收起，Escape 不关闭对话", async (t) => {
   const { panel, openAgent, page } = await openWorkspace(
     t,
