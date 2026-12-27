@@ -48,6 +48,7 @@ from .db import (
 )
 from .growth.api import router as growth_router
 from .materials.api import router as materials_router
+from .mcp.gateway import register as register_mcp
 from .submissions import commands
 from .submissions.api import router as submissions_router
 from .teacher_agent.api import (
@@ -67,7 +68,7 @@ class _SecurityHeaders:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        is_api = scope["path"].startswith("/api/v1/")
+        is_api = scope["path"].startswith(("/api/v1/", "/mcp"))
 
         async def send_with_headers(message: Message):
             if message["type"] == "http.response.start":
@@ -150,10 +151,14 @@ def audit_logs(user=Depends(authenticated), session=Depends(get_session)):
     ) & Audit.object_id.in_(
         select(Assignment.task_id).where(Assignment.student_id.in_(students))
     )
+    own_agent_events = (Audit.actor_id == user.id) & (
+        Audit.action.startswith("mcp.") | Audit.action.startswith("intake.")
+        | Audit.action.in_(("mcp_token_issue", "mcp_token_revoke"))
+    )
     logs = session.execute(
         select(Audit, User.name)
         .join(User, User.id == Audit.actor_id)
-        .where(Audit.object_id.in_(ids) | own_task_events)
+        .where(Audit.object_id.in_(ids) | own_task_events | own_agent_events)
         .order_by(Audit.created_at.desc())
         .limit(1000)
     ).all()
@@ -194,7 +199,7 @@ def health(session=Depends(get_session)):
     }
 
 
-def create_app(database_url=None, storage=None):
+def create_app(database_url: str | None = None, storage: str | Path | None = None) -> FastAPI:
     validate_auth_settings()
     engine, factory = connect(database_url)
 
@@ -234,8 +239,10 @@ def create_app(database_url=None, storage=None):
     app.include_router(assessment_appeals_router)
     app.include_router(workbench_router)
     app.include_router(materials_router)
-    register_teacher_agent(app)
-    app.include_router(teacher_agent_router)
+    register_mcp(app, engine, root)
+    if os.getenv("MCP_ONLY") != "1":
+        register_teacher_agent(app)
+        app.include_router(teacher_agent_router)
 
     static = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if static.exists():

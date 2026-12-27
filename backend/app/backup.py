@@ -58,7 +58,10 @@ def _files(db: sqlite3.Connection, root: Path, destination: Path | None = None) 
         raise ValueError("Invalid file directory")
     if destination is not None:
         destination.mkdir(mode=0o700)
-    files = db.execute("SELECT storage_key, sha256 FROM files").fetchall()
+    query = "SELECT storage_key, sha256 FROM files"
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'intake_files'").fetchone():
+        query += " UNION SELECT storage_key, sha256 FROM intake_files"
+    files = db.execute(query).fetchall()
     for key, digest in files:
         if not key or key == ".." or Path(key).name != key:
             raise ValueError("Invalid storage key")

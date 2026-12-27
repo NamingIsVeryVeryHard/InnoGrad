@@ -2,14 +2,15 @@
 
 import secrets
 from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 from .db import User, Supervision, StudentProfile, now, connect
 from .access import password_hash
 
 
-def seed(factory):
-    credentials = {}
+def seed(factory: sessionmaker[Session]) -> dict[str, str]:
+    credentials: dict[str, str] = {}
     with factory.begin() as session:
-        users = {}
+        users: dict[str, User] = {}
         for username, name, role in [
             ("student1", "演示学生一", "student"),
             ("student2", "演示学生二", "student"),

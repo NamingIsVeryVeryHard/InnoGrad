@@ -13,7 +13,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from .access import can_read
 from .assessments.rules import ASSESSMENT_KINDS
@@ -463,6 +463,25 @@ def drain(factory, limit=100):
     return count
 
 
+def run_intake(factory: sessionmaker[Session]) -> bool:
+    from .intake.batches_worker import run_one
+    from .intake.dispatch import process, resolve
+
+    return run_one(factory, os.getenv("FILE_ROOT", "runtime/files"), process, resolve)
+
+
+def _poll_intake(factory: sessionmaker[Session], once: bool) -> int:
+    try:
+        return int(run_intake(factory))
+    except SQLAlchemyError as exc:
+        logging.getLogger(__name__).error(
+            "Intake database error: %s", type(exc).__name__
+        )
+        if once:
+            raise SystemExit(1) from None
+        return 0
+
+
 def main() -> None:
     from threading import Thread
 
@@ -472,10 +491,19 @@ def main() -> None:
     load_model_settings()
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--intake-only", action="store_true")
     args = parser.parse_args()
     _, factory = connect()
     logging.getLogger("app.review_trace").setLevel(logging.INFO)
     logging.basicConfig(format="%(message)s")
+    if args.intake_only:
+        while True:
+            count = _poll_intake(factory, args.once)
+            if args.once:
+                print(f"Processed {count} intake jobs")
+                return
+            if not count:
+                time.sleep(1)
 
     def heartbeat() -> None:
         while True:
@@ -512,6 +540,7 @@ def main() -> None:
                 )
                 if args.once:
                     raise SystemExit(1) from None
+        processed += _poll_intake(factory, args.once)
         try:
             processed += int(run_analysis(factory))
         except Exception as exc:
