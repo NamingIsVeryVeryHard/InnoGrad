@@ -1,4 +1,4 @@
-"""Allowlisted business tools shared by the MCP gateway and the workspace."""
+"""Allowlisted business tools for the MCP gateway."""
 
 from dataclasses import replace
 

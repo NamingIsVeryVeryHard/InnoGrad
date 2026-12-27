@@ -1849,7 +1849,7 @@ function bind(root = document) {
 function publishSession({ initial = false } = {}) {
   window.dispatchEvent(
     new CustomEvent("innograd:session", {
-      detail: me ? { user: me, api, initial, randomId } : null,
+      detail: me ? { user: me, api, initial } : null,
     }),
   );
 }

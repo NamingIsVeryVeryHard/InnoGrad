@@ -106,7 +106,7 @@ class Gateway:
         finally:
             self.capacity.release()
 
-    def _workspace(self, request: Request, session: Session) -> Context:
+    def _confirmation_context(self, request: Request, session: Session) -> Context:
         user = authenticated(request, session)
         return Context(
             session,
@@ -114,20 +114,8 @@ class Gateway:
             self.root,
             _base(request),
             app=self.app,
-            client_id="workspace",
+            client_id="confirmation-page",
         )
-
-    def workspace(self, request: Request, call: Call) -> object:
-        if not self.admitted.acquire(blocking=False):
-            raise HTTPException(503, "系统繁忙，请稍后重试", headers=_BUSY)
-        try:
-            spec = registry.REGISTRY.get(call.name)
-            with self._active_session(bool(spec and spec.write)) as session:
-                ctx = self._workspace(request, session)
-                spec = registry.lookup(call.name, ctx.user.role, True)
-                return commands.execute(ctx, spec, call.arguments)
-        finally:
-            self.admitted.release()
 
     def _dispatch(self, request: Request, packet: Message, revision: str) -> Response:
         call: Call | None = None
@@ -212,14 +200,14 @@ class Gateway:
         self, request: Request, identifier: str, body: commands.Decision
     ) -> object:
         with _session(self.engine, True) as session:
-            ctx = self._workspace(request, session)
+            ctx = self._confirmation_context(request, session)
             row = commands.owned(ctx, identifier)
             spec = registry.lookup(row.tool_name, ctx.user.role, True)
             return commands.decide(ctx, row, spec, body)
 
     def prompt(self, request: Request, identifier: str) -> HTMLResponse:
         with _session(self.engine, False) as session:
-            ctx = self._workspace(request, session)
+            ctx = self._confirmation_context(request, session)
             row = commands.owned(ctx, identifier)
             spec = registry.lookup(row.tool_name, ctx.user.role, True)
             login = find_login(session, request.cookies.get("session"))
@@ -285,7 +273,6 @@ def register(app: FastAPI, engine: Engine, root: Path) -> None:
     gateway = Gateway(app, engine, root)
     router = APIRouter()
     router.add_api_route("/mcp", gateway.remote, methods=["POST"])
-    router.add_api_route("/api/v1/workspace/mcp", gateway.workspace, methods=["POST"])
     router.add_api_route("/mcp/confirm/{identifier}", gateway.prompt, methods=["GET"])
     router.add_api_route("/mcp/decision.js", _script, methods=["GET"])
     router.add_api_route(

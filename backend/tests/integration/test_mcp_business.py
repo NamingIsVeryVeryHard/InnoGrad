@@ -8,6 +8,7 @@ from typing import cast
 
 import pytest
 import test_annual_worker_delivery as delivery
+import test_mcp_gateway as gateway
 import test_workflow
 from fastapi import FastAPI, HTTPException
 from httpx import Client
@@ -175,14 +176,12 @@ def test_catalog_limits_roles_and_describes_business_arguments() -> None:
     )
 
 
-def test_workspace_gateway_draft_replay_and_confirmation(app_env: Env) -> None:
+def test_mcp_draft_replay_and_confirmation(app_env: Env) -> None:
     student = app_env[1]["student1"]
-    path = "/api/v1/workspace/mcp"
+    auth = gateway.token(student)
 
     def invoke(name: str, **args: object) -> Record:
-        response = student.post(path, json={"name": name, "arguments": args})
-        assert response.is_success, response.text
-        return response.json()
+        return gateway.call(student, auth, name, **args)
 
     created = invoke(
         "create_draft",
@@ -227,15 +226,15 @@ def test_workspace_gateway_draft_replay_and_confirmation(app_env: Env) -> None:
     assert invoke("get_submission", submission_id=sid)["versions"] == []
 
 
-def test_workspace_doi_rejects_arbitrary_urls(app_env: Env) -> None:
-    response = app_env[1]["student1"].post(
-        "/api/v1/workspace/mcp",
-        json={
-            "name": "lookup_doi",
-            "arguments": {"doi": "https://example.org/10.1000/abc"},
-        },
+def test_mcp_doi_rejects_arbitrary_urls(app_env: Env) -> None:
+    student = app_env[1]["student1"]
+    error = gateway.call(
+        student,
+        gateway.token(student),
+        "lookup_doi",
+        doi="https://example.org/10.1000/abc",
     )
-    assert response.status_code == 422 and "DOI" in response.text
+    assert error["status"] == 422 and "DOI" in str(error["detail"])
 
 
 def test_submission_scopes_and_reviewer_revocation(app_env: Env) -> None:

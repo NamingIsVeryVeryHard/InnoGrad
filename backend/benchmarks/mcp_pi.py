@@ -152,6 +152,27 @@ def _post(client: httpx.Client, url: str, data: dict[str, object]) -> dict[str, 
     return RESPONSE.validate_json(response.content)
 
 
+def tool_result(client: httpx.Client, name: str, **args: object) -> dict[str, object]:
+    packet = _post(
+        client,
+        "/mcp",
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        },
+    )
+    assert "error" not in packet, packet
+    return RESPONSE.validate_python(packet["result"])
+
+
+def call_tool(client: httpx.Client, name: str, **args: object) -> dict[str, object]:
+    result = tool_result(client, name, **args)
+    assert not result["isError"], (name, result)
+    return RESPONSE.validate_python(result["structuredContent"])
+
+
 def _login(client: httpx.Client, username: str, password: str) -> tuple[object, str]:
     login = _post(
         client, "/api/v1/auth/login", {"username": username, "password": password}
@@ -178,17 +199,16 @@ def _single_paper(
 
     _, token = _login(client, "student1", password)
 
-    def workspace(name: str, **args: object) -> dict[str, object]:
-        return _post(client, "/api/v1/workspace/mcp", {"name": name, "arguments": args})
-
-    upload = workspace("prepare_upload", idempotency_key="one-letter")
+    client.headers["Authorization"] = f"Bearer {token}"
+    upload = call_tool(client, "prepare_upload", idempotency_key="one-letter")
     pdf = (PAPERS / "proof-acceptance.pdf").read_bytes()
     uploaded = client.post(
         str(upload["file_upload_url"]),
         files={"file": ("journal-letter.pdf", pdf, "application/pdf")},
     )
     file_id = RESPONSE.validate_json(uploaded.raise_for_status().content)["file_id"]
-    job = workspace(
+    job = call_tool(
+        client,
         "start_intake",
         upload_id=upload["upload_id"],
         file_ids=[file_id],
@@ -211,12 +231,12 @@ def _single_paper(
         directory,
         url,
         token,
-        f"我在学校工作台投递了一篇论文，任务编号是 {job['job_id']}。请先检查任务。"
+        f"我通过 MCP 投递了一篇论文，任务编号是 {job['job_id']}。请先检查任务。"
         f"我的补充是「{statement}」。请用 resolve_item 原样补入 contribution，只处理这个缺项，排队后停止。",
         ["get_job", "resolve_item"],
     )
     assert run_intake(factory)
-    status = workspace("get_job", job_id=job["job_id"])
+    status = call_tool(client, "get_job", job_id=job["job_id"])
     assert status["status"] == "done"
     with factory() as session:
         updated = session.scalars(select(IntakeItem)).one()
