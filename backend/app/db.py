@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 import os
 from sqlalchemy import (
+    Engine,
     create_engine,
     event,
     String,
@@ -14,7 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     JSON,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
 def uid():
@@ -225,7 +226,7 @@ class Idempotency(Base):
     operation: Mapped[str] = mapped_column(String(200))
     key: Mapped[str] = mapped_column(String(100))
     request_hash: Mapped[str] = mapped_column(String(64))
-    response: Mapped[dict] = mapped_column(JSON)
+    response: Mapped[dict[str, object]] = mapped_column(JSON)
 
 
 class Outbox(Base):
@@ -248,21 +249,31 @@ class Audit(Base):
     result: Mapped[str | None] = mapped_column(String(20))
 
 
-def connect(url=None):
+def connect(url: str | None = None) -> tuple[Engine, sessionmaker[Session]]:
     Path("runtime").mkdir(exist_ok=True)
     url = url or os.getenv("DATABASE_URL", "sqlite:///runtime/development.db")
-    engine = create_engine(
-        url,
-        connect_args={"check_same_thread": False, "timeout": 20}
-        if url.startswith("sqlite")
-        else {},
-    )
-    if url.startswith("sqlite"):
+    if url.startswith("postgresql"):
+        size = int(os.getenv("DB_POOL_SIZE", "12"))
+        overflow = int(os.getenv("DB_MAX_OVERFLOW", "3"))
+        if size < 1 or overflow < 0:
+            raise ValueError(
+                "DB_POOL_SIZE must be positive and DB_MAX_OVERFLOW non-negative"
+            )
+        engine = create_engine(
+            url, pool_size=size, max_overflow=overflow, pool_timeout=5
+        )
+    elif url.startswith("sqlite"):
+        engine = create_engine(
+            url, connect_args={"check_same_thread": False, "timeout": 20}
+        )
 
         @event.listens_for(engine, "connect")
         def sqlite_setup(conn, _):
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA journal_mode=WAL")
+
+    else:
+        engine = create_engine(url)
 
     return engine, sessionmaker(engine, expire_on_commit=False)
 

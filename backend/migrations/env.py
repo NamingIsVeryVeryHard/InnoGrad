@@ -1,5 +1,19 @@
 from alembic import context
 from app.db import Base, connect
+from app.intake import batches, paper_store, portfolio_db, roster_store, students
+from app.mcp import auth, commands, grants
+
+# Import feature model declarations for Alembic without constructing the ASGI app.
+__all__ = [
+    "auth",
+    "batches",
+    "commands",
+    "grants",
+    "paper_store",
+    "portfolio_db",
+    "roster_store",
+    "students",
+]
 
 config = context.config
 engine, _ = connect()

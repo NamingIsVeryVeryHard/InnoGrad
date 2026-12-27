@@ -6,6 +6,7 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 from .db import (
     User,
     StudentProfile,
@@ -20,6 +21,7 @@ from .db import (
 from .assessments.annual import annual_requirements
 from .assessments.batch import validated_review_deadline
 from .assessments.rules import ASSESSMENT_KINDS, BUILTIN_RULES
+from .intake.students import number_reserved, sync_legacy_student
 from .submissions.references import ALL_ACHIEVEMENT_KINDS, AchievementKind, apply_reference_requirements
 from .access import (
     active_supervision,
@@ -104,20 +106,16 @@ def manager(user):
         error(403, "仅管理教师可执行此操作")
 
 
-def validate_student(session, user, row):
+def validate_student(session: Session, user: User, row: dict[str, str]) -> None:
     if row["number"].startswith("__"):
         error(422, "此账号前缀保留给系统服务")
     if row["teacher_id"] not in teacher_ids(session, user):
         error(403, "导师不在当前管理范围内")
-    if session.scalar(
-        select(User.id).where(User.username == row["number"])
-    ) or session.scalar(
-        select(StudentProfile.user_id).where(StudentProfile.number == row["number"])
-    ):
+    if session.scalar(select(User.id).where(User.username == row["number"])) or number_reserved(session, row["number"]):
         error(409, "学号或账号已存在，请核对后重新导入")
 
 
-def add_student(session, user, row):
+def add_student(session: Session, user: User, row: dict[str, str]) -> dict[str, str]:
     validate_student(session, user, row)
     password = secrets.token_urlsafe(16)
     student = User(
@@ -140,6 +138,7 @@ def add_student(session, user, row):
         session.add(
             Supervision(student_id=student.id, teacher_id=teacher, valid_from=now())
         )
+    sync_legacy_student(session, student.id)
     audit(session, user, "student.created", student.id)
     return {
         "id": student.id,
@@ -208,6 +207,7 @@ def edit_profile(
     else:
         for key, value in body.model_dump(exclude_none=True).items():
             setattr(row, key, value)
+    sync_legacy_student(session, ident)
     audit(session, user, "student.profile_updated", ident)
     session.commit()
     return {"ok": True}

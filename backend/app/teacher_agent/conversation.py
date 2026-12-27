@@ -408,6 +408,19 @@ def _stored_result(run: QueryRun) -> dict[str, object] | None:
     return cast(dict[str, object] | None, run.result)
 
 
+def replay_result(session: Session, user: User, run_id: str) -> ResultEnvelope:
+    run = owned_record(session, user, QueryRun, run_id)
+    return _run_result(run, query_scope(session, user))
+
+
+def drilldown_spec(
+    session: Session, user: User, run_id: str, action: SurfaceAction, scope: QueryScope,
+) -> QuerySpec:
+    parent = owned_record(session, user, QueryRun, run_id)
+    patch = _surface_patch(_run_result(parent, scope), action)
+    return _resolve_query(session, _patched_query(_run_query(parent, scope), patch), scope)
+
+
 def _run_result(run: QueryRun, scope: QueryScope) -> ResultEnvelope:
     if run.scope_digest != scope[1]:
         raise ResourceNotFoundError("查询范围已变更，无法查看原结果")
@@ -620,22 +633,18 @@ class TeacherQueryEngine:
             spec = _resolve_query(session, spec, scope)
             return record_run(session, user, spec, scope, parent_run_id=parent_run_id)
 
-    def replay_run(self, actor, run_id):
+    def replay_run(self, actor: ActorContext, run_id: str) -> ResultEnvelope:
         with self.sessions() as session:
             user = _user(session, actor)
-            run = owned_record(session, user, QueryRun, run_id)
-            return _run_result(run, query_scope(session, user))
+            return replay_result(session, user, run_id)
 
     def drilldown(
         self, actor: ActorContext, run_id: str, action: SurfaceAction, region: Literal["main", "detail", "inline"],
     ) -> SurfaceUpdate | dict[str, ResultEnvelope]:
         with self.sessions() as session:
             user = _user(session, actor)
-            parent = owned_record(session, user, QueryRun, run_id)
             scope = query_scope(session, user)
-            patch = _surface_patch(_run_result(parent, scope), action)
-            previous = _run_query(parent, scope)
-            spec = _resolve_query(session, _patched_query(previous, patch), scope)
+            spec = drilldown_spec(session, user, run_id, action, scope)
             child_id = uid()
             result = materialize(session, user, spec, run_id=child_id, data_as_of=now())
             if result.status != "ok":

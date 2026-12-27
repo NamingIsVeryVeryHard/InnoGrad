@@ -56,7 +56,7 @@ from .references import (
 
 
 class CommandError(Exception):
-    def __init__(self, status_code, detail):
+    def __init__(self, status_code: int, detail: object) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
