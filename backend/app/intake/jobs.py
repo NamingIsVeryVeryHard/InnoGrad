@@ -12,10 +12,11 @@ from sqlalchemy import select, update
 
 from ..db import AttachmentAnalysis
 from ..materials.parsing import AttachmentText
-from ..mcp.contracts import Arguments, Context, Tool, tool
+from ..mcp.contracts import STAFF, Arguments, Context, Tool, tool
 from .batches import (
     INTAKE_ROLES,
     MAX_FILES,
+    MAX_PORTFOLIO_FILES,
     MAX_UPLOAD_SIZE,
     IntakeFile,
     IntakeId,
@@ -26,11 +27,14 @@ from .batches import (
     ItemStatus,
     Purpose,
     authorized,
+    covers_scope,
     current_scope,
     instant,
 )
 from .batches_worker import run_one
 from .storage import (
+    CSV,
+    XLSX,
     ExpectedFile,
     file_for,
     file_metadata,
@@ -44,12 +48,22 @@ __all__ = ["TOOLS", "router", "run_one"]
 
 ItemKey = Annotated[str, Field(min_length=1, max_length=300)]
 JobStatus = Literal[
-    "queued", "running", "needs_input", "done", "partial", "failed", "cancelled"
+    "queued",
+    "running",
+    "needs_input",
+    "done",
+    "partial",
+    "failed",
+    "cancelled",
+    "applied",
+    "rolled_back",
 ]
 
 
 class PrepareUpload(Arguments):
-    files: list[ExpectedFile] = Field(default_factory=list, max_length=MAX_FILES)
+    files: list[ExpectedFile] = Field(
+        default_factory=list, max_length=MAX_PORTFOLIO_FILES
+    )
 
 
 class UploadRef(Arguments):
@@ -57,7 +71,9 @@ class UploadRef(Arguments):
 
 
 class StartIntake(UploadRef):
-    file_ids: list[IntakeId] = Field(min_length=1, max_length=MAX_FILES)
+    file_ids: list[IntakeId] | None = Field(
+        default=None, min_length=1, max_length=MAX_PORTFOLIO_FILES
+    )
     purpose: Purpose = "auto"
 
 
@@ -122,6 +138,8 @@ class EvidenceRef(Page):
 def _prepare(ctx: Context, args: PrepareUpload) -> dict[str, object]:
     if not authorized(ctx.user, ctx.user.id, ctx.user.role):
         raise HTTPException(403, "无材料收件权限")
+    if ctx.user.role == "student" and len(args.files) > MAX_FILES:
+        raise HTTPException(413, f"学生每批最多上传 {MAX_FILES} 份材料")
     if sum(item.size or 0 for item in args.files) > MAX_UPLOAD_SIZE:
         raise HTTPException(413, "本次收件合计不能超过 200 MiB")
     if len({item.name for item in args.files}) != len(args.files):
@@ -166,7 +184,11 @@ def _start(ctx: Context, args: StartIntake) -> dict[str, object]:
         raise HTTPException(403, "仅管理老师可批量建档")
     if args.purpose == "paper" and ctx.user.role != "student":
         raise HTTPException(403, "仅学生本人可创建论文草稿")
-    if len(set(args.file_ids)) != len(args.file_ids):
+    if args.purpose == "portfolio" and ctx.user.role not in STAFF:
+        raise HTTPException(403, "仅教师可批量登记学生材料")
+    if args.file_ids is None and args.purpose != "portfolio":
+        raise HTTPException(422, "请指定本次投递的 file_ids")
+    if args.file_ids and len(set(args.file_ids)) != len(args.file_ids):
         raise HTTPException(422, "请去除重复的 file_id")
     # Serialize selection creation with concurrent uploads and duplicate starts.
     ctx.session.execute(
@@ -175,14 +197,33 @@ def _start(ctx: Context, args: StartIntake) -> dict[str, object]:
         .values(updated_at=instant())
     )
     upload = upload_for(ctx.session, ctx.user, args.upload_id)
-    found = ctx.session.scalars(
-        select(IntakeFile.id).where(
-            IntakeFile.upload_id == upload.id, IntakeFile.id.in_(args.file_ids)
-        )
+    files = select(IntakeFile.id, IntakeFile.media_type).where(
+        IntakeFile.upload_id == upload.id
+    )
+    if args.file_ids:
+        files = files.where(IntakeFile.id.in_(args.file_ids))
+    found = ctx.session.execute(
+        files.order_by(IntakeFile.created_at, IntakeFile.id)
     ).all()
-    if len(found) != len(args.file_ids):
+    if args.file_ids and len(found) != len(args.file_ids):
         raise HTTPException(404, "原件不存在或不属于本次收件")
-    selection = json.dumps([args.purpose, sorted(args.file_ids)]).encode()
+    if not found:
+        raise HTTPException(422, "请先上传材料")
+    file_ids = args.file_ids or [row.id for row in found]
+    purpose = args.purpose
+    if (
+        purpose == "auto"
+        and ctx.user.role in STAFF
+        and (
+            ctx.user.role == "teacher"
+            or len(file_ids) > MAX_FILES
+            or any(row.media_type not in (CSV, XLSX) for row in found)
+        )
+    ):
+        purpose = "portfolio"
+    if purpose != "portfolio" and len(file_ids) > MAX_FILES:
+        raise HTTPException(413, f"该类任务每批最多 {MAX_FILES} 份材料")
+    selection = json.dumps([purpose, sorted(file_ids)]).encode()
     digest = hashlib.sha256(selection).hexdigest()
     job = ctx.session.scalar(
         select(IntakeJob).where(
@@ -191,34 +232,39 @@ def _start(ctx: Context, args: StartIntake) -> dict[str, object]:
         )
     )
     if job is not None:
-        return _summary(_visible_job(ctx, job.id))
+        return summary(visible_job(ctx, job.id))
     job = IntakeJob(
         id=str(uuid4()),
         upload_id=upload.id,
         owner_id=ctx.user.id,
         owner_role=ctx.user.role,
         scope_ids=sorted(current_scope(ctx.session, ctx.user)),
-        purpose=args.purpose,
-        file_ids=args.file_ids,
+        purpose=purpose,
+        file_ids=file_ids,
         selection_digest=digest,
     )
     ctx.session.add(job)
     ctx.session.flush()
-    return _summary(job)
+    return summary(job)
 
 
-def _visible_job(ctx: Context, job_id: str) -> IntakeJob:
+def visible_job(ctx: Context, job_id: str) -> IntakeJob:
     job = ctx.session.get(IntakeJob, job_id, populate_existing=True)
     if (
         job is None
         or not authorized(ctx.user, job.owner_id, job.owner_role)
-        or not set(job.scope_ids).issubset(current_scope(ctx.session, ctx.user))
+        or not covers_scope(
+            ctx.session,
+            ctx.user.id,
+            current_scope(ctx.session, ctx.user),
+            job.scope_ids,
+        )
     ):
         raise HTTPException(404, "任务不存在或无权访问")
     return job
 
 
-def _summary(job: IntakeJob) -> dict[str, object]:
+def summary(job: IntakeJob) -> dict[str, object]:
     next_action = {
         "queued": "get_job",
         "running": "get_job",
@@ -227,6 +273,8 @@ def _summary(job: IntakeJob) -> dict[str, object]:
         "failed": "retry_items",
         "done": "get_receipt",
     }.get(job.status)
+    if job.purpose == "portfolio" and job.status in ("done", "needs_input", "partial"):
+        next_action = "preview_import"
     return {
         "job_id": job.id,
         "upload_id": job.upload_id,
@@ -241,13 +289,17 @@ def _summary(job: IntakeJob) -> dict[str, object]:
     }
 
 
-def _list_jobs(ctx: Context, args: ListJobs) -> dict[str, object]:
+def list_jobs(
+    ctx: Context, args: ListJobs, *, purpose: Purpose | None = None
+) -> dict[str, object]:
     if not authorized(ctx.user, ctx.user.id, ctx.user.role):
         raise HTTPException(403, "无材料收件权限")
     scope = current_scope(ctx.session, ctx.user)
     query = select(IntakeJob).where(
         IntakeJob.owner_id == ctx.user.id, IntakeJob.owner_role == ctx.user.role
     )
+    if purpose:
+        query = query.where(IntakeJob.purpose == purpose)
     if args.status is not None:
         query = query.where(IntakeJob.status == args.status)
     rows = ctx.session.scalars(
@@ -259,12 +311,12 @@ def _list_jobs(ctx: Context, args: ListJobs) -> dict[str, object]:
     skipped = 0
     try:
         for row in rows:
-            if not set(row.scope_ids).issubset(scope):
+            if not covers_scope(ctx.session, ctx.user.id, scope, row.scope_ids):
                 continue
             if skipped < args.offset:
                 skipped += 1
                 continue
-            results.append(_summary(row))
+            results.append(summary(row))
             if len(results) > args.limit:
                 break
     finally:
@@ -298,7 +350,7 @@ def _item(row: IntakeItem | IntakeReceipt) -> dict[str, object]:
 
 
 def _job(ctx: Context, args: JobRef) -> dict[str, object]:
-    job = _visible_job(ctx, args.job_id)
+    job = visible_job(ctx, args.job_id)
     query = select(IntakeItem).where(IntakeItem.job_id == job.id)
     if isinstance(args, JobItems) and args.status is not None:
         query = query.where(IntakeItem.status == args.status)
@@ -313,7 +365,7 @@ def _job(ctx: Context, args: JobRef) -> dict[str, object]:
         )
     )
     return {
-        **_summary(job),
+        **summary(job),
         "file_ids": job.file_ids,
         "counts": dict(counts),
         "items": [_item(row) for row in rows[: args.limit]],
@@ -321,8 +373,8 @@ def _job(ctx: Context, args: JobRef) -> dict[str, object]:
     }
 
 
-def _write_job(ctx: Context, job_id: str, expected: int | None) -> IntakeJob:
-    job = _visible_job(ctx, job_id)
+def write_job(ctx: Context, job_id: str, expected: int | None) -> IntakeJob:
+    job = visible_job(ctx, job_id)
     if expected is not None and expected != job.version:
         raise HTTPException(409, f"任务已更新，请用 get_job 读取版本 {job.version}")
     changed = ctx.session.scalar(
@@ -344,11 +396,13 @@ def _enqueue(job: IntakeJob) -> dict[str, object]:
     job.status = "queued"
     job.attempts = 0
     job.processed_files = 0
-    return _summary(job)
+    return summary(job)
 
 
 def _resolve_item(ctx: Context, args: ResolveItem) -> dict[str, object]:
-    job = _write_job(ctx, args.job_id, args.expected_version)
+    job = write_job(ctx, args.job_id, args.expected_version)
+    if job.purpose == "portfolio":
+        raise HTTPException(409, "请用 resolve_conflicts 核对学生及材料归属")
     if job.status != "needs_input" or job.purpose == "preview":
         raise HTTPException(409, "当前任务无法补件")
     item = ctx.session.get(IntakeItem, (job.id, args.key))
@@ -360,7 +414,7 @@ def _resolve_item(ctx: Context, args: ResolveItem) -> dict[str, object]:
 
 
 def _retry(ctx: Context, args: RetryItems) -> dict[str, object]:
-    job = _write_job(ctx, args.job_id, args.expected_version)
+    job = write_job(ctx, args.job_id, args.expected_version)
     if job.status not in ("partial", "failed", "needs_input"):
         raise HTTPException(409, "当前任务无法重试")
     failed = set(
@@ -378,7 +432,16 @@ def _retry(ctx: Context, args: RetryItems) -> dict[str, object]:
 
 
 def _cancel(ctx: Context, args: JobWrite) -> dict[str, object]:
-    job = _write_job(ctx, args.job_id, args.expected_version)
+    job = write_job(ctx, args.job_id, args.expected_version)
+    if job.purpose == "portfolio" and ctx.session.scalar(
+        select(IntakeItem.key)
+        .where(
+            IntakeItem.job_id == job.id,
+            IntakeItem.data["action"].as_string() == "applied",
+        )
+        .limit(1)
+    ):
+        raise HTTPException(409, "已有材料登记，请先用 rollback_import 撤销")
     if job.status not in ("queued", "running", "needs_input"):
         raise HTTPException(409, "任务已结束")
     job.status = "cancelled"
@@ -387,7 +450,7 @@ def _cancel(ctx: Context, args: JobWrite) -> dict[str, object]:
     job.resolution_answer = None
     job.resolution_key = None
     job.retry_keys = []
-    return _summary(job)
+    return summary(job)
 
 
 def _receipt(ctx: Context, args: ReceiptRef) -> dict[str, object]:
@@ -399,11 +462,11 @@ def _receipt(ctx: Context, args: ReceiptRef) -> dict[str, object]:
             or args.key not in (None, row.key)
         ):
             raise HTTPException(404, "回执不存在或无权访问")
-        job = _visible_job(ctx, row.job_id)
+        job = visible_job(ctx, row.job_id)
         return {"job_id": job.id, "actor_id": job.owner_id, **_item(row)}
     if not args.job_id:
         raise HTTPException(422, "请提供 job_id 或 receipt_id")
-    job = _visible_job(ctx, args.job_id)
+    job = visible_job(ctx, args.job_id)
     query = select(IntakeReceipt).where(IntakeReceipt.job_id == job.id)
     if args.key:
         query = query.where(IntakeReceipt.key == args.key)
@@ -413,7 +476,7 @@ def _receipt(ctx: Context, args: ReceiptRef) -> dict[str, object]:
         .limit(args.limit + 1)
     ).all()
     return {
-        **_summary(job),
+        **summary(job),
         "actor_id": job.owner_id,
         "items": [_item(row) for row in rows[: args.limit]],
         "next_offset": args.offset + args.limit if len(rows) > args.limit else None,
@@ -508,7 +571,7 @@ TOOLS: tuple[Tool, ...] = (
     ),
     tool(
         "start_intake",
-        "冻结本批 file_ids 并排队处理。preview 仅预览，返回 job_id 后用 get_job 查看。",
+        "教师批量登记论文、简历、报告、成绩等用 purpose=portfolio，可省略 file_ids 选择全部已上传文件，完成后用 preview_import 核对。student_records 导入名单，paper 供学生创建论文草稿。其他用途须列出 file_ids。",
         INTAKE_ROLES,
         StartIntake,
         _start,
@@ -519,7 +582,7 @@ TOOLS: tuple[Tool, ...] = (
         "按时间倒序找回本人跨会话材料任务，可按状态筛选。",
         INTAKE_ROLES,
         ListJobs,
-        _list_jobs,
+        list_jobs,
     ),
     tool(
         "get_job",

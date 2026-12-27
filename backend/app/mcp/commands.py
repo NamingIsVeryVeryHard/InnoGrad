@@ -14,6 +14,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..db import Audit, Base, Idempotency, now, uid
+from ..intake.jobs import visible_job
 from ..teacher_agent.query_runs import query_scope
 from .contracts import ALL, Arguments, Context, Tool, tool
 from .grants import scope_version
@@ -184,6 +185,13 @@ def execute(ctx: Context, spec: Tool, arguments: dict[str, object]) -> object:
             raise HTTPException(409, "同一幂等键对应的参数已经改变")
         if prior.response.get("scope") != scope:
             raise HTTPException(403, "权限范围已变化，请重新查询")
+        job_id = args.get("job_id")
+        if isinstance(job_id, str) and spec.name in {
+            "apply_import",
+            "resolve_conflicts",
+            "rollback_import",
+        }:
+            visible_job(ctx, job_id)
         return prior.response["data"]
     output = (
         _prepare(ctx, spec, args, scope) if spec.confirm else spec.execute(ctx, args)

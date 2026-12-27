@@ -1,6 +1,8 @@
 """Read one bounded, verified original without an open database session."""
 
 import csv
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
@@ -34,7 +36,7 @@ def _spreadsheet(stream: BinaryIO, original: Original) -> list[AttachmentText]:
     blocks: list[AttachmentText] = []
     text_size = 0
 
-    def record(values: tuple[object, ...] | list[str], position: str) -> None:
+    def record(values: Sequence[object], position: str) -> None:
         nonlocal text_size
         if len(values) > MAX_COLUMNS or len(blocks) >= MAX_ROWS:
             raise ValueError("表格超出处理上限")
@@ -76,9 +78,22 @@ def _spreadsheet(stream: BinaryIO, original: Original) -> list[AttachmentText]:
         for sheet in workbook.worksheets:
             if (sheet.max_row or 0) > MAX_ROWS or (sheet.max_column or 0) > MAX_COLUMNS:
                 raise ValueError("工作表过大")
-            for number, values in enumerate(sheet.iter_rows(values_only=True), 1):
+            if sheet.sheet_state != "visible":
+                continue
+            for number, cells in enumerate(sheet.iter_rows(), 1):
                 if number > MAX_ROWS:
                     raise ValueError("工作表行数过多")
+                values: list[object] = []
+                for cell in cells:
+                    value = cell.value
+                    pattern = cell.number_format or ""
+                    if (
+                        type(value) is int
+                        and value >= 0
+                        and re.fullmatch(r"0{1,100}", pattern)
+                    ):
+                        value = str(value).zfill(len(pattern))
+                    values.append(value)
                 record(values, f"{sheet.title}!{number}")
     finally:
         workbook.close()

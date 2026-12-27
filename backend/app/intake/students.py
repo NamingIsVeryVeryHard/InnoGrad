@@ -335,6 +335,30 @@ def get_student(ctx: Context, args: StudentLocator) -> dict[str, object]:
     return {**student.view(), "evidence": student_evidence(ctx.session, student.id)}
 
 
+def matching_students(
+    ctx: Context, numbers: set[str], names: set[str]
+) -> list[Student]:
+    if current_role(ctx) not in STAFF:
+        raise HTTPException(403, "仅教师可匹配批量材料")
+    records = _records().where(
+        _visible_record(ctx),
+        or_(
+            StudentRecord.student_number.in_(numbers),
+            func.coalesce(User.name, StudentRecord.name).in_(names),
+        ),
+    )
+    legacy = _legacy().where(
+        _visible_legacy(ctx),
+        or_(
+            func.coalesce(StudentProfile.number, User.username).in_(numbers),
+            User.name.in_(names),
+        ),
+    )
+    matches = [Student(*row) for row in ctx.session.execute(records)]
+    matches.extend(Student(None, *row) for row in ctx.session.execute(legacy))
+    return matches
+
+
 def visible_students(ctx: Context, args: ListStudentRecords) -> list[Student]:
     if current_role(ctx) not in STAFF | STUDENT:
         raise HTTPException(403, "无权访问学生档案")
@@ -504,6 +528,13 @@ def _materialize(session: Session, student: Student) -> Student:
     if row is None or row.student_number != student.number:
         raise HTTPException(409, "旧账号与现有学生档案的学号冲突")
     return Student(row, account, student.profile)
+
+
+def materialize_student(ctx: Context, student: Student) -> Student:
+    """Give an account already in the caller's current scope a durable record ID."""
+    if current_role(ctx) not in STAFF:
+        raise HTTPException(403, "无权登记学生档案")
+    return _materialize(ctx.session, student)
 
 
 def backfill_student_records(

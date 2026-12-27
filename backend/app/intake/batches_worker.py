@@ -25,6 +25,7 @@ from .batches import (
     IntakeReceipt,
     IntakeUpload,
     authorized,
+    covers_scope,
     current_scope,
     instant,
 )
@@ -158,14 +159,14 @@ def _fenced(session: Session, claim: Claim) -> tuple[IntakeJob, User] | None:
         or upload is None
         or upload.owner_id != job.owner_id
         or upload.owner_role != job.owner_role
-        or not set(job.scope_ids).union(upload.scope_ids).issubset(scope)
+        or not covers_scope(session, user.id, scope, job.scope_ids + upload.scope_ids)
     ):
         _finish(job, "cancelled")
         session.add(
             Audit(actor_id=job.owner_id, action="intake.revoked", object_id=job.id)
         )
         return None
-    if len(scope) > len(job.scope_ids):
+    if scope != set(job.scope_ids):
         job.scope_ids = sorted(scope)
     return job, user
 
@@ -281,12 +282,14 @@ def _references(outcome: Outcome, sources: list[str]) -> list[str]:
     return selected or sources
 
 
-def _record(
+def record_outcome(
     session: Session,
     job: IntakeJob,
     outcome: Outcome,
     sources: list[str],
     prior: IntakeItem | None = None,
+    *,
+    receipt_version: int | None = None,
 ) -> IntakeReceipt:
     receipt_id = str(uuid4())
     now = instant()
@@ -305,7 +308,7 @@ def _record(
         id=receipt_id,
         job_id=job.id,
         key=outcome.key,
-        version=job.version + 1,
+        version=receipt_version if receipt_version is not None else job.version + 1,
         status=outcome.status,
         summary=outcome.summary,
         data=outcome.data,
@@ -333,7 +336,7 @@ def _resolve(
             outcome = Outcome(item.key, outcome.status, outcome.summary, outcome.data)
     else:
         outcome = Outcome(item.key, "needs_input", "请核对原件后重新补充", item.data)
-    _record(context.session, job, outcome, item.source_ids, item)
+    record_outcome(context.session, job, outcome, item.source_ids, item)
 
 
 def _resolved_case_ids(outcome: Outcome) -> list[str]:
@@ -387,7 +390,7 @@ def _process(
         refs = _references(
             outcome, job.file_ids if outcome.key in parse_keys else sources
         )
-        receipt = _record(session, job, outcome, refs, previous)
+        receipt = record_outcome(session, job, outcome, refs, previous)
         if job.purpose in ("auto", "student_records"):
             for case_id in _resolved_case_ids(outcome):
                 resolved.setdefault(case_id, receipt)
@@ -448,7 +451,9 @@ def _sync_resolved_cases(
         if not isinstance(case_id, str) or case_id not in resolved:
             continue
         if job.id not in changed:
-            if not set(job.scope_ids).union(upload.scope_ids).issubset(scope):
+            if not covers_scope(
+                session, job.owner_id, scope, job.scope_ids + upload.scope_ids
+            ):
                 continue
             job.scope_ids = snapshot
             upload.scope_ids = snapshot
@@ -464,7 +469,7 @@ def _sync_resolved_cases(
             if isinstance(value, str) and value:
                 data[field] = value
         result = Outcome(item.key, "done", "已通过后续名单自动补全材料归属", data)
-        _record(session, job, result, item.source_ids, item)
+        record_outcome(session, job, result, item.source_ids, item)
 
     if not changed:
         return
@@ -499,10 +504,10 @@ def _complete(
     if owner is None or not authorized(owner, job.owner_id, job.owner_role):
         raise HTTPException(403, "任务权限已变更")
     scope = current_scope(session, owner)
-    if not set(job.scope_ids).issubset(scope):
+    if not covers_scope(session, owner.id, scope, job.scope_ids):
         raise HTTPException(403, "任务范围已变更")
     # A roster import can establish new supervision relationships in this transaction.
-    if len(scope) > len(job.scope_ids):
+    if scope != set(job.scope_ids):
         job.scope_ids = sorted(scope)
         upload = session.get_one(IntakeUpload, job.upload_id)
         upload.scope_ids = sorted(scope.union(upload.scope_ids))
@@ -522,7 +527,10 @@ def _complete(
     )
     if current is None:
         raise _LostLease
-    _finish(job, _aggregate(states))
+    status = _aggregate(states)
+    if job.purpose == "portfolio" and status == "done" and "done" not in states:
+        status = "applied"
+    _finish(job, status)
     session.add(
         Audit(
             actor_id=job.owner_id,
@@ -542,7 +550,7 @@ def _failure(session: Session, claim: Claim, detail: str) -> None:
         item = session.get(IntakeItem, (job.id, job.resolution_key))
         if item is None:
             raise ValueError("补件目标不存在")
-        _record(
+        record_outcome(
             session,
             job,
             Outcome(item.key, "needs_input", detail, item.data),
@@ -553,7 +561,7 @@ def _failure(session: Session, claim: Claim, detail: str) -> None:
         for key in job.retry_keys:
             item = session.get(IntakeItem, (job.id, key))
             if item is not None:
-                _record(
+                record_outcome(
                     session,
                     job,
                     Outcome(key, "failed", detail, item.data),
@@ -561,7 +569,7 @@ def _failure(session: Session, claim: Claim, detail: str) -> None:
                     item,
                 )
     else:
-        _record(
+        record_outcome(
             session,
             job,
             Outcome("process", "failed", detail, {"stage": "process"}),

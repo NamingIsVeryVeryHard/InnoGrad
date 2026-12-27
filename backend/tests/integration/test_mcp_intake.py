@@ -723,6 +723,8 @@ def test_workbook_analysis_preserves_sheet_and_leading_zeroes(intake: Intake) ->
     sheet = book.create_sheet("学生")
     sheet.append(["学号", "姓名"])
     sheet.append(["0012", "李同学"])
+    sheet.append([13, "赵同学"])
+    sheet["A3"].number_format = "0000"
     book.save(content)
     book.close()
     upload_id = intake.call("prepare_upload")["upload_id"]
@@ -738,6 +740,8 @@ def test_workbook_analysis_preserves_sheet_and_leading_zeroes(intake: Intake) ->
     assert intake.run()
     evidence = intake.call("get_evidence", file_id=file_id, paragraph_id="学生!2")
     assert ROWS.validate_python(evidence["blocks"])[0]["text"] == "0012,李同学"
+    formatted = intake.call("get_evidence", file_id=file_id, paragraph_id="学生!3")
+    assert ROWS.validate_python(formatted["blocks"])[0]["text"] == "0013,赵同学"
 
 
 def test_concurrent_duplicate_uploads_and_starts_share_one_original_and_job(

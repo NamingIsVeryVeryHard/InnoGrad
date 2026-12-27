@@ -1,4 +1,4 @@
-"""Role-filtered catalog shared by remote agents and the first-party workspace."""
+"""Role-filtered MCP tool catalog."""
 
 from copy import deepcopy
 from functools import cache
@@ -6,7 +6,7 @@ from typing import cast
 
 from fastapi import HTTPException
 
-from ..intake import jobs, papers, students
+from ..intake import jobs, papers, portfolio_tools, students
 from . import business, commands, grants, teachers
 from .contracts import ALL, Context, Empty, Tool, tool
 
@@ -27,6 +27,7 @@ def _registry() -> dict[str, Tool]:
         commands.STATUS,
         *grants.TOOLS,
         *jobs.TOOLS,
+        *portfolio_tools.TOOLS,
         *students.TOOLS,
         *papers.TOOLS,
         *teachers.TOOLS,

@@ -33,11 +33,13 @@ from ..mcp.contracts import Arguments, Context
 from .batches import (
     MAX_FILE_SIZE,
     MAX_FILES,
+    MAX_PORTFOLIO_FILES,
     MAX_UPLOAD_SIZE,
     IntakeDownload,
     IntakeFile,
     IntakeUpload,
     authorized,
+    covers_scope,
     current_scope,
     instant,
 )
@@ -72,7 +74,9 @@ def upload_for(session: Session, user: User, upload_id: str) -> IntakeUpload:
     if (
         upload is None
         or not authorized(user, upload.owner_id, upload.owner_role)
-        or not set(upload.scope_ids).issubset(current_scope(session, user))
+        or not covers_scope(
+            session, user.id, current_scope(session, user), upload.scope_ids
+        )
     ):
         raise HTTPException(404, "收件不存在或无权访问")
     return upload
@@ -411,8 +415,9 @@ def _persist_upload(
             func.count(IntakeFile.id), func.coalesce(func.sum(IntakeFile.size), 0)
         ).where(IntakeFile.upload_id == upload_id)
     ).one()
-    if count >= MAX_FILES or total + staged.size > MAX_UPLOAD_SIZE:
-        raise HTTPException(413, "本次收件最多 30 份、合计 200 MiB")
+    limit = MAX_FILES if user.role == "student" else MAX_PORTFOLIO_FILES
+    if count >= limit or total + staged.size > MAX_UPLOAD_SIZE:
+        raise HTTPException(413, f"本次收件最多 {limit} 份、合计 200 MiB")
     file_id = str(uuid4())
     row = IntakeFile(
         id=file_id,

@@ -1,5 +1,6 @@
 """Persistent state and authorization for intake batches."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -20,11 +21,12 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from ..db import Base, Supervision, User
 from ..mcp.contracts import STAFF, STUDENT, Context
 
-Purpose = Literal["auto", "student_records", "paper", "preview"]
+Purpose = Literal["auto", "student_records", "paper", "preview", "portfolio"]
 ItemStatus = Literal["done", "skipped", "needs_input", "failed"]
 IntakeId = Annotated[str, Field(min_length=1, max_length=36)]
 INTAKE_ROLES = STAFF | STUDENT
 MAX_FILES = 30
+MAX_PORTFOLIO_FILES = 100
 MAX_FILE_SIZE = 50 * 1024 * 1024
 MAX_UPLOAD_SIZE = 200 * 1024 * 1024
 
@@ -34,10 +36,12 @@ def instant() -> str:
 
 
 def current_scope(session: Session, user: User) -> set[str]:
+    from .students import StudentRecord, StudentRecordSupervision
+
     if user.role not in STAFF:
         return set()
     now = instant()
-    return set(
+    scope = set(
         session.scalars(
             select(Supervision.student_id)
             .join(User, User.id == Supervision.student_id)
@@ -50,6 +54,54 @@ def current_scope(session: Session, user: User) -> set[str]:
             )
         )
     )
+    unbound = session.scalars(
+        select(StudentRecordSupervision.student_id)
+        .join(StudentRecord, StudentRecord.id == StudentRecordSupervision.student_id)
+        .where(
+            StudentRecord.user_id.is_(None),
+            StudentRecordSupervision.teacher_id == user.id,
+            StudentRecordSupervision.valid_from <= now,
+            StudentRecordSupervision.valid_to.is_(None)
+            | (StudentRecordSupervision.valid_to > now),
+        )
+    )
+    scope.update("record:" + ident for ident in unbound)
+    return scope
+
+
+def covers_scope(
+    session: Session, owner_id: str, current: set[str], required: Iterable[str]
+) -> bool:
+    missing = set(required) - current
+    if not missing:
+        return True
+    if any(not key.startswith("record:") for key in missing):
+        return False
+
+    from .portfolio_db import PortfolioProfileEffect
+    from .students import StudentRecord
+
+    # Binding changes the scope identifier. Undo can remove a new, untouched
+    # record that was in the snapshot of a different batch by this same owner.
+    ids = {key.removeprefix("record:") for key in missing}
+    accounts = session.execute(
+        select(StudentRecord.id, StudentRecord.user_id).where(StudentRecord.id.in_(ids))
+    )
+    for record_id, account_id in accounts:
+        if account_id is None or account_id not in current:
+            return False
+        ids.remove(record_id)
+    if ids:
+        removed = session.scalars(
+            select(PortfolioProfileEffect.student_id).where(
+                PortfolioProfileEffect.student_id.in_(ids),
+                PortfolioProfileEffect.actor_id == owner_id,
+                PortfolioProfileEffect.created.is_(True),
+                PortfolioProfileEffect.reverted_at.is_not(None),
+            )
+        )
+        ids.difference_update(removed)
+    return not ids
 
 
 def authorized(user: User | None, owner_id: str, owner_role: str) -> bool:
