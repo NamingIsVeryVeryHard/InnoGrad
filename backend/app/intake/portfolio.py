@@ -61,7 +61,10 @@ def outcome(item: Proposal) -> Outcome:
 def plan(ctx: Context, items: list[Proposal]) -> list[Proposal]:
     seen: set[tuple[str, str]] = set()
     active: list[Proposal] = []
-    for item in items:
+    # Reload order can change when timestamps tie. Keep the original correction
+    # ahead of its duplicate, and never replace an already registered copy.
+    priority = {"applied": 0, "duplicate": 2}
+    for item in sorted(items, key=lambda row: priority.get(row.action, 1)):
         if item.action in ("skip", "rolled_back"):
             continue
         if item.action != "applied":

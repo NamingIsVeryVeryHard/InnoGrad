@@ -10,6 +10,7 @@ from sqlalchemy import (
     Text,
     Integer,
     ForeignKey,
+    Float,
     Index,
     text,
     UniqueConstraint,
@@ -491,9 +492,24 @@ class AgentPreference(Base):
     preferences: Mapped[dict] = mapped_column(JSON)
 
 
+class TurnGrant(Base):
+    __tablename__ = "turn_grant"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("query_conversation.id"), unique=True)
+    run_key: Mapped[str] = mapped_column(String(100))
+    owner: Mapped[str] = mapped_column(String(36))
+    expires_at: Mapped[float] = mapped_column(Float)
+    accepting: Mapped[bool]
+    payload: Mapped[dict[str, object]] = mapped_column(JSON)
+
+
 class AgentRun(Base):
     __tablename__ = "agent_run"
-    __table_args__ = (Index("ix_agent_run_owner_updated", "user_id", "updated_at"),)
+    __table_args__ = (
+        Index("ix_agent_run_owner_updated", "user_id", "updated_at"),
+        Index("ix_agent_run_waiting", "status", "lease_until", "updated_at"),
+    )
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
     conversation_id: Mapped[str] = mapped_column(ForeignKey("query_conversation.id"), primary_key=True)
@@ -503,9 +519,15 @@ class AgentRun(Base):
     status: Mapped[str] = mapped_column(String(20))
     owner: Mapped[str] = mapped_column(String(36))
     lease_until: Mapped[str | None] = mapped_column(String(40), index=True)
+    queued_session: Mapped[str | None] = mapped_column(String(36), unique=True, index=True)
+    queue_deadline: Mapped[str | None] = mapped_column(String(40))
+    recovery_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    request: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
+    steering: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    preview: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
     revision: Mapped[int] = mapped_column(Integer)
     __mapper_args__ = {"version_id_col": revision}
-    events: Mapped[list[dict]] = mapped_column(JSON)
+    events: Mapped[list[dict[str, str | int]]] = mapped_column(JSON)
     updated_at: Mapped[str] = mapped_column(String(40), default=now)
 
 

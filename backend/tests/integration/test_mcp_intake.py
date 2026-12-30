@@ -517,11 +517,30 @@ def test_preview_and_processing_errors_rollback_domain_writes(intake: Intake) ->
     )
 
 
+def test_parser_failure_tracks_attempt_without_logging_material(
+    intake: Intake, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    job_id, file_id = intake.start()
+    caplog.set_level("INFO", logger="app.intake.batches_worker")
+
+    def broken(_root: Path, _original: Original) -> Material:
+        raise TypeError("private document text")
+
+    monkeypatch.setattr("app.intake.batches_worker.parse_original", broken)
+    assert intake.run()
+    assert intake.call("get_job", job_id=job_id)["status"] == "failed"
+    assert f"job_id={job_id} attempt=1 outcome=failed" in caplog.text
+    assert file_id in caplog.text and "TypeError" in caplog.text
+    assert "private document text" not in caplog.text
+
+
 def test_worker_reclaims_expired_lease_without_committing_late_results(
     intake: Intake,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     job_id, _ = intake.start()
+    caplog.set_level("INFO", logger="app.intake.batches_worker")
     runs: list[str] = []
 
     def process(
@@ -544,6 +563,8 @@ def test_worker_reclaims_expired_lease_without_committing_late_results(
     monkeypatch.setattr("app.intake.batches_worker.parse_original", interrupted)
     assert intake.run(process)
     assert runs == ["alice"]
+    assert f"job_id={job_id} attempt=1 outcome=claim_lost" in caplog.text
+    assert f"job_id={job_id} attempt=2 outcome=done" in caplog.text
     assert intake.call("get_job", job_id=job_id)["status"] == "done"
     with intake.factory() as session:
         job = session.get_one(IntakeJob, job_id)

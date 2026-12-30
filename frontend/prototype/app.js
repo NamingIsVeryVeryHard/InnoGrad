@@ -1,3 +1,4 @@
+import { openIntake } from "./intake.js";
 import {
   checkText as reviewText,
   evidencePlace,
@@ -1419,10 +1420,11 @@ function studentsView() {
     heading(
       "学生管理",
       "学生主档、导师关系与研究方向，汇聚到同一份成长记录。",
-      role === "manager"
-        ? btn("导入名单", "import", false, "download") +
+      btn("批量登记材料", "intake") +
+        (role === "manager"
+          ? btn("导入名单", "import", false, "download") +
             btn("新增学生", "new-student", true, "plus")
-        : "",
+          : ""),
     ) +
     `<section class="card" style="margin-bottom:20px"><div class="toolbar"><input id="list-query" aria-label="搜索学生" placeholder="搜索姓名、学号或专业" value="${esc(query)}">${btn("查询", "search-list", true, "search")}</div></section><div class="student-grid">${ss.map((s) => `<section class="card"><div class="profile-head"><span class="avatar">${esc(s.name.replace(/（模拟）$/, "").slice(-2))}</span><div><h2>${esc(s.name)}</h2><small>${esc(s.number)} · ${esc(s.year)}${s.degree && s.degree !== "未标注" ? " · " + esc(s.degree) : ""}</small></div></div><div class="profile-body"><p>${esc(s.major)} <span class="badge gray">${esc(s.stage)}</span></p><p class="muted" style="margin-top:12px">研究方向 · ${esc(s.direction)}<br>指导教师 · ${esc(s.teacher)}</p><div class="task-bottom"><small>${records().filter((r) => r.student === s.id && r.effective).length} 份已归档材料</small><div class="actions">${role === "manager" ? btn("编辑资料", "profile:" + s.id) : ""}<button class="linkbtn" data-action="student:${s.id}">查看学生档案 →</button></div></div></div></section>`).join("")}</div>` +
     (ss.length ? "" : empty("未找到学生"))
@@ -3742,6 +3744,7 @@ async function exportData(type) {
 }
 async function action(raw) {
   const [a, arg, extra] = raw.split(":");
+  if (a === "intake") return openIntake({ api, modal, esc, id, refresh });
   if (a === "assessment-results")
     return showAssessmentResults(arg, assessmentContext());
   if (a.startsWith("growth-") || a === "warning" || a === "warning-method") {

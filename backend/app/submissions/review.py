@@ -424,7 +424,11 @@ def invoke_model(
             "first_author_verified 表示系统已在唯一原件上逐名核对完整署名，顺序一致，表单所指作者在第一位。"
             "该项由系统记录，无需重复判断作者顺序和第一作者身份。仍须独立核对贡献及其余事实。"
         )
-    instruction += "面向师生用中文说明核对结果。原文行号只写在证据中，说明和建议中请勿使用行号、内部编号或字段名。"
+    instruction += (
+        "面向师生用中文简述核对结果，例如题名与原件一致。"
+        "原文及行号只写在证据中。说明和建议中请勿使用引号、行号、内部编号或字段名。"
+        "证据原文中的英文双引号必须按 JSON 规则转义。"
+    )
     form = cast(Mapping[str, object], payload.get("form", {}))
     published_paper = (
         payload.get("kind") == "paper" and form.get("publication_status") == "published"

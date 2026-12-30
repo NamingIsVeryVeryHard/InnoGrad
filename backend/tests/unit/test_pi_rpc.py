@@ -185,7 +185,7 @@ def test_requires_private_grant_directory(runtime, tmp_path):
 
 @pytest.mark.parametrize('outcome', ['queued', 'failed', 'started', 'undelivered', None])
 def test_only_acknowledged_and_delivered_steering_counts(runtime, outcome):
-    control = TurnControl((1, 2), 'scope', 'question', MagicMock())
+    control = TurnControl(("user", "session", "key"), "scope", "question", MagicMock(claimed=None, steering=[]))
     control.start()
     control.update('steer', 'follow')
     if outcome == 'queued':
@@ -211,7 +211,7 @@ def test_rejects_fallback_and_truncated_output(runtime, scenario):
 
 
 def test_stop_terminates_blocked_agent_and_revokes_grant(runtime, tmp_path):
-    control = TurnControl((1, 2), 'scope', 'question', MagicMock())
+    control = TurnControl(("user", "session", "key"), "scope", "question", MagicMock(claimed=None, steering=[]))
     timer = Timer(0.3, control.cancelled.set)
     timer.start()
     try:

@@ -6,7 +6,9 @@ import logging
 import os
 import secrets
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from threading import Event, Thread
 from typing import Any, cast
 
 import httpx
@@ -133,7 +135,7 @@ def _fail_expired_jobs(session: Session) -> None:
             update(AIJob)
             .where(
                 AIJob.status == "running",
-                AIJob.lease_until < now(),
+                AIJob.lease_until <= now(),
                 AIJob.attempts >= annual.MAX_ATTEMPTS,
             )
             .values(
@@ -254,9 +256,10 @@ def run_ai(factory, root=None, processor=None):
     """One attempt outside DB transaction. Expired leases recover, fenced writes reject late workers."""
     root = root or os.getenv("FILE_ROOT", "runtime/files")
     with factory.begin() as session:
+        _fail_expired_jobs(cast(Session, session))
         candidate = or_(
             AIJob.status == "queued",
-            and_(AIJob.status == "running", AIJob.lease_until < now()),
+            and_(AIJob.status == "running", AIJob.lease_until <= now()),
         )
         candidates = cast(Session, session).scalars(
             select(AIJob)
@@ -275,7 +278,6 @@ def run_ai(factory, root=None, processor=None):
         )
         candidates.close()
         if not job:
-            _fail_expired_jobs(cast(Session, session))
             return False
         pack = cast(dict[str, Any], job.input_pack)
         config = cast(dict[str, Any], job.config)
@@ -342,7 +344,7 @@ def run_ai(factory, root=None, processor=None):
                     AIJob.id == ident,
                     AIJob.status == "running",
                     AIJob.execution_token == token,
-                    AIJob.lease_until >= now(),
+                    AIJob.lease_until > now(),
                 )
                 .values(result=dict(partial))
             )
@@ -411,7 +413,7 @@ def run_ai(factory, root=None, processor=None):
                     AIJob.id == ident,
                     AIJob.status == "running",
                     AIJob.execution_token == token,
-                    AIJob.lease_until >= now(),
+                    AIJob.lease_until > now(),
                 )
                 .values(
                     **values,
@@ -470,21 +472,39 @@ def run_intake(factory: sessionmaker[Session]) -> bool:
     return run_one(factory, os.getenv("FILE_ROOT", "runtime/files"), process, resolve)
 
 
-def _poll_intake(factory: sessionmaker[Session], once: bool) -> int:
+def _poll(name: str, handler: Callable[[], int], once: bool) -> int:
     try:
-        return int(run_intake(factory))
-    except SQLAlchemyError as exc:
-        logging.getLogger(__name__).error(
-            "Intake database error: %s", type(exc).__name__
+        return handler()
+    except Exception as exc:
+        logging.getLogger(__name__).exception(
+            "queue=%s processing failed error=%s",
+            name,
+            type(exc).__name__,
+            exc_info=False,
         )
         if once:
             raise SystemExit(1) from None
         return 0
 
 
-def main() -> None:
-    from threading import Thread
+def _consume(name: str, handler: Callable[[], int], stop: Event) -> None:
+    # Each consumer claims work only when free, so no lease waits in memory.
+    while not stop.is_set():
+        if not _poll(name, handler, False):
+            stop.wait(1)
 
+
+def _heartbeat(factory: sessionmaker[Session]) -> None:
+    try:
+        with factory.begin() as session:
+            session.merge(WorkerHeartbeat(id="main", last_seen=now()))
+    except SQLAlchemyError as exc:
+        logging.getLogger(__name__).error(
+            "Worker heartbeat failed: %s", type(exc).__name__
+        )
+
+
+def main() -> None:
     from .model_client.settings import load_model_settings
     from .submissions.attachment_analysis import run_analysis
 
@@ -494,69 +514,54 @@ def main() -> None:
     parser.add_argument("--intake-only", action="store_true")
     args = parser.parse_args()
     _, factory = connect()
-    logging.getLogger("app.review_trace").setLevel(logging.INFO)
+    for module in (
+        "app.review_trace",
+        "app.submissions.attachment_analysis",
+        "app.intake.batches_worker",
+    ):
+        logging.getLogger(module).setLevel(logging.INFO)
     logging.basicConfig(format="%(message)s")
+    handlers: dict[str, Callable[[], int]] = {
+        "outbox": lambda: drain(factory),
+        "exports": lambda: process_exports(factory),
+        "ai": lambda: 1 if run_ai(factory) else 0,
+        "intake": lambda: run_intake(factory),
+        "attachment": lambda: run_analysis(factory),
+    }
+    stop = Event()
     if args.intake_only:
-        while True:
-            count = _poll_intake(factory, args.once)
-            if args.once:
-                print(f"Processed {count} intake jobs")
-                return
-            if not count:
-                time.sleep(1)
-
-    def heartbeat() -> None:
-        while True:
-            try:
-                with factory.begin() as session:
-                    session.merge(WorkerHeartbeat(id="main", last_seen=now()))
-            except SQLAlchemyError as exc:
-                logging.getLogger(__name__).error(
-                    "Worker heartbeat failed: %s", type(exc).__name__
-                )
-            if args.once:
-                return
-            time.sleep(5)
-
-    if not args.once:
-        Thread(target=heartbeat, name="worker-heartbeat", daemon=True).start()
-    # Claim each model job only when its turn starts. Waiting in a local queue
-    # would consume its lease while the previous Pi/DSH call was still running.
-    while True:
-        processed = 0
-        for name, handler in [
-            ("outbox", drain),
-            ("exports", process_exports),
-            ("ai", run_ai),
-        ]:
-            try:
-                processed += int(handler(factory))
-            except Exception as exc:
-                logging.getLogger(__name__).exception(
-                    "%s processing failed; durable job retained: %s",
-                    name,
-                    type(exc).__name__,
-                    exc_info=False,
-                )
-                if args.once:
-                    raise SystemExit(1) from None
-        processed += _poll_intake(factory, args.once)
-        try:
-            processed += int(run_analysis(factory))
-        except Exception as exc:
-            logging.getLogger(__name__).exception(
-                "Draft attachment analysis failed: %s",
-                type(exc).__name__,
-                exc_info=False,
-            )
-            if args.once:
-                raise SystemExit(1) from None
         if args.once:
-            heartbeat()
-            print(f"Processed {processed} jobs/events")
-            return
-        if not processed:
-            time.sleep(1)
+            count = int(_poll("intake", handlers["intake"], True))
+            print(f"Processed {count} intake jobs")
+        else:
+            _consume("intake", handlers["intake"], stop)
+        return
+    if args.once:
+        processed = sum(
+            _poll(name, handler, True) for name, handler in handlers.items()
+        )
+        _heartbeat(factory)
+        print(f"Processed {processed} jobs/events")
+        return
+
+    consumers: list[Thread] = []
+    try:
+        for name, handler in handlers.items():
+            thread = Thread(
+                target=_consume,
+                args=(name, handler, stop),
+                name=f"worker-{name}",
+                daemon=True,
+            )
+            thread.start()
+            consumers.append(thread)
+        while True:
+            _heartbeat(factory)
+            time.sleep(5)
+    finally:
+        stop.set()
+        for thread in consumers:
+            thread.join(timeout=1)
 
 
 if __name__ == "__main__":

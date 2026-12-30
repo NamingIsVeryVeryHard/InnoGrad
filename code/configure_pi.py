@@ -29,7 +29,7 @@ def configure(path: Path, default_pi: Path) -> None:
     if not pi or not shutil.which("node"):
         raise ValueError("请先安装 Node 和 Pi，或检查 PI_BIN")
     callback = config.get("TEACHER_AGENT_MCP_URL") or (
-        "http://127.0.0.1:8000/api/v1/teacher-agent/mcp"
+        "http://127.0.0.1:8000/mcp"
     )
     validate_endpoint_url(callback)
     updates = {

@@ -1,13 +1,15 @@
-"""One isolated DSH sdk-minimal process and ACP session per request."""
+"""DSH sdk-minimal with a freshly authorized ACP session per request."""
 
 import json
 import os
 import re
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .acp import run_acp
+from .channel import Workspace
 from .contracts import (
     PlannerConfigError,
     PlannerInvalidOutputError,
@@ -17,17 +19,26 @@ from .contracts import (
     TurnControl,
     VerifyReceipts,
 )
-from .transport import Turn, _object, _reject_constant, _require, _text, validate_config
+from .transport import (
+    Turn,
+    _object,
+    _reject_constant,
+    _require,
+    _text,
+    json_array,
+    validate_config,
+)
 
 _PREFIX = "mcp__teacher__"
 
 
-def _content(block):
-    _require(_object(block).get("type") == "text")
+def _content(value: object) -> str:
+    block = _object(value)
+    _require(block.get("type") == "text")
     return _text(block.get("text"))
 
 
-class _DshTurn(Turn):
+class DshTurn(Turn):
     streaming = False
 
     def preview(self, data: dict[str, object]) -> None:
@@ -45,10 +56,10 @@ class _DshTurn(Turn):
             self.control.begin_message()
 
     @staticmethod
-    def matches_model(target, model):
+    def matches_model(target: str, model: str) -> bool:
         return json.loads(target) == ["innograd", model]
 
-    def update(self, event):
+    def update(self, event: dict[str, object]) -> None:
         kind = event.get("sessionUpdate")
         if kind == "usage_update":
             return
@@ -79,9 +90,11 @@ class _DshTurn(Turn):
         _require(call_id in self.pending and event.get("status") in ("completed", "failed"))
         name, _ = self.pending[call_id]
         _require(event.get("title", _PREFIX + name) == _PREFIX + name)
-        blocks = event.get("content")
-        _require(isinstance(blocks, list) and len(blocks) == 1 and _object(blocks[0]).get("type") == "content")
-        text = _content(blocks[0].get("content"))
+        blocks = json_array(event.get("content"))
+        _require(len(blocks) == 1)
+        block = _object(blocks[0])
+        _require(block.get("type") == "content")
+        text = _content(block.get("content"))
         failed = event["status"] == "failed"
         details = json.loads(text.removeprefix("Error: ") if failed else text, parse_constant=_reject_constant)
         self.finish_tool(call_id, failed, {"details": details})
@@ -89,6 +102,7 @@ class _DshTurn(Turn):
 
 def run_dsh(
     *, base_url: str, model: str, api_key: str, system_prompt: str, prompt: str, timeout_seconds: float,
+    workspace: Workspace | None = None,
     dsh_bin: str, api: str, mcp_url: str | None = None, token: str | None = None,
     control: TurnControl | None = None, budget: ToolBudget | None = None,
     verify_receipts: VerifyReceipts | None = None, registry: ToolRegistry | None = None,
@@ -96,8 +110,8 @@ def run_dsh(
 ) -> str:
     validate_config(api, base_url, model, api_key, system_prompt, timeout_seconds,
                     mcp_url, token, budget, verify_receipts, registry)
-    turn = _DshTurn(budget, control, registry)
-    servers = []
+    turn = DshTurn(budget, control, registry)
+    servers: list[dict[str, object]] = []
     if budget is not None:
         servers.append({"name": "teacher", "type": "http", "url": mcp_url,
                         "headers": [{"name": "Authorization", "value": f"Bearer {token}"}]})
@@ -110,11 +124,11 @@ def run_dsh(
     binary = shutil.which(dsh_bin)
     if not binary:
         raise PlannerConfigError("找不到 DSH 可执行文件")
-    command = [os.path.abspath(binary), "sdk-minimal", "--patch", Path(__file__).with_suffix(".yml")]
-    with TemporaryDirectory(prefix="innograd-dsh-") as directory:
+    command: list[str | Path] = [os.path.abspath(binary), "sdk-minimal", "--patch", Path(__file__).with_suffix(".yml")]
+    with (nullcontext(str(workspace.home)) if workspace else TemporaryDirectory(prefix="innograd-dsh-")) as directory:
         home = os.path.realpath(directory)
         env = {
-            "PATH": os.environ.get("PATH", os.defpath), "HOME": home, "DSH_HOME": str(session_dir or f"{home}/dsh"),
+            "PATH": str(Path(shutil.which("node") or binary).absolute().parent), "HOME": home, "DSH_HOME": str(session_dir or f"{home}/dsh"),
             "TMPDIR": home, "NODE_OPTIONS": "--max-old-space-size=512", "NO_COLOR": "1",
             "INNOGRAD_URL": base_url, "INNOGRAD_MODEL": model, "INNOGRAD_API": api,
             "INNOGRAD_KEY": api_key, "DSH_SYSTEM_PROMPT": system_prompt,
@@ -123,4 +137,4 @@ def run_dsh(
             env["INNOGRAD_PREVIEW"] = "1"
         cwd = session_dir.parent / "work" if session_dir else home
         return run_acp(command, env, cwd, model, servers, prompt, turn,
-                       timeout_seconds, verify_receipts, session_id=session_id)
+                       timeout_seconds, verify_receipts, session_id=session_id, workspace=workspace)

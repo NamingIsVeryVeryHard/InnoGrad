@@ -128,7 +128,7 @@ class _NoStore:
 
 async def domain_error(_request: Request, error: TeacherAgentError):
     headers = {}
-    if error.status_code == 503:
+    if error.status_code in (429, 503):
         delay = error.retry_after_seconds
         headers["Retry-After"] = str(5 if delay is None else delay)
     return JSONResponse(
@@ -308,6 +308,31 @@ async def submit_turn(
     submit = partial(engine.submit_turn, current, conversation_id, body, idempotency_key=idempotency_key)
     if body.input.mode != "natural_language":
         response = await run_in_threadpool(submit)
+    elif os.getenv("HARNESS_RUNNER") == "1":
+        execution_timeout = 2 * int(os.getenv("TEACHER_AGENT_TIMEOUT_SECONDS", "120"))
+        queued = partial(engine.queued_turn, current, conversation_id, body, idempotency_key=idempotency_key)
+        response = await run_in_threadpool(queued, enqueue=True)
+        key = current.user_id, conversation_id, idempotency_key
+        loop = asyncio.get_running_loop()
+        started = None
+        delay = 0.03
+        while response is None:
+            if await request.is_disconnected():
+                raise HTTPException(499, "客户端已断开")
+            await asyncio.sleep(delay)
+            state = await run_in_threadpool(runs.pending, engine.sessions, key)
+            if state is None:
+                response = await run_in_threadpool(queued, enqueue=False)
+            elif state == "queued":
+                started = None
+                delay = min(0.5, delay * 2)
+            else:
+                if started is None:
+                    started = loop.time()
+                elapsed = loop.time() - started
+                if elapsed >= execution_timeout:
+                    raise PlannerUnavailableError("任务仍在处理中，可在会话中查看进度", retry_after_seconds=1)
+                delay = 0.03 if elapsed < 1 else min(0.5, delay * 2)
     else:
         if request.app.state.turn_admission is None:
             request.app.state.turn_admission = _TurnAdmission()
@@ -372,7 +397,7 @@ def _events(
         events = [snapshot(row, i) for i, event in enumerate(journal, 1) if event["seq"] > after]
     if row.status in ("waiting", "running") and journal[-1]["seq"] >= after:
         get_preview = cast(Callable[[tuple[str, str, str], str], _Preview | None], engine.active_turns.preview)
-        preview = get_preview(identity, row.owner)
+        preview = cast(_Preview | None, row.preview) if row.request else get_preview(identity, row.owner)
         if preview is not None:
             if not events:
                 events.append(snapshot(row, len(journal)))

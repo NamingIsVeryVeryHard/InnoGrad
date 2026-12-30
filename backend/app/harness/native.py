@@ -1,17 +1,31 @@
 import json
 import os
+import stat
 from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Self
 from uuid import UUID
 
 from ..model_client.settings import RuntimeSettings
+from .channel import Workspace, checkout, release
 from .contracts import PlannerInvalidOutputError
 
-
 MAX_LOG = 64 * 1024 * 1024
+
+
+def _private_directory(folder: Path, *, restored_root: bool = False) -> None:
+    folder.mkdir(mode=0o700, parents=restored_root, exist_ok=True)
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError("unsafe session directory")
+    if info.st_mode & 0o077:
+        # Older restores created the intermediate .agent-sessions under private files/ with the default umask.
+        parent = folder.parent.lstat()
+        if (not restored_root or folder.name != ".agent-sessions" or not stat.S_ISDIR(parent.st_mode)
+                or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+            raise ValueError("unsafe session permissions")
+        folder.chmod(0o700)
 
 
 def _digest(*values):
@@ -101,26 +115,30 @@ class NativeSession:
     ) -> None:
         self.bucket = _bucket(root, role, owner, conversation, scope)
         self.prior: dict[str, object] | None = prior
-        self.tmp: TemporaryDirectory[str] | None = None
+        self.workspace: Workspace | None = None
+        self.published = False
         self.previous_id: str | None = None
         self.marker: dict[str, object] | None = None
         self.mode: str = ""
         self.provider: str = ""
 
     def __enter__(self) -> Self:
-        self.tmp = None
-        self.previous_id = None
-        self.marker = None
+        self.reset()
         return self
 
     def reset(self) -> None:
-        if self.tmp:
-            self.tmp.cleanup()
-        self.tmp = None
+        if self.workspace:
+            self.workspace.close()
+        self.workspace = None
+        self.published = False
         self.previous_id = None
         self.marker = None
 
     def __exit__(self, *exc: object) -> None:
+        if (not exc[0] and self.published and self.marker and not self.marker.get("invalid")
+                and self.workspace and self.workspace.engine):
+            release(self.bucket, self.marker, self.workspace)
+            self.workspace = None
         self.reset()
 
     def same_authority(self, runtime: RuntimeSettings) -> bool:
@@ -136,16 +154,11 @@ class NativeSession:
         self.mode = runtime.mode
         self.provider = _identity(runtime)
         try:
-            if self.bucket.parent.is_symlink():
-                raise ValueError("unsafe session root")
-            self.bucket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.bucket.mkdir(mode=0o700, exist_ok=True)
-            work = self.bucket / "work"
-            if self.bucket.is_symlink() or work.is_symlink() or self.bucket.stat().st_mode & 0o077:
-                raise ValueError("unsafe session directory")
-            work.mkdir(mode=0o700, exist_ok=True)
-            self.tmp = TemporaryDirectory(dir=self.bucket)
-            self.directory = Path(self.tmp.name)
+            _private_directory(self.bucket.parent, restored_root=True)
+            _private_directory(self.bucket)
+            _private_directory(self.bucket / "work")
+            self.workspace = checkout(self.bucket, self.prior if self.matches(runtime) else None)
+            self.directory = Path(self.workspace.tmp.name)
             if self.matches(runtime):
                 self._restore()
             return self.directory
@@ -167,12 +180,14 @@ class NativeSession:
             if not project or Path(project).name != project or project == "..":
                 raise ValueError("invalid project")
             path = self.directory / "sessions" / project / str(UUID(str(marker["id"]))) / "session.v4.jsonl"
-            path.parent.mkdir(parents=True)
-        path.write_bytes(data)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.open("xb") as restored:
+            os.fchmod(restored.fileno(), 0o600)
+            restored.write(data)
         self.previous_id = str(marker["id"])
 
     def capture(self, text: str, question: str | None = None) -> dict[str, object] | None:
-        if not self.tmp:
+        if not self.workspace:
             return None
         try:
             pattern = "session.jsonl" if self.mode == "pi" else "sessions/*/*/session.v4.jsonl"
@@ -219,7 +234,7 @@ class NativeSession:
             raise PlannerInvalidOutputError("原生会话与本轮回答不一致，未保存本轮记录") from exc
 
     def resume_draft(self, runtime: RuntimeSettings) -> tuple[Path, str]:
-        if not self.tmp or not self.marker or self.provider != _identity(runtime):
+        if not self.workspace or not self.marker or self.provider != _identity(runtime):
             raise PlannerInvalidOutputError("当前会话没有可重试的回答")
         return self.directory, str(self.marker["id"])
 
@@ -230,3 +245,4 @@ class NativeSession:
                 raise PlannerInvalidOutputError("原生会话标识重复")
             self.path.chmod(0o600)
             os.replace(self.path, target)
+            self.published = True

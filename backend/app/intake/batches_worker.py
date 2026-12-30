@@ -44,7 +44,7 @@ class Claim:
     token: str
     file_ids: list[str]
     resolving: bool
-    exhausted: bool
+    attempt: int
 
 
 def _deadline() -> str:
@@ -120,7 +120,7 @@ def _claim(session: Session) -> Claim | None:
         token,
         selected,
         job.resolution_key is not None,
-        job.attempts > MAX_ATTEMPTS,
+        job.attempts,
     )
 
 
@@ -247,9 +247,14 @@ def _parse(
                 type(exc).__name__,
             )
             material = None
-        except Exception:
+        except Exception as exc:
             logger.exception(
-                "Intake parser error job=%s file=%s", claim.job_id, file_id
+                "intake job_id=%s attempt=%s file_id=%s error=%s",
+                claim.job_id,
+                claim.attempt,
+                file_id,
+                type(exc).__name__,
+                exc_info=False,
             )
             material = None
         if material is None:
@@ -541,10 +546,10 @@ def _complete(
     )
 
 
-def _failure(session: Session, claim: Claim, detail: str) -> None:
+def _failure(session: Session, claim: Claim, detail: str) -> str:
     locked = _fenced(session, claim)
     if locked is None:
-        return
+        return "claim_lost"
     job, _ = locked
     if job.resolution_key is not None:
         item = session.get(IntakeItem, (job.id, job.resolution_key))
@@ -576,6 +581,43 @@ def _failure(session: Session, claim: Claim, detail: str) -> None:
             claim.file_ids,
         )
     _complete(session, job, claim)
+    return job.status
+
+
+def _execute(
+    factory: sessionmaker[Session],
+    root: Path,
+    claim: Claim,
+    process: Processor,
+    resolve: Resolver,
+) -> str:
+    if claim.attempt > MAX_ATTEMPTS:
+        with factory.begin() as session:
+            return _failure(session, claim, "任务多次中断，请核对原件并重试")
+    parsed = _parse(factory, root, claim)
+    if parsed is None:
+        return "claim_lost"
+    materials, failures = parsed
+    with factory.begin() as session:
+        locked = _fenced(session, claim)
+        if locked is None:
+            return "claim_lost"
+        job, user = locked
+        context = IntakeContext(
+            session,
+            user,
+            root,
+            "",
+            purpose=job.purpose,
+            retry_keys=tuple(job.retry_keys),
+        )
+        resolved = None
+        if claim.resolving:
+            _resolve(context, job, resolve, not failures)
+        else:
+            resolved = _process(context, job, process, materials, failures)
+        _complete(session, job, claim, resolved)
+        return job.status
 
 
 def run_one(
@@ -589,42 +631,28 @@ def run_one(
         claim = _claim(session)
     if claim is None:
         return False
-    if claim.exhausted:
-        with factory.begin() as session:
-            _failure(session, claim, "任务多次中断，请核对原件并重试")
-        return True
+    logger.info(
+        "intake job_id=%s attempt=%s outcome=running", claim.job_id, claim.attempt
+    )
     try:
-        parsed = _parse(factory, Path(root), claim)
-        if parsed is None:
-            return True
-        materials, failures = parsed
-        with factory.begin() as session:
-            locked = _fenced(session, claim)
-            if locked is None:
-                return True
-            job, user = locked
-            context = IntakeContext(
-                session,
-                user,
-                Path(root),
-                "",
-                purpose=job.purpose,
-                retry_keys=tuple(job.retry_keys),
-            )
-            resolved = None
-            if claim.resolving:
-                _resolve(context, job, resolve, not failures)
-            else:
-                resolved = _process(context, job, process, materials, failures)
-            _complete(session, job, claim, resolved)
+        outcome = _execute(factory, Path(root), claim, process, resolve)
     except _LostLease:
-        return True
+        outcome = "lease_lost"
     except Exception as exc:
         detail = "材料处理失败，请稍后重试"
         if isinstance(exc, HTTPException) and exc.status_code in (409, 422):
             detail = exc.detail
         else:
-            logger.exception("Intake processing failed job=%s", claim.job_id)
+            logger.exception(
+                "intake job_id=%s attempt=%s error=%s",
+                claim.job_id,
+                claim.attempt,
+                type(exc).__name__,
+                exc_info=False,
+            )
         with factory.begin() as session:
-            _failure(session, claim, detail)
+            outcome = _failure(session, claim, detail)
+    logger.info(
+        "intake job_id=%s attempt=%s outcome=%s", claim.job_id, claim.attempt, outcome
+    )
     return True

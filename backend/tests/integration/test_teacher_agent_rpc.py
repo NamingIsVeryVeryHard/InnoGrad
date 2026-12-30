@@ -261,7 +261,8 @@ def test_rpc_controls_are_bound_to_teacher_conversation_and_turn(rpc: Rpc, actio
         assert ask(teacher, other, "other", "你好").status_code == 200
         first, second, third = [e for e in map(json.loads, log.read_text().splitlines()) if e['command'] == 'prompt']
         assert [event["resumed"] for event in (first, second, third)] == [False, True, False]
-        assert len({event["pid"] for event in (first, second, third)}) == 3
+        assert first["pid"] == second["pid"]
+        assert second["pid"] != third["pid"]
         assert len({event["grant"] for event in (first, second, third)}) == 3
 
 

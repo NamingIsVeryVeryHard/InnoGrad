@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..db import AttachmentAnalysis, File, Submission, User
@@ -797,7 +797,10 @@ def run_analysis(
     lease = (instant + timedelta(minutes=10)).isoformat()
     available = or_(
         AttachmentAnalysis.status == "queued",
-        AttachmentAnalysis.lease_until < instant.isoformat(),
+        and_(
+            AttachmentAnalysis.status == "running",
+            AttachmentAnalysis.lease_until <= instant.isoformat(),
+        ),
     )
     with factory.begin() as session:
         file_id = session.scalar(
@@ -827,6 +830,8 @@ def run_analysis(
             "media_type": file.media_type,
         }
 
+    logger = logging.getLogger(__name__)
+    logger.info("attachment file_id=%s lease=%s outcome=running", file_id, lease)
     blocks: list[AttachmentText] = []
     candidates: list[dict[str, object]] = []
     error = None
@@ -837,26 +842,37 @@ def run_analysis(
         else:
             candidates = attachment_candidates(kind, blocks, student, use_agent)
     except Exception as exc:
-        logging.getLogger(__name__).exception(
-            "Could not parse attachment %s: %s",
+        logger.exception(
+            "attachment file_id=%s lease=%s error=%s",
             file_id,
+            lease,
             type(exc).__name__,
             exc_info=False,
         )
         error = "无法读取附件，请检查文件是否完整或加密后重新上传。"
+    status = "failed" if error else "ready"
     with factory.begin() as session:
-        session.execute(
+        completed = session.scalar(
             update(AttachmentAnalysis)
             .where(
                 AttachmentAnalysis.file_id == file_id,
+                AttachmentAnalysis.status == "running",
                 AttachmentAnalysis.lease_until == lease,
+                AttachmentAnalysis.lease_until > datetime.now(UTC).isoformat(),
             )
             .values(
-                status="failed" if error else "ready",
+                status=status,
                 lease_until=None,
                 blocks=[block.model_dump() for block in blocks],
                 candidates=candidates,
                 error=error,
             )
+            .returning(AttachmentAnalysis.file_id)
         )
+    logger.info(
+        "attachment file_id=%s lease=%s outcome=%s",
+        file_id,
+        lease,
+        status if completed else "lease_lost",
+    )
     return True

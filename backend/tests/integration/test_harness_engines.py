@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 ROOT = Path(__file__).resolve().parents[3]
 METRIC = '<a2ui>\nroot = Metric("r1", "paper_record_count")\n</a2ui>'
-REVIEW = {"automatic_approval": False, "checks": []}
+REVIEW: dict[str, object] = {"automatic_approval": False, "checks": []}
 REPAIR_QUESTION = "查询 REPAIR_TURN"
 REJECTED_REPLY = 'INVALID_ANSWER\n<a2ui>\nroot = Metric("r99", "paper_record_count")\n</a2ui>'
 CORRECTED_REPLY = f"CORRECTED_REPLY\n{METRIC}"
@@ -351,6 +351,7 @@ def check_teacher(calls: list[ModelCall]) -> None:
         assert restored.turns[1].messages == ordinary_messages[1]
         questions.append("恢复后继续查询")
         submit(6)
+        assert not (home / "restored/files/.agent-sessions").stat().st_mode & 0o077
         restored_context = str(calls[-2]["messages"])
         assert "继续查询博士论文" in restored_context
 
