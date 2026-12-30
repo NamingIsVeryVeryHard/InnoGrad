@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import Submission, Supervision
 from app.intake import dispatch, jobs
+from app.intake.batches import IntakeItem
 from app.intake.storage import CSV, DOCX
 from app.intake.students import StudentRecordSupervision
 from app.seed_scenarios import docx_bytes
@@ -29,7 +30,7 @@ def _write(client: Client, name: str, **args: object) -> dict[str, object]:
     return _call(client, name, idempotency_key=str(uuid4()), **args)
 
 
-def _start(
+def start_import(
     app: FastAPI, client: Client, *files: tuple[str, bytes, str], auto: bool = False
 ) -> str:
     ticket = _write(client, "prepare_upload")
@@ -48,7 +49,7 @@ def _start(
     return str(job["job_id"])
 
 
-def _document(heading: str, **fields: str) -> tuple[str, bytes, str]:
+def portfolio_document(heading: str, **fields: str) -> tuple[str, bytes, str]:
     return f"{uuid4()}.docx", docx_bytes(heading, fields), DOCX
 
 
@@ -57,13 +58,13 @@ def test_teacher_coauthors_register_without_submission_and_undo(
 ) -> None:
     app, clients, _ = app_env
     teacher = clients["teacher"]
-    paper = _document(
+    paper = portfolio_document(
         "学术论文",
         题名="合著测试",
         作者="演示学生一、演示学生二",
         DOI="10.1234/innograd.coauthors",
     )
-    job_id = _start(app, teacher, paper, auto=True)
+    job_id = start_import(app, teacher, paper, auto=True)
     view = _call(teacher, "preview_import", job_id=job_id, summary_only=True)
     assert view["counts"] == {"review": 1}
     (conflict,) = ROWS.validate_python(view["conflicts"])
@@ -159,11 +160,13 @@ def test_manager_new_students_mixed_sources_and_agent_evidence(app_env: AppEnv) 
     app, clients, _ = app_env
     manager = clients["manager"]
     roster = ("group.csv", "学号,姓名\nA01,同名甲\nA02,同名甲\n".encode(), CSV)
-    resume = _document(
+    resume = portfolio_document(
         "个人简历", 姓名="同名甲", 技能="Python", 实习经历="统计实验数据"
     )
-    progress = _document("中期报告", 姓名="同名甲", 学号="A02", 已完成工作="完成实验")
-    job_id = _start(
+    progress = portfolio_document(
+        "中期报告", 姓名="同名甲", 学号="A02", 已完成工作="完成实验"
+    )
+    job_id = start_import(
         app, manager, progress, roster, resume, ("copy.docx", resume[1], DOCX)
     )
     view = _call(manager, "preview_import", job_id=job_id, summary_only=True)
@@ -176,6 +179,17 @@ def test_manager_new_students_mixed_sources_and_agent_evidence(app_env: AppEnv) 
         == 404
     )
     correction = {"key": pending["key"], "student_numbers": ["A01"]}
+    # A reloaded batch can list the duplicate before the item being corrected.
+    factory: sessionmaker[Session] = app.state.sessions
+    with factory.begin() as session:
+        session.execute(
+            update(IntakeItem)
+            .where(
+                IntakeItem.job_id == job_id,
+                IntakeItem.data["action"].as_string() == "duplicate",
+            )
+            .values(created_at="2000-01-01T00:00:00+00:00")
+        )
     response = _call(
         manager,
         "resolve_conflicts",
@@ -236,7 +250,7 @@ def test_mixed_import_fills_only_unambiguous_blank_profile_fields(
     app, clients, _ = app_env
     manager = clients["manager"]
     roster = ("group.csv", "学号,姓名,专业\nA03,样本丙,计算机\n".encode(), CSV)
-    resume = _document(
+    resume = portfolio_document(
         "个人简历",
         姓名="样本丙",
         学号="A03",
@@ -245,7 +259,7 @@ def test_mixed_import_fills_only_unambiguous_blank_profile_fields(
         研究方向="数据管理",
         年级="2026",
     )
-    progress = _document(
+    progress = portfolio_document(
         "中期报告",
         姓名="样本丙",
         学号="A03",
@@ -253,7 +267,7 @@ def test_mixed_import_fills_only_unambiguous_blank_profile_fields(
         培养阶段="中期",
         年级="2025",
     )
-    job_id = _start(app, manager, resume, roster, progress, auto=True)
+    job_id = start_import(app, manager, resume, roster, progress, auto=True)
     preview = _call(manager, "preview_import", job_id=job_id)
     pending = ROWS.validate_python(preview["items"])
     assert {
@@ -285,7 +299,7 @@ def test_undo_is_local_and_replay_rechecks_supervision(app_env: AppEnv) -> None:
 
     def register(number: str) -> tuple[str, object, object]:
         file = ("group.csv", f"学号,姓名\n{number},样本甲\n".encode(), CSV)
-        job_id = _start(app, manager, file)
+        job_id = start_import(app, manager, file)
         version = _call(manager, "preview_import", job_id=job_id)["version"]
         result = _call(
             manager,
@@ -322,10 +336,10 @@ def test_undo_is_local_and_replay_rechecks_supervision(app_env: AppEnv) -> None:
 def test_student_scope_revoked_after_preview(app_env: AppEnv) -> None:
     app, clients, ids = app_env
     teacher = clients["teacher"]
-    job_id = _start(
+    job_id = start_import(
         app,
         teacher,
-        _document("个人简历", 学号="student1", 姓名="演示学生一", 技能="Java"),
+        portfolio_document("个人简历", 学号="student1", 姓名="演示学生一", 技能="Java"),
     )
     preview = _call(teacher, "preview_import", job_id=job_id)
     assert preview["counts"] == {"create": 1}

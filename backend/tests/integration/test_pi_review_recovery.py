@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from threading import Event
 from typing import cast
 from unittest.mock import Mock, patch
 
@@ -16,6 +17,7 @@ from app.assessments.annual import DIMENSIONS
 from app.db import AIJob, Submission
 from app.harness.contracts import PlannerUnavailableError
 from app.seed_scenarios import docx_bytes
+from app.submissions.attachment_analysis import run_analysis
 
 SECRET = "private-synthetic-model-data"
 ANSWER = json.dumps(
@@ -140,6 +142,37 @@ def test_pi_assessment_repairs_citations_in_the_worker(
     assert result["mode"] == "pi" and result["repaired"]
     assert result["citation_index"]["B0001"]["page_number"] == 2
     assert result["evidence"][0]["quote"] == text
+
+
+def test_expired_assessment_cannot_publish_progress_or_score(
+    app_env: AppEnv, pi_assessment: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    task = make_task(app_env, "midterm")
+    _, receipt, _ = submit(app_env, task, "midterm")
+    job_id = receipt["ai_job_id"]
+    client = app_env[1]["teacher"]
+    endpoint = f"/api/v1/ai-jobs/{job_id}"
+    caplog.set_level("INFO", logger="app.review_trace")
+
+    def late_score(*_args: object, **_kwargs: object) -> dict[str, object]:
+        expire(app_env, job_id)
+        return {"automatic_approval": False, "checks": [], "total": 99}
+
+    with patch("app.worker.analyze", side_effect=late_score):
+        assert attempt(app_env)
+    job = client.get(endpoint).raise_for_status().json()
+    assert job["status"] == "running" and "total" not in job["result"]
+    assert job["result"]["progress"]["stage"] == "parsing"
+    assert job_id in caplog.text and '"outcome": "lease_lost"' in caplog.text
+    with patch(
+        "app.worker.analyze",
+        return_value={"automatic_approval": False, "checks": [], "total": 42},
+    ):
+        assert attempt(app_env)
+    job = client.get(endpoint).raise_for_status().json()
+    assert job["status"] == "succeeded" and job["attempts"] == 2
+    assert job["result"]["total"] == 42
+    assert not attempt(app_env)
 
 
 def test_pi_assessment_service_error_keeps_teacher_review_available(
@@ -338,32 +371,80 @@ def test_unverified_source_blocks_student_action(
     assert '"code": "evidence"' in caplog.text
 
 
-def test_live_worker_runs_both_queues_in_one_loop(app_env: AppEnv) -> None:
-    from threading import current_thread
+def test_live_worker_isolates_slow_review_and_recovers_intake(
+    app_env: AppEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, clients, _ = app_env
+    _, file_id = upload_document(app_env, "paper.docx", docx_bytes("标题", {}))
+    reviewing = Event()
+    release = Event()
+    analyzed = Event()
+    recovered = Event()
+    failed = Event()
 
-    callers: list[str] = []
-
-    def consume(_factory: object) -> bool:
-        callers.append(current_thread().name)
+    def slow_review(_factory: object) -> bool:
+        reviewing.set()
+        release.wait(10)
         return False
+
+    def draft(factory: sessionmaker[Session]) -> bool:
+        if reviewing.wait(5) and run_analysis(factory, app.state.file_root):
+            analyzed.set()
+        return False
+
+    def intake(_factory: object) -> bool:
+        if not failed.is_set():
+            failed.set()
+            raise RuntimeError(SECRET)
+        recovered.set()
+        return False
+
+    def check_progress(_seconds: float) -> None:
+        try:
+            assert analyzed.wait(5)
+            assert recovered.wait(5)
+            response = clients["student1"].get(f"/api/v1/files/{file_id}/analysis")
+            assert response.json()["status"] == "ready"
+        finally:
+            release.set()
+        raise KeyboardInterrupt
 
     with (
         patch("sys.argv", ["worker"]),
-        patch("app.worker.connect", return_value=(None, app_env[0].state.sessions)),
-        patch("threading.Thread") as background,
-        patch("app.worker.run_ai", side_effect=consume) as review,
-        patch(
-            "app.submissions.attachment_analysis.run_analysis", side_effect=consume
-        ) as draft,
-        patch("app.worker.time.sleep", side_effect=KeyboardInterrupt),
+        patch("app.worker.connect", return_value=(None, app.state.sessions)),
+        patch("app.worker.run_ai", side_effect=slow_review) as review,
+        patch("app.worker.run_intake", side_effect=intake),
+        patch("app.submissions.attachment_analysis.run_analysis", side_effect=draft),
+        patch("app.worker.time") as clock,
         pytest.raises(KeyboardInterrupt),
     ):
+        clock.sleep.side_effect = check_progress
         worker.main()
-    assert background.call_count == 1
-    assert background.call_args.kwargs["name"] == "worker-heartbeat"
     review.assert_called_once()
-    draft.assert_called_once()
-    assert callers == [current_thread().name] * 2
+    assert "RuntimeError" in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("intake_only", [False, True])
+def test_once_counts_one_attempt_per_queue(
+    app_env: AppEnv, intake_only: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["worker", "--once"]
+    if intake_only:
+        args.append("--intake-only")
+    with (
+        patch("sys.argv", args),
+        patch("app.worker.connect", return_value=(None, app_env[0].state.sessions)),
+        patch("app.worker.run_ai", return_value=True) as review,
+        patch("app.worker.run_intake", return_value=True) as intake,
+        patch(
+            "app.submissions.attachment_analysis.run_analysis", return_value=True
+        ) as draft,
+    ):
+        worker.main()
+    intake.assert_called_once()
+    assert review.call_count == draft.call_count == int(not intake_only)
+    expected = "1 intake jobs" if intake_only else "3 jobs/events"
+    assert f"Processed {expected}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("conflict", [True, False])

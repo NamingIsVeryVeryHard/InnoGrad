@@ -4,12 +4,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, TypedDict, Unpack, cast
+from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack, cast
 
 from pydantic import BaseModel, ValidationError
 
 from ..model_client.settings import RuntimeSettings
 from ..review_trace import stage
+from .channel import Workspace
 from .contracts import (
     PlannerUnavailableError,
     TeacherAgentError,
@@ -42,6 +43,7 @@ class Provider:
 
 
 class _RunParams(TypedDict):
+    workspace: NotRequired[Workspace | None]
     base_url: str
     model: str
     api_key: str
@@ -89,6 +91,8 @@ def run_agent(runtime: RuntimeSettings, *, system_prompt: str, prompt: str, time
     if session is not None:
         if session.marker is not None:
             directory, prior_id = session.resume_draft(runtime)
+            if session.workspace:
+                session.workspace.stop()
         elif access is None:
             raise ValueError("审核与回答修正不能读取教师会话")
         else:
@@ -103,6 +107,7 @@ def run_agent(runtime: RuntimeSettings, *, system_prompt: str, prompt: str, time
         mcp_url=access.mcp_url if access else None, budget=access.budget if access else None,
         registry=access.registry if access else None,
         verify_receipts=access.verify_receipts if access else None,
+        workspace=session.workspace if session and access else None,
         **({"review_skill": True} if review_skill and runtime.mode == "pi" else {}),
     )
 

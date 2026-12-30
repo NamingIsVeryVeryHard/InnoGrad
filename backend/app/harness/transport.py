@@ -2,13 +2,15 @@ import json
 import math
 import os
 import select
-import signal
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
-from typing import cast
+from hashlib import sha256
+from pathlib import Path
+from typing import Never, cast
 
+from .channel import LocalProcess, Workspace
 from .contracts import (
     PlannerConfigError,
     PlannerInvalidOutputError,
@@ -23,18 +25,23 @@ _INVALID = "代理返回了无效的执行事件"
 _MAX_OUTPUT = 8 * 1024 * 1024
 
 
-def _require(valid):
+def _require(valid: object) -> None:
     if not valid:
         raise PlannerInvalidOutputError(_INVALID)
 
 
-def _reject_constant(_):
+def _reject_constant(_: str) -> Never:
     raise ValueError("不允许非有限数值")
 
 
-def _object(value):
+def _object(value: object) -> dict[str, object]:
     _require(isinstance(value, dict))
-    return value
+    return cast(dict[str, object], value)
+
+
+def json_array(value: object) -> list[object]:
+    _require(isinstance(value, list))
+    return cast(list[object], value)
 
 
 def _text(value: object) -> str:
@@ -68,8 +75,8 @@ class Turn:
         self.runs: set[str] = set()
         self.receipts: list[dict[str, object]] = []
         self.retries = 0
-        self.message_id = None
-        self.parts = []
+        self.message_id: str | None = None
+        self.parts: list[str] = []
 
     def start_tool(self, call_id: str, name: str, arguments: dict[str, object]) -> None:
         if self.budget is None or name not in self.names:
@@ -103,7 +110,8 @@ class Turn:
 
 
 class ProcessIO:
-    def __init__(self, process, deadline, control):
+    def __init__(self, process: subprocess.Popen[bytes], deadline: float, control: TurnControl | None) -> None:
+        assert process.stdin and process.stdout
         self.stdin, self.stdout = process.stdin, process.stdout
         self.deadline = deadline
         self.control = control
@@ -111,7 +119,11 @@ class ProcessIO:
         self.remaining = _MAX_OUTPUT
         os.set_blocking(self.stdin.fileno(), False)
 
-    def _wait(self, *, writing=False, on_wait=None):
+    @property
+    def buffered(self) -> bool:
+        return bool(self.buffer)
+
+    def _wait(self, *, writing: bool = False, on_wait: Callable[[], None] | None = None) -> None:
         poll = select.poll()
         poll.register(self.stdin if writing else self.stdout, select.POLLOUT if writing else select.POLLIN)
         while True:
@@ -125,7 +137,7 @@ class ProcessIO:
             if poll.poll(min(100, math.ceil(left * 1000))):
                 return
 
-    def read(self, on_wait: Callable[[], None] | None = None):
+    def read(self, on_wait: Callable[[], None] | None = None) -> dict[str, object]:
         while (end := self.buffer.find(b"\n")) < 0:
             self._wait(on_wait=on_wait)
             chunk = os.read(self.stdout.fileno(), 65536)
@@ -146,26 +158,39 @@ class ProcessIO:
 
 
 @contextmanager
-def open_process(command, env, home, timeout_seconds, control):
+def open_process(
+    command: Sequence[str | Path], env: dict[str, str], home: str | Path,
+    timeout_seconds: float, control: TurnControl | None,
+    workspace: Workspace | None = None, *, tools: object = None,
+) -> Generator[ProcessIO]:
     if control:
         control.check()
     deadline = time.monotonic() + timeout_seconds
+    config = sha256(json.dumps([list(map(str, command)), env, str(home), tools], sort_keys=True).encode()).hexdigest()
+    engine = workspace.engine if workspace else None
+    if workspace and engine and (config != workspace.config or not engine.ready()):
+        workspace.stop()
+        engine = None
     try:
-        with subprocess.Popen(command, env=env, cwd=home, start_new_session=True, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-            try:
-                yield ProcessIO(process, deadline, control)
-            finally:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                except PermissionError:
-                    if process.poll() is None:
-                        raise
+        if engine is None:
+            engine = LocalProcess(command, env, Path(home))
+            if workspace:
+                workspace.engine = engine
+                workspace.config = config
+        try:
+            yield ProcessIO(engine.process, deadline, control)
+            if control:
+                control.check()
+        except BaseException:
+            if workspace:
+                workspace.stop()
+            raise
+        finally:
+            if not workspace or os.getenv("INNOGRAD_ENGINE_REUSE") == "0":
+                engine.close()
+                if workspace:
+                    workspace.stop()
     except OSError:
         raise PlannerUnavailableError("Agent 进程或连接不可用") from None
     except (ValueError, RecursionError):
         raise PlannerInvalidOutputError(_INVALID) from None
-    if control:
-        control.check()

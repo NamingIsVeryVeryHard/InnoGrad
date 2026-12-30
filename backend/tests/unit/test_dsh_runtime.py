@@ -113,7 +113,7 @@ def test_review_uses_fresh_private_home_and_no_tools(runtime, tmp_path):
 
 def test_teacher_binds_grant_and_verifies_only_successful_receipts(runtime, tmp_path):
     receipts = []
-    control = TurnControl((1, 2), "scope", "question", MagicMock())
+    control = TurnControl(("user", "session", "key"), "scope", "question", MagicMock(claimed=None, steering=[]))
     answer = runtime(message("draft"), call(), result(failed=True, code="RETRYABLE_TOOL_INPUT"),
                      call("b"), result("b", **RECEIPT), message("final"), **TEACHER,
                      control=control, verify_receipts=receipts.append)
@@ -179,7 +179,7 @@ def test_rejects_invalid_or_misrouted_responses(runtime, scenario):
 def test_timeout_and_cancellation_clean_up_home(runtime, tmp_path):
     with pytest.raises(PlannerUnavailableError):
         runtime(scenario={"hang": True}, timeout_seconds=0.3)
-    control = TurnControl((1, 2), "scope", "question", MagicMock())
+    control = TurnControl(("user", "session", "key"), "scope", "question", MagicMock(claimed=None, steering=[]))
     timer = Timer(0.3, control.cancelled.set)
     timer.start()
     try:

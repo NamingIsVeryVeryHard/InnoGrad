@@ -1,4 +1,4 @@
-"""Run one isolated Pi RPC process per turn."""
+"""Pi RPC turns with fresh authorization for every prompt."""
 
 import json
 import os
@@ -13,6 +13,7 @@ from typing import cast
 from uuid import uuid4
 
 from ..review_trace import stage
+from .channel import Channel, Workspace
 from .contracts import (
     PlannerConfigError,
     PlannerInvalidOutputError,
@@ -24,11 +25,11 @@ from .contracts import (
     VerifyReceipts,
 )
 from .transport import (
-    ProcessIO,
     Turn,
     _object,
     _require,
     _text,
+    json_array,
     open_process,
     validate_config,
 )
@@ -37,7 +38,7 @@ _REVIEW_SKILL = Path(__file__).resolve().parents[2] / "skills/submission-review/
 _EXTENSION = Path(__file__).resolve().parents[2] / "skills/teacher-query-planner/extensions/teacher-query-planner.ts"
 
 
-def _response(event, command):
+def _response(event: dict[str, object], command: str) -> dict[str, object]:
     _require(event.get("type") == "response" and event.get("command") == command and event.get("id") == command)
     if event.get("success") is False:
         raise PlannerUnavailableError("Pi 请求失败，请检查模型服务和连接配置")
@@ -98,7 +99,7 @@ class _PiTurn(Turn):
             self._finish_unknown_tool(call_id, name, event)
             return
         if event["type"] == "tool_execution_start":
-            args = cast(dict[str, object], _object(event.get("args")))
+            args = _object(event.get("args"))
             if self.registry is not None and self.budget is not None and name not in self.names:
                 self._start_unknown_tool(call_id, name, self.budget)
                 return
@@ -108,33 +109,31 @@ class _PiTurn(Turn):
         if event["type"] == "tool_execution_update":
             return
         failed = event.get("isError")
-        result = cast(dict[str, object], _object(event.get("result")))
+        result = _object(event.get("result"))
         _require(isinstance(failed, bool) and result.get("isError", failed) is failed)
         self.finish_tool(call_id, failed is True, result)
 
-    def answer(self, messages, model, pending_steers):
-        _require(isinstance(messages, list) and messages and not self.pending and not self.unknown_pending)
-        users = []
-        for message in messages:
-            role = _object(message).get("role")
+    def answer(self, messages: object, model: str, pending_steers: set[str]) -> str:
+        entries = json_array(messages)
+        _require(entries and not self.pending and not self.unknown_pending)
+        users: list[list[object]] = []
+        for message in map(_object, entries):
+            role = message.get("role")
             if role == "assistant":
                 _require(message.get("provider") == "innograd" and message.get("model") == model)
             elif role == "user":
-                content = message.get("content")
-                _require(isinstance(content, list))
-                users.append(content)
+                users.append(json_array(message.get("content")))
             elif role == "toolResult":
-                tool_message = cast(dict[str, object], message)
-                call_id = _text(tool_message.get("toolCallId"))
-                name = _text(tool_message.get("toolName"))
+                call_id = _text(message.get("toolCallId"))
+                name = _text(message.get("toolName"))
                 _require(call_id in self.finished)
                 if call_id in self.unknown_rejected:
                     _require(
                         self.unknown_rejected[call_id] == name
-                        and "durationMs" not in tool_message
-                        and tool_message.get("isError") is True
+                        and "durationMs" not in message
+                        and message.get("isError") is True
                         and _is_native_unknown_tool_result(
-                            name, {"content": tool_message.get("content"), "details": tool_message.get("details")}
+                            name, {"content": message.get("content"), "details": message.get("details")}
                         )
                     )
                 else:
@@ -143,36 +142,36 @@ class _PiTurn(Turn):
             # A queued steer is delivered only when Pi includes it after the original user message.
             if not pending_steers:
                 for content in users[1:]:
-                    self.control.delivered_message([part for part in content if _object(part).get("type") == "text"])
+                    self.control.delivered_message([part for part in map(_object, content) if part.get("type") == "text"])
             self.control.settled()
-        final = messages[-1]
+        final = _object(entries[-1])
         _require(final.get("role") == "assistant")
         reason = final.get("stopReason")
         if reason in ("error", "aborted"):
-            message = cast(dict[str, object], final).get("errorMessage")
-            if self.registry is None and isinstance(message, str) and re.match(
-                r"^(?:HTTP )?(?:400|401|403|404|422)\b", message
+            error = final.get("errorMessage")
+            if self.registry is None and isinstance(error, str) and re.match(
+                r"^(?:HTTP )?(?:400|401|403|404|422)\b", error
             ):
                 raise PlannerConfigError("Pi 模型服务拒绝审核配置")
             raise PlannerUnavailableError("Pi 模型请求失败或已取消")
         if reason == "length":
             raise PlannerInvalidOutputError("模型回答达到长度上限，未能完成")
         _require(reason == "stop")
-        blocks = final.get("content")
-        _require(isinstance(blocks, list))
-        parts = []
-        for block in blocks:
-            kind = _object(block).get("type")
+        blocks = json_array(final.get("content"))
+        parts: list[str] = []
+        for block in map(_object, blocks):
+            kind = block.get("type")
             _require(kind in ("text", "thinking"))
             if kind == "text":
                 text = block.get("text")
-                _require(isinstance(text, str))
+                if not isinstance(text, str):
+                    raise PlannerInvalidOutputError("代理返回了无效的执行事件")
                 parts.append(text)
         answer = "".join(parts).strip()
         _require(answer and len(answer.encode()) <= 1024 * 1024)
         return answer
 
-    def run(self, io: ProcessIO, model: str, prompt: str, *, review_skill: bool = False) -> str:
+    def run(self, io: Channel, model: str, prompt: str, *, review_skill: bool = False) -> str:
         stage("pi_handshake")
         io.send({"id": "get_state", "type": "get_state"})
         target = _object(_response(io.read(), "get_state").get("model"))
@@ -180,7 +179,7 @@ class _PiTurn(Turn):
         if review_skill:
             stage("pi_skill")
             io.send({"id": "get_commands", "type": "get_commands"})
-            response = cast(dict[str, object], _response(io.read(), "get_commands"))
+            response = _response(io.read(), "get_commands")
             commands = response.get("commands")
             if not isinstance(commands, list) or not any(
                 _is_review_skill(item) for item in cast(list[object], commands)
@@ -191,7 +190,7 @@ class _PiTurn(Turn):
         _require(_response(io.read(), "prompt").get("disposition") == "started")
         _require(io.read().get("type") == "agent_start")
         stage("pi_response")
-        steering = set()
+        steering: set[str] = set()
 
         def steer() -> None:
             if self.control is None:
@@ -219,7 +218,7 @@ class _PiTurn(Turn):
             elif kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
                 self.tool_event(event)
             elif kind == "message_update" and self.control:
-                update = cast(dict[str, object], _object(event.get("assistantMessageEvent")))
+                update = _object(event.get("assistantMessageEvent"))
                 if update.get("type") == "thinking_delta":
                     self.control.reasoning()
                 elif update.get("type") == "text_delta" and isinstance(delta := update.get("delta"), str):
@@ -229,8 +228,8 @@ class _PiTurn(Turn):
                     self.control.begin_message()
             elif kind == "agent_end":
                 answer = self.answer(event.get("messages"), model, steering)
-                settled = cast(dict[str, object], io.read())
-                _require(settled.get("type") == "agent_settled" and not io.buffer)
+                settled = io.read()
+                _require(settled.get("type") == "agent_settled" and not io.buffered)
                 if settled.get("aborted") is True:
                     raise PlannerUnavailableError("Pi 模型请求已取消")
                 _require(settled.get("aborted") is False)
@@ -266,6 +265,7 @@ def _session_grant(directory, grant_file, token):
 
 def run_pi(
     *, base_url: str, model: str, api_key: str, system_prompt: str, prompt: str, timeout_seconds: float,
+    workspace: Workspace | None = None,
     pi_bin: str, api: str, mcp_url: str | None = None, token: str | Callable[[], str] | None = None,
     control: TurnControl | None = None, budget: ToolBudget | None = None,
     verify_receipts: VerifyReceipts | None = None, registry: ToolRegistry | None = None,
@@ -276,10 +276,10 @@ def run_pi(
     executable = which(pi_bin)
     if not executable:
         raise PlannerConfigError("找不到 Pi 可执行文件")
-    with TemporaryDirectory(prefix="innograd-pi-") as directory:
+    with (nullcontext(str(workspace.home)) if workspace else TemporaryDirectory(prefix="innograd-pi-")) as directory:
         root = Path(directory)
         agent = root / "agent"
-        agent.mkdir()
+        agent.mkdir(mode=0o700, exist_ok=True)
         if registry is None:
             (agent / "settings.json").write_text(json.dumps({"retry": {"enabled": False}}))
         if session_dir is None:
@@ -299,7 +299,7 @@ def run_pi(
         if registry is not None and mcp_url is not None:
             extension = _EXTENSION
             grants = str(grants or root / "grants")
-            grant_file = f"{uuid4()}.jsonl"
+            grant_file = workspace.grant_file if workspace else f"{uuid4()}.jsonl"
             grant = _session_grant(grants, grant_file, token)
             (agent / "tools.json").write_text(json.dumps(registry.descriptions, ensure_ascii=False), encoding="utf-8")
             env.update(TEACHER_AGENT_GRANT_DIR=grants, TEACHER_AGENT_GRANT_FILE=grant_file,
@@ -322,7 +322,8 @@ def run_pi(
                 raise PlannerConfigError("无法读取材料审核技能") from exc
             command.extend(["--skill", str(skill)])
         turn = _PiTurn(budget, control, registry)
-        with grant, open_process(command, env, work, timeout_seconds, control) as io:
+        with grant, open_process(command, env, work, timeout_seconds, control, workspace,
+                                 tools=registry.descriptions if registry else None) as io:
             answer = turn.run(io, model, prompt, review_skill=review_skill)
         if verify_receipts is not None:
             verify_receipts(turn.receipts)

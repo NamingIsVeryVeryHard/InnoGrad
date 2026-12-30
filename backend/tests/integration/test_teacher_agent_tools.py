@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 from typing import Protocol, TypedDict
 from uuid import uuid4
@@ -13,13 +13,16 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db import Audit, Idempotency, QueryConversation, QueryRun, StudentProfile, Supervision, User
+from app.db import AgentRun, Audit, Idempotency, QueryConversation, QueryRun, StudentProfile, Supervision, User
+from app.harness.runs import RunJournal, recover
 from app.teacher_agent.api import _ConfiguredPlanner
 from app.teacher_agent.contract import (
     ConcurrencyConflictError, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError,
-    ResourceNotFoundError, ResultEnvelope, TurnBudget,
+    ResourceNotFoundError, TurnBudget,
 )
-from app.teacher_agent.conversation import ActiveTurnGrant, InMemoryTurnGrantStore, QueryCall, TeacherQueryEngine
+from app.teacher_agent.conversation import TeacherQueryEngine
+from app.teacher_agent.grants import ActiveTurnGrant, TurnGrantStore
+from app.teacher_agent.query_runs import query_scope
 from test_teacher_agent_conversations import CONVERSATIONS, ROOT, question
 from test_teacher_agent_mcp import rpc
 import test_workflow
@@ -59,8 +62,7 @@ class Agent(Protocol):
 def clock(monkeypatch):
     monkeypatch.delenv("TEACHER_AGENT_TIMEOUT_SECONDS", raising=False)
     clock = SimpleNamespace(now=100.0)
-    grants = InMemoryTurnGrantStore(clock=lambda: clock.now)
-    monkeypatch.setattr("app.teacher_agent.conversation.InMemoryTurnGrantStore", lambda: grants)
+    monkeypatch.setattr("app.teacher_agent.grants.time", lambda: clock.now)
     return clock
 
 
@@ -958,101 +960,92 @@ def test_revocation_and_expiry_invalidate_live_callbacks(agent: Agent, clock: Si
     assert_persisted(agent, turns=1, runs=2)
 
 
-def test_grant_store_serializes_claims_and_keeps_expired_results_for_owner():
-    clock = SimpleNamespace(now=10.0)
-    grants = InMemoryTurnGrantStore(clock=lambda: clock.now, ttl_seconds=5)
-    grant = ActiveTurnGrant("teacher", "conversation", "turn", 0, "scope", [], TurnBudget())
-    grants.issue("first", grant)
-    with pytest.raises(ConcurrencyConflictError):
-        grants.issue("second", grant)
-
-    claimed = Event()
-    queued = Event()
-
-    def call(page: int) -> QueryCall:
-        return {"result": ResultEnvelope(status="chat_reply"), "receipt": {"page": page}}
-
-    def initial() -> None:
-        with grants.claim("first") as active:
-            active.calls.append(call(1))
-            claimed.set()
-            assert queued.wait(5)
-        active.calls.clear()
-
-    def refine() -> None:
-        assert claimed.wait(5)
-        queued.set()
-        with grants.claim("first") as active:
-            assert active.calls == [call(1)]
-            active.calls.append(call(2))
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first, second = pool.submit(initial), pool.submit(refine)
-        first.result(timeout=5)
-        second.result(timeout=5)
-
-    grant.calls.append(call(3))
-    clock.now = 15
-    with pytest.raises(ResourceNotFoundError), grants.claim("first"):
-        pytest.fail("expired grant was accepted")
-    with grants.finalize("first") as final:
-        assert final.calls == [call(1), call(2)]
-    with pytest.raises(ResourceNotFoundError), grants.finalize("first"):
-        pytest.fail("grant was finalized twice")
-    grants.revoke("first")
-    grants.issue("second", grant)
-    with pytest.raises(ResourceNotFoundError), grants.claim("first"):
-        pytest.fail("revoked grant was accepted")
-
-
-def test_expired_abandoned_grant_can_be_replaced_without_releasing_new_owner():
-    clock = SimpleNamespace(now=10.0)
-    grants = InMemoryTurnGrantStore(clock=lambda: clock.now, ttl_seconds=5)
-    old = ActiveTurnGrant("teacher", "conversation", "old", 0, "scope", [], TurnBudget())
-    new = ActiveTurnGrant("teacher", "conversation", "new", 0, "scope", [], TurnBudget())
-    grants.issue("old", old)
-    clock.now = 15
-    grants.issue("new", new)
-    grants.revoke("old")
-    with pytest.raises(ResourceNotFoundError), grants.finalize("old"):
-        pytest.fail("superseded grant was finalized")
-    with pytest.raises(ConcurrencyConflictError):
-        grants.issue("intruder", old)
-    with grants.claim("new") as active:
-        assert active.turn_id == "new"
-
-
-def test_expiry_takeover_waits_for_finalization_without_blocking_other_conversations():
-    expired = Event()
-    observed_expiry = Event()
-
-    def clock():
-        if expired.is_set():
-            observed_expiry.set()
-            return 15.0
-        return 10.0
-
-    grants = InMemoryTurnGrantStore(clock=clock, ttl_seconds=5)
-    grants.issue("old", ActiveTurnGrant("teacher", "conversation", "old", 0, "scope", [], TurnBudget()))
-    replacement = ActiveTurnGrant("teacher", "conversation", "new", 0, "scope", [], TurnBudget())
-    independent = ActiveTurnGrant("teacher", "other", "another", 0, "scope", [], TurnBudget())
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        with grants.finalize("old"):
-            expired.set()
-            replace = pool.submit(grants.issue, "new", replacement)
-            assert observed_expiry.wait(5)
-            pool.submit(grants.issue, "other", independent).result(timeout=5)
-            assert not replace.done()
-        replace.result(timeout=5)
-    with grants.claim("new") as active:
-        assert active.turn_id == "new"
-
-
-def test_grant_store_rejects_multiple_workers(monkeypatch):
+def test_workers_share_call_ids_budget_and_receipts(agent: Agent, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WEB_CONCURRENCY", "2")
-    grants = InMemoryTurnGrantStore()
-    with pytest.raises(PlannerConfigError), grants.claim("turn"):
-        pytest.fail("多 worker 模式不应允许使用 Pi grant")
+    monkeypatch.setenv("TEACHER_AGENT_MAX_QUERIES", "2")
+    workers = [TeacherQueryEngine(agent.sessions, planner=_ConfiguredPlanner()) for _ in range(2)]
+
+    def analyze(token: str) -> str:
+        barrier = Barrier(2)
+
+        def query(index: int, call_id: str) -> dict[str, object]:
+            barrier.wait(timeout=5)
+            return workers[index].query_for_agent(token, {"spec": {}}, call_id, "query_papers")
+
+        receipts: list[dict[str, object]] = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for ids, rejected in ((("same", "same"), PlannerInvalidOutputError),
+                                  (("second", "third"), ResourceNotFoundError)):
+                futures = [pool.submit(query, index, ident) for index, ident in enumerate(ids)]
+                for future in futures:
+                    if future.exception(timeout=10):
+                        with pytest.raises(rejected):
+                            future.result()
+                    else:
+                        receipts.append(future.result())
+        assert [(r["run"], r["remaining_queries"]) for r in receipts] == [("r1", 1), ("r2", 0)]
+        agent.requests[-1].verify_receipts(receipts)
+        return fact_answer("paper_record_count", "paper_record_count")
+
+    response = agent.ask(analyze)
+    assert response.status_code == 200, response.text
+    assert_persisted(agent, turns=1, runs=2)
+
+
+@pytest.mark.parametrize("finalized", [False, True])
+def test_recovered_turn_replaces_orphan_grant_immediately(agent: Agent, finalized: bool) -> None:
+    key = agent.ids["teacher"], agent.conversation, "restart"
+    with agent.sessions() as session:
+        teacher = session.get_one(User, key[0])
+        digest = query_scope(session, teacher)[1]
+        grant = ActiveTurnGrant(
+            teacher_id=teacher.id, conversation_id=agent.conversation, turn_id=str(uuid4()),
+            version=0, scope_digest=digest, selected=[], budget=TurnBudget(), role=teacher.role,
+        )
+    journal = RunJournal(agent.sessions, key, digest, "pi")
+    journal.publish("running")
+    old = TurnGrantStore(agent.sessions)
+    old.issue("abandoned", grant, key[2], journal.owner)
+    if finalized:
+        old.finalize("abandoned")
+    with pytest.raises(ConcurrencyConflictError):
+        old.issue("duplicate", grant, key[2], journal.owner)
+    with agent.sessions.begin() as session:
+        session.get_one(AgentRun, key).lease_until = "2000-01-01T00:00:00+00:00"
+    recover(agent.sessions)
+
+    def retry(token: str) -> str:
+        with pytest.raises(ResourceNotFoundError):
+            old.finalize("abandoned")
+        old.revoke("abandoned")
+        assert tool_result(agent.query(token, spec={}))["run"] == "r1"
+        return fact_answer("paper_record_count")
+
+    response = agent.ask(retry, key=key[2])
+    assert response.status_code == 200, response.text
+    assert_persisted(agent, turns=1, runs=1)
+
+
+def test_callbacks_require_current_running_lease(agent: Agent) -> None:
+    def analyze(token: str) -> str:
+        for field, value in (("owner", "replacement"), ("status", "stopping"),
+                             ("lease_until", "2000-01-01"), ("scope_digest", "revoked")):
+            with agent.sessions.begin() as session:
+                row = session.get(AgentRun, (agent.ids["teacher"], agent.conversation, "ask"))
+                assert row is not None
+                original = getattr(row, field)
+                setattr(row, field, value)
+            assert agent.query(token, spec={}).status_code == 404
+            with agent.sessions.begin() as session:
+                row = session.get(AgentRun, (agent.ids["teacher"], agent.conversation, "ask"))
+                assert row is not None
+                setattr(row, field, original)
+        assert tool_result(agent.query(token, spec={}))["run"] == "r1"
+        return fact_answer("paper_record_count")
+
+    response = agent.ask(analyze)
+    assert response.status_code == 200, response.text
+    assert_persisted(agent, turns=1, runs=1)
 
 
 def test_invalid_express_binding_rejects_partial_answer_and_preserves_verified_query(agent: Agent) -> None:

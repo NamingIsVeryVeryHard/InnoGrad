@@ -5,15 +5,11 @@ import hmac
 import json
 import os
 import secrets
-import sys
-from collections.abc import Callable
-from contextlib import AbstractContextManager, contextmanager, nullcontext
-from copy import deepcopy
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, nullcontext
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from threading import Lock
-from time import monotonic
-from typing import Literal, Protocol, TypedDict, cast
+from typing import Literal, TypedDict, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -21,23 +17,24 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from ..db import Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
+from ..db import AgentRun, Audit, Idempotency, QueryConversation, QueryRun, User, now, uid
 from ..harness.memory import load_preferences
-from ..harness.runs import snapshot
+from ..harness.runs import ACTIVE, QueueFull, QueueTimeout, RunJournal, snapshot
 from ..harness.native import NativeSession, read_turn
 from .answer import AnswerBindingError, binding_options, history_answer, parse_answer, parse_surface, validate_bindings
 from .contract import (
     AgentAnswer, ClarificationPrompt, ConcurrencyConflictError,
     ConversationDetail, ConversationSummary, ForbiddenRoleError, IdempotencyConflictError,
-    MCP_QUERY_TOOL, PlannerConfigError, PlannerInvalidOutputError, PlannerUnavailableError, QuerySpec,
+    MCP_QUERY_TOOL, PlannerInvalidOutputError, PlannerUnavailableError, QuerySpec,
     ResourceNotFoundError, ResultEnvelope, RetryablePlannerOutputError, RetryableToolInputError,
     ClearTimeRange, GroupClick, MetricClick, PageChange, QueryPatch, RemoveFilter, SurfaceAction, SurfaceUpdate,
     TeacherAgentError, TextBlock, TurnBudget, TurnRequest, TurnResponse, TurnTimelineItem, apply_patch, validate_query_spec,
 )
+from .grants import ActiveTurnGrant, TurnGrantStore
 from .planner import PlanRequest, QueryPlanner, build_planner
 from .native_ui import compile_reply
 from .surface import surface_messages
-from .turn_control import ActiveTurns, current_turn
+from .turn_control import ActiveTurns, TurnCancelled, current_turn
 from .mcp_tools import TOOLS, parse_tool, turn_tool_view
 from .privacy import (
     SELECTED_STUDENT, applied_query_view, has_free_text, planner_view, prepare_question, resolve_agent_spec, resolve_subjects,
@@ -45,146 +42,6 @@ from .privacy import (
 )
 from .queries import materialize, roster, student_clarification
 from .query_runs import QueryScope, owned_record, query_notice, query_scope, record_run, save_result
-
-
-class QueryCall(TypedDict):
-    result: ResultEnvelope
-    receipt: dict[str, object]
-
-
-@dataclass
-class ActiveTurnGrant:
-    teacher_id: str
-    conversation_id: str
-    turn_id: str
-    version: int
-    scope_digest: str
-    selected: list[str]
-    budget: TurnBudget
-    calls: list[QueryCall] = field(default_factory=list)
-    call_ids: list[str] = field(default_factory=list)
-    tool_failures: int = 0
-    clarification_subjects: list[str] | None = None
-    selection_query: QuerySpec | None = None
-    role: str = "teacher"
-
-    @property
-    def query_count(self) -> int:
-        return len(self.calls)
-
-
-class TurnGrantStore(Protocol):
-    def issue(self, key: str, grant: ActiveTurnGrant) -> None: ...
-
-    def claim(self, key: str) -> AbstractContextManager[ActiveTurnGrant]: ...
-
-    def finalize(self, key: str) -> AbstractContextManager[ActiveTurnGrant]: ...
-
-    def revoke(self, key: str) -> None: ...
-
-
-@dataclass
-class _GrantEntry:
-    grant: ActiveTurnGrant
-    expires_at: float
-    lock: Lock = field(default_factory=Lock)
-    accepting: bool = True
-
-
-_SINGLE_WORKER = "教师查询的内存授权仅支持单个 API worker"
-_GRANT_ENDED = "本轮查询授权已结束"
-
-
-def _check_single_worker():
-    options = sys.argv[1:]
-    configured = [os.getenv("WEB_CONCURRENCY", "1")]
-    configured.extend(options[index + 1] for index, value in enumerate(options[:-1]) if value == "--workers")
-    configured.extend(value.split("=", 1)[1] for value in options if value.startswith("--workers="))
-    try:
-        if any(int(value) != 1 for value in configured):
-            raise ValueError
-    except ValueError:
-        raise PlannerConfigError(_SINGLE_WORKER) from None
-
-
-class InMemoryTurnGrantStore:
-    def __init__(self, *, clock: Callable[[], float] = monotonic, ttl_seconds: float | None = None):
-        self._pid = os.getpid()
-        self._clock = clock
-        self._ttl = ttl_seconds
-        self._index = Lock()
-        self._by_key: dict[str, _GrantEntry] = {}
-        self._by_conversation: dict[str, str] = {}
-
-    def _check_process(self):
-        _check_single_worker()
-        if os.getpid() != self._pid:
-            raise PlannerConfigError(_SINGLE_WORKER)
-
-    def issue(self, key, grant):
-        self._check_process()
-        while True:
-            with self._index:
-                if key in self._by_key:
-                    raise ConcurrencyConflictError("当前对话正在处理另一轮查询")
-                previous_key = self._by_conversation.get(grant.conversation_id)
-                if previous_key is None:
-                    self._register(key, grant)
-                    return
-                entry = self._by_key[previous_key]
-                if self._clock() < entry.expires_at:
-                    raise ConcurrencyConflictError("当前对话正在处理另一轮查询")
-            with entry.lock, self._index:
-                if self._by_key.get(previous_key) is entry:
-                    if key in self._by_key:
-                        raise ConcurrencyConflictError("当前对话正在处理另一轮查询")
-                    entry.accepting = False
-                    del self._by_key[previous_key]
-                    self._register(key, grant)
-                    return
-
-    def _register(self, key, grant):
-        ttl = self._ttl if self._ttl is not None else int(os.getenv("TEACHER_AGENT_TIMEOUT_SECONDS", "120"))
-        self._by_key[key] = _GrantEntry(deepcopy(grant), self._clock() + ttl)
-        self._by_conversation[grant.conversation_id] = key
-
-    def _lookup(self, key):
-        self._check_process()
-        with self._index:
-            return self._by_key.get(key)
-
-    @contextmanager
-    def claim(self, key):
-        entry = self._lookup(key)
-        if entry is None:
-            raise ResourceNotFoundError(_GRANT_ENDED)
-        with entry.lock:
-            if not entry.accepting or self._clock() >= entry.expires_at:
-                raise ResourceNotFoundError(_GRANT_ENDED)
-            grant = deepcopy(entry.grant)
-            yield grant
-            entry.grant = deepcopy(grant)
-
-    @contextmanager
-    def finalize(self, key):
-        entry = self._lookup(key)
-        if entry is None:
-            raise ResourceNotFoundError(_GRANT_ENDED)
-        with entry.lock:
-            if not entry.accepting:
-                raise ResourceNotFoundError(_GRANT_ENDED)
-            entry.accepting = False
-            yield deepcopy(entry.grant)
-
-    def revoke(self, key):
-        entry = self._lookup(key)
-        if entry is None:
-            return
-        with entry.lock, self._index:
-            if self._by_key.get(key) is entry:
-                entry.accepting = False
-                del self._by_key[key]
-                del self._by_conversation[entry.grant.conversation_id]
 
 
 @dataclass(frozen=True)
@@ -309,7 +166,7 @@ def _notice(status, message: str | None = None):
     return query_notice(status)
 
 
-_CANDIDATE_KEY = os.getenv("TEACHER_AGENT_CANDIDATE_KEY", "").encode() or secrets.token_bytes(32)
+_CANDIDATE_KEY = secrets.token_bytes(32)
 
 
 class PlannerTrace(TypedDict, total=False):
@@ -354,7 +211,8 @@ class StoredTurn:
         return cls(**{key: value for key, value in raw.items() if key != "visual"})
 
     def candidate_token(self, student_id):
-        return hmac.new(_CANDIDATE_KEY, f"{self.id}:{student_id}".encode(), hashlib.sha256).hexdigest()
+        key = os.getenv("TEACHER_AGENT_CANDIDATE_KEY", "").encode() or _CANDIDATE_KEY
+        return hmac.new(key, f"{self.id}:{student_id}".encode(), hashlib.sha256).hexdigest()
 
 
 def _stored_notice(session, turn, scope):
@@ -500,7 +358,7 @@ class TeacherQueryEngine:
         self.sessions = session_factory
         self.active_turns = ActiveTurns(session_factory)
         self.planner = planner if planner is not None else build_planner()
-        self.grants = grants if grants is not None else InMemoryTurnGrantStore()
+        self.grants = grants if grants is not None else TurnGrantStore(session_factory)
 
     def _write_once(self, actor, record, write, replay):
         try:
@@ -767,8 +625,49 @@ class TeacherQueryEngine:
             history.append(item)
         return tuple(history)
 
+    def queued_turn(
+        self, actor: ActorContext, conversation_id: str, request: TurnRequest, *,
+        idempotency_key: str, enqueue: bool,
+    ) -> TurnResponse | None:
+        if request.input.mode != "natural_language":
+            raise TeacherAgentError("仅自然语言请求需要排队")
+        key = actor.user_id, conversation_id, idempotency_key
+        with self.sessions() as session:
+            body = request.model_dump(mode="json", by_alias=True)
+            record = _request_record(actor, f"teacher_agent.turn/{conversation_id}", idempotency_key, body)
+            user = _user(session, actor)
+            conversation = owned_record(session, user, QueryConversation, conversation_id)
+            row = session.get(AgentRun, key)
+            receipt = _receipt(session, record)
+            if receipt is not None:
+                return self._replay_turn(session, user, conversation_id, receipt)
+            version = conversation.lock_version
+            if conversation.status != "active" or request.expected_lock_version not in (None, version):
+                raise ConcurrencyConflictError("对话已变化，请刷新后重试")
+            digest = query_scope(session, user)[1]
+            if row and row.scope_digest != digest:
+                raise ConcurrencyConflictError("权限已变化，请重新提问")
+            if row and row.status in ACTIVE:
+                if not row.request or row.request["body"] != body:
+                    raise IdempotencyConflictError("幂等键已用于其他内容")
+                if not enqueue or not row.queue_deadline or row.queue_deadline > now():
+                    return None
+            if not enqueue:
+                if row and row.status == "cancelled":
+                    raise TurnCancelled("本轮已停止")
+                if row and row.events[-1].get("reason") == QueueTimeout.code:
+                    raise QueueTimeout("任务排队超时，请重试", retry_after_seconds=1)
+                if row and row.events[-1].get("reason") == QueueFull.code:
+                    raise QueueFull("任务队列已满，请稍后重试", retry_after_seconds=1)
+                raise PlannerUnavailableError("本轮执行失败，请重试")
+        RunJournal(self.sessions, key, digest, self.planner.mode, request={
+            "body": body, "role": actor.role, "version": version, "length": len(request.input.message),
+        })
+        return None
+
     def submit_turn(
         self, actor: ActorContext, conversation_id: str, request: TurnRequest, *, idempotency_key: str,
+        claimed: AgentRun | None = None,
     ) -> TurnResponse:
         record = _request_record(actor, f"teacher_agent.turn/{conversation_id}", idempotency_key,
                                  request.model_dump(mode="json", by_alias=True))
@@ -786,6 +685,9 @@ class TeacherQueryEngine:
             if conversation.status != "active" or request.expected_lock_version not in (None, version):
                 raise ConcurrencyConflictError("对话已变化，请刷新后重试")
             scope = query_scope(session, user)
+            if claimed and (not claimed.request or claimed.request["version"] != version
+                            or claimed.request["role"] != user.role or claimed.scope_digest != scope[1]):
+                raise ConcurrencyConflictError("对话或权限已变化，请重新提问")
             try:
                 if parent_run_id:
                     parent = owned_record(session, user, QueryRun, parent_run_id)
@@ -814,7 +716,7 @@ class TeacherQueryEngine:
                 entry.message, planner_view(previous), datetime.now(ZoneInfo("Asia/Shanghai")).date(),
                 budget=TurnBudget.from_env(), history=history, preferences=preferences, session=native,
             )
-            with self.active_turns.register(key, scope[1], entry.message, self.planner.mode):
+            with self.active_turns.register(key, scope[1], entry.message, self.planner.mode, claimed=claimed):
                 return self._agent_turn(actor, conversation_id, record, version, scope[1], previous, plan)
 
         def write(session: Session, user: User):
@@ -862,16 +764,24 @@ class TeacherQueryEngine:
                                 lambda session, user, receipt: self._replay_turn(session, user, conversation_id, receipt))
 
     @contextmanager
-    def _grant(self, actor, conversation_id, version, digest, selected, budget):
+    def _grant(
+        self, actor: ActorContext, conversation_id: str, version: int, digest: str,
+        selected: list[str], budget: TurnBudget,
+    ) -> Generator[tuple[Callable[[], str], str]]:
         token = "turn_" + secrets.token_urlsafe(32)
         key = hashlib.sha256(token.encode()).hexdigest()
 
-        def issue_token():
+        def issue_token() -> str:
             with self.sessions() as session:
                 self._active_scope(session, actor.user_id, conversation_id, version, digest, actor.role)
-            self.grants.issue(key, ActiveTurnGrant(
-                actor.user_id, conversation_id, uid(), version, digest, selected, budget, role=actor.role,
-            ))
+            control = current_turn.get()
+            assert control is not None
+            journal = control.journal
+            grant = ActiveTurnGrant(
+                teacher_id=actor.user_id, conversation_id=conversation_id, turn_id=uid(),
+                version=version, scope_digest=digest, selected=selected, budget=budget, role=actor.role,
+            )
+            self.grants.issue(key, grant, journal.key[2], journal.owner)
             with self.sessions() as session:
                 self._active_scope(session, actor.user_id, conversation_id, version, digest, actor.role)
             return token
@@ -897,7 +807,7 @@ class TeacherQueryEngine:
 
     def query_for_agent(self, token: str, raw: dict[str, object], call_id: str | None, name: str) -> dict[str, object]:
         key = hashlib.sha256(token.encode()).hexdigest()
-        with self.grants.claim(key) as grant, self.sessions() as session:
+        with self.grants.claim(key) as (session, grant):
             user, _, scope = self._grant_scope(session, grant)
             if grant.tool_failures > grant.budget.max_tool_retries:
                 raise PlannerInvalidOutputError(_TOOL_RETRIES_EXHAUSTED)
@@ -1001,7 +911,8 @@ class TeacherQueryEngine:
                 observed = receipts
 
             def resolve_results(receipts):
-                with self.grants.claim(key) as active:
+                with self.grants.claim(key) as (session, active):
+                    self._grant_scope(session, active)
                     calls = active.calls[:len(receipts)]
                     if receipts != [call["receipt"] for call in calls]:
                         raise PlannerInvalidOutputError("查询回执内容与授权结果不一致")
@@ -1137,27 +1048,27 @@ class TeacherQueryEngine:
                                                 session, user, conversation_id, receipt,
                                             ))
 
-            with self.grants.finalize(key) as grant:
+            grant = self.grants.finalize(key)
+            try:
+                return commit()
+            except RetryablePlannerOutputError as error:
+                if revision is None:
+                    raise
+                with self.sessions() as session:
+                    self._grant_scope(session, grant)
                 try:
-                    return commit()
-                except RetryablePlannerOutputError as error:
-                    if revision is None:
-                        raise
-                    with self.sessions() as session:
-                        self._grant_scope(session, grant)
-                    try:
-                        control.revising()
-                        if native and marker:
-                            text = self.planner.revise(request.user_message, text, str(error), revision, session=native)
-                            marker = native.capture(text)
-                        else:
-                            text = self.planner.revise(request.user_message, text, str(error), revision)
-                    except (TimeoutError, PlannerUnavailableError, PlannerInvalidOutputError):
-                        if native:
-                            native.reset()
-                        marker = None
-                        text = ""
-                    return commit()
+                    control.revising()
+                    if native and marker:
+                        text = self.planner.revise(request.user_message, text, str(error), revision, session=native)
+                        marker = native.capture(text)
+                    else:
+                        text = self.planner.revise(request.user_message, text, str(error), revision)
+                except (TimeoutError, PlannerUnavailableError, PlannerInvalidOutputError):
+                    if native:
+                        native.reset()
+                    marker = None
+                    text = ""
+                return commit()
 
     def archive_conversation(self, actor, conversation_id):
         from ..harness.sessions import archive_session

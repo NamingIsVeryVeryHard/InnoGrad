@@ -32,7 +32,7 @@ class ConfigurePiTests(unittest.TestCase):
         self.assertEqual(config["MATERIAL_MODEL_NAME"], "local-test")
         self.assertEqual(config["MATERIAL_MODEL_BASE_URL"], config["AI_BASE_URL"])
         self.assertEqual(first.count(b"test-only"), 1)
-        self.assertEqual(config["TEACHER_AGENT_MCP_URL"], "http://127.0.0.1:8000/api/v1/teacher-agent/mcp")
+        self.assertEqual(config["TEACHER_AGENT_MCP_URL"], "http://127.0.0.1:8000/mcp")
         if os.name == "posix":
             self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 

@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "typecheck": "tsc -p teacher-chat/tsconfig.json",
+    "test:intake-browser": "npm run build && node --test prototype/tests/intake.browser.cjs",
     "test:teacher-browser": "node --test prototype/tests/teacher-agent.browser.cjs",
     "test:assessment-browser": "npm run build && node --test prototype/tests/assessment.browser.cjs prototype/tests/assessment-batch.browser.cjs",
     "test:annual-review-browser": "npm run build && node --test prototype/tests/annual-review.browser.cjs prototype/tests/annual-correction.browser.cjs",

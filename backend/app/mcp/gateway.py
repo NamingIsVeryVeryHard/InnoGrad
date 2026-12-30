@@ -174,7 +174,8 @@ class Gateway:
         base = urlsplit(_base(request))
         if origins and origins != [f"{base.scheme}://{base.netloc}"]:
             raise HTTPException(403, "Invalid Origin")
-        if not _bearer(request):
+        token = _bearer(request)
+        if not token:
             raise HTTPException(
                 401,
                 "Bearer token required",
@@ -184,6 +185,14 @@ class Gateway:
             raise HTTPException(503, "系统繁忙，请稍后重试", headers=_BUSY)
         ident: int | str | None = None
         try:
+            if token.startswith("turn_") and hasattr(
+                self.app.state, "teacher_query_engine"
+            ):
+                from ..teacher_agent.api import handle_mcp
+
+                return await handle_mcp(
+                    request, self.app.state.teacher_query_engine, token
+                )
             packet = await protocol.message(request)
             ident = packet.id
             revision = protocol.version(request.headers, packet)

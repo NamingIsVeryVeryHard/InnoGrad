@@ -1,8 +1,13 @@
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Event, Lock
+from time import monotonic
 
-from ..harness.runs import RunJournal, recover
+from sqlalchemy.orm import Session, sessionmaker
+
+from ..db import AgentRun, now
+from ..harness.runs import RunJournal, RunKey, recover, remote_control
 from .answer import _preview_result, binding_options, preview_surface, preview_text
 from .native_ui import TeacherStream
 from .contract import ResultEnvelope, ConcurrencyConflictError, RetryablePlannerOutputError, TeacherAgentError
@@ -14,18 +19,21 @@ class TurnCancelled(TeacherAgentError):
 
 
 class TurnControl:
-    def __init__(self, key, digest, question, journal):
+    def __init__(self, key: RunKey, digest: str, question: str, journal: RunJournal) -> None:
         self.journal = journal
         self.session_key = (*key[:2], digest)
         self.question = question
         self.cancelled = Event()
         self.lock = Lock()
         self.status = "waiting"
-        self.tools = []
-        self.steering = []
+        self.tools: list[str] = []
+        self.steering = list(journal.steering)
+        self.next_check = 0.0
+        if self.steering:
+            self.question = "\n".join([question, *self.steering])
         self.sent = 0
         self.delivered = 0
-        self.pending = {}
+        self.pending: dict[str, int] = {}
         self.phase = "thinking"
         self.deltas: list[str] = []
         self.compiler: TeacherStream | None = None
@@ -86,7 +94,7 @@ class TurnControl:
             preview["surface"] = surface
         return preview
 
-    def record_tool(self, call_id, name):
+    def record_tool(self, call_id: str, name: str) -> None:
         with self.lock:
             self.check()
             self._reset("querying")
@@ -94,7 +102,7 @@ class TurnControl:
             self.tools.append(name)
             self.journal.publish(self.status, name)
 
-    def finish_tool(self, call_id, outcome, receipts=None):
+    def finish_tool(self, call_id: str, outcome: str, receipts: list[dict[str, object]] | None = None) -> None:
         with self.lock:
             self.check()
             if outcome == "completed" and self.resolve_results:
@@ -109,11 +117,23 @@ class TurnControl:
             self.check()
             self._reset("revising")
 
-    def check(self):
+    def check(self) -> None:
+        if self.journal.claimed and monotonic() >= self.next_check:
+            self.next_check = monotonic() + 0.1
+            with self.journal.sessions() as session:
+                row = session.get(AgentRun, self.journal.key)
+                if (not row or row.owner != self.journal.owner or row.status not in ("waiting", "running")
+                        or not row.lease_until or row.lease_until <= now()):
+                    self.cancelled.set()
+                elif row.steering:
+                    for message in row.steering[len(self.steering):]:
+                        self.question += "\n" + message
+                        self.steering.append(message)
+                    self.journal.steering = self.steering.copy()
         if self.cancelled.is_set():
             raise TurnCancelled("本轮已停止")
 
-    def update(self, action=None, message=None):
+    def update(self, action: str | None = None, message: str | None = None) -> dict[str, object]:
         with self.lock:
             if action:
                 if self.status not in ("waiting", "running"):
@@ -122,7 +142,7 @@ class TurnControl:
                     self.cancelled.set()
                     self.status = "stopping"
                     self.journal.publish("stopping")
-                elif action == "steer":
+                elif action == "steer" and message:
                     if not self.journal.can_steer or self.status != "running":
                         raise ConcurrencyConflictError("本轮暂时无法追加指令")
                     if len(self.steering) >= 8 or len(self.question) + len(message) + 1 > 2000:
@@ -156,8 +176,9 @@ class TurnControl:
             ):
                 self.delivered += 1
 
-    def settled(self):
+    def settled(self) -> None:
         with self.lock:
+            self.next_check = 0.0
             self.check()
             self.status = "waiting"
             self.phase = "verifying"
@@ -165,9 +186,11 @@ class TurnControl:
                 raise RetryablePlannerOutputError("追加指令尚未送达，请按最新完整问题查询。")
 
     @contextmanager
-    def committing(self):
+    def committing(self) -> Generator[None]:
         with self.lock:
             self.check()
+            if self.delivered != len(self.steering):
+                raise RetryablePlannerOutputError("追加指令尚未送达，请按最新完整问题查询。")
             yield
             self.status = "finished"
 
@@ -176,46 +199,45 @@ current_turn = ContextVar("teacher_turn", default=None)
 
 
 class ActiveTurns:
-    def __init__(self, sessions):
+    def __init__(self, sessions: sessionmaker[Session]) -> None:
         self.sessions = sessions
-        self.entries = {}
+        self.entries: dict[RunKey, TurnControl] = {}
         self.lock = Lock()
 
     @contextmanager
-    def register(self, key, digest, question, runtime):
+    def register(self, key: RunKey, digest: str, question: str, runtime: str, *, claimed: AgentRun | None = None) -> Generator[TurnControl]:
         with self.lock:
             if key in self.entries:
                 raise ConcurrencyConflictError("该请求正在执行")
-            journal = RunJournal(self.sessions, key, digest, runtime)
+            journal = RunJournal(self.sessions, key, digest, runtime, claimed=claimed)
             control = TurnControl(key, digest, question, journal)
             self.entries[key] = control
         token = current_turn.set(control)
         try:
             yield control
         except Exception as exc:
-            journal.publish("cancelled" if isinstance(exc, TurnCancelled) else "failed")
+            if claimed is None:
+                journal.publish("cancelled" if isinstance(exc, TurnCancelled) else "failed")
             raise
         finally:
             current_turn.reset(token)
             with self.lock:
                 self.entries.pop(key)
 
-    def preview(self, key, owner):
+    def preview(self, key: RunKey, owner: str) -> dict[str, object] | None:
         with self.lock:
             control = self.entries.get(key)
         if control and control.journal.owner == owner:
             return control.preview()
 
-    def heartbeat(self):
+    def heartbeat(self) -> None:
         with self.lock:
             owners = [control.journal.owner for control in self.entries.values()]
         recover(self.sessions, owners)
 
-    def update(self, key, action=None, message=None):
+    def update(self, key: RunKey, action: str | None = None, message: str | None = None) -> dict[str, object]:
         with self.lock:
             control = self.entries.get(key)
         if not control:
-            if action:
-                raise ConcurrencyConflictError("本轮未启动或已经结束")
-            return {"status": "finished", "tools": [], "steering": []}
+            return remote_control(self.sessions, key, action, message)
         return control.update(action, message)

@@ -351,6 +351,7 @@ def check_teacher(calls: list[ModelCall]) -> None:
         assert restored.turns[1].messages == ordinary_messages[1]
         questions.append("恢复后继续查询")
         submit(6)
+        assert not (home / "restored/files/.agent-sessions").stat().st_mode & 0o077
         restored_context = str(calls[-2]["messages"])
         assert "继续查询博士论文" in restored_context
 

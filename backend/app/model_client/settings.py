@@ -56,7 +56,7 @@ def runtime_settings() -> RuntimeSettings:
     return RuntimeSettings(base, model, key, mode, executable, api, allow_http)
 
 
-def load_model_settings(env_file=None):
+def load_model_settings(env_file: str | Path | None = None) -> None:
     env_file = Path(env_file or Path(__file__).resolve().parents[2] / ".env")
     load_dotenv(env_file)
     source = os.getenv("AI_CONFIG_FILE", "")

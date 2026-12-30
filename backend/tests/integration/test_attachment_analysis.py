@@ -1,7 +1,8 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol, cast
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -11,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import worker
+from app.db import AttachmentAnalysis
 from app.materials.parsing import AttachmentText
 from app.seed_scenarios import docx_bytes
 from app.submissions.attachment_analysis import attachment_candidates, run_analysis
@@ -753,3 +755,44 @@ def test_ambiguous_labels_and_incomplete_authors_require_confirmation(
         "演示学生一等",
     }
     assert all(not item.auto_fill for item in ready.candidates)
+
+
+def test_expired_attachment_cannot_publish_before_reclaim(
+    app_env: AppEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, clients, _ = app_env
+    _, file_id = upload_document(app_env, "paper.docx", docx_bytes("标题", {}))
+    start = datetime.now(UTC)
+    expired = start + timedelta(minutes=11)
+    with patch("app.submissions.attachment_analysis.datetime") as clock:
+        clock.now.side_effect = [start, expired, expired, expired]
+        caplog.set_level("INFO", logger="app.submissions.attachment_analysis")
+        assert run_analysis(app.state.sessions, app.state.file_root)
+        assert read_analysis(clients["student1"], file_id).status == "running"
+        assert "outcome=lease_lost" in caplog.text and file_id in caplog.text
+        assert run_analysis(app.state.sessions, app.state.file_root)
+    assert read_analysis(clients["student1"], file_id).status == "ready"
+    assert not run_analysis(app.state.sessions, app.state.file_root)
+
+
+def test_reclaimed_attachment_rejects_old_failure(app_env: AppEnv) -> None:
+    app, clients, _ = app_env
+    _, file_id = upload_document(app_env, "paper.docx", docx_bytes("标题", {}))
+    factory: sessionmaker[Session] = app.state.sessions
+
+    def reclaim(_meta: object, _root: object) -> list[AttachmentText]:
+        with factory.begin() as session:
+            session.get_one(AttachmentAnalysis, file_id).lease_until = "2000-01-01"
+        from app.materials.parsing import attachment_text
+
+        with patch(
+            "app.submissions.attachment_analysis.attachment_text", attachment_text
+        ):
+            assert run_analysis(factory, app.state.file_root)
+        return []
+
+    with patch(
+        "app.submissions.attachment_analysis.attachment_text", side_effect=reclaim
+    ):
+        assert run_analysis(factory, app.state.file_root)
+    assert read_analysis(clients["student1"], file_id).status == "ready"
