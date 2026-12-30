@@ -1,5 +1,7 @@
 """H8 4+2 benchmark measurements and offline JSONL replay."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import math
@@ -9,19 +11,81 @@ import time
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal, NotRequired
 
-BASE_LOAD = Path(__file__).with_name("h77-base-load.jsonl")
+from pydantic import TypeAdapter
+from typing_extensions import TypedDict
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
+
+BASE_LOAD = Path(__file__).resolve().parents[2] / ".audit" / "h77-base-load.jsonl"
 LIVE_PI_MS = 26350
 
 
-def p95(values):
+class Turn(TypedDict):
+    id: str
+    status: str
+    run_ids: list[str]
+    answer_error: str | None
+    messages: list[object]
+
+
+class Sample(TypedDict):
+    processes: int
+    rssMiB: float
+    phase: NotRequired[str]
+
+
+class EventRow(TypedDict):
+    lane: int
+    kind: str
+    n: int
+    error: NotRequired[str]
+    ms: NotRequired[float]
+    receipts: NotRequired[list[tuple[str, str]]]
+
+
+class Summary(TypedDict):
+    engine: NotRequired[str]
+    counts: NotRequired[list[int]]
+    query_runs: int
+    receipt_mismatch: NotRequired[bool]
+    seconds: float
+    target_seconds: NotRequired[int]
+    batches: NotRequired[int | None]
+    mode: NotRequired[str]
+    model_calls: NotRequired[int]
+
+
+EVENT = TypeAdapter(EventRow | Sample)
+SUMMARY = TypeAdapter(Summary)
+
+
+class Verdict(TypedDict):
+    passed: bool
+    failures: list[str]
+    attempts: int
+    errors: int
+    error_rate: float | None
+    turn_errors: int
+    review_errors: int
+    turn_p95_ms: float | None
+    review_p95_ms: float | None
+    h0_turn_p95_ms: float | None
+    increase_pct: float | None
+    expected_receipts: int
+    resources: dict[str, dict[str, float]]
+
+
+def p95(values: list[float]) -> float | None:
     if values:
         rank = math.ceil(0.95 * len(values))
         return sorted(values)[rank - 1]
 
 
-def resources():
-    parents = {}
+def resources() -> dict[str, float]:
+    parents: dict[int, int] = {}
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             parents[int(proc.name)] = int(
@@ -47,7 +111,9 @@ def resources():
     }
 
 
-def trend(samples, key):
+def trend(
+    samples: list[Sample], key: Literal["processes", "rssMiB"]
+) -> dict[str, float]:
     settled = [s for s in samples if s.get("phase") == "settled"] or samples
     first, last = settled[0][key], settled[-1][key]
     return {
@@ -62,7 +128,7 @@ class ReceiptMismatch(ValueError):
     pass
 
 
-def turn_receipts(turn, *, single=False):
+def turn_receipts(turn: Turn, *, single: bool = False) -> list[tuple[str, str]]:
     ids = turn.get("run_ids")
     if not ids or (single and len(ids) != 1) or len(set(ids)) != len(ids):
         raise ReceiptMismatch("missing, duplicate or unexpected run_ids")
@@ -76,17 +142,17 @@ def turn_receipts(turn, *, single=False):
 
 
 class Run:
-    def __init__(self):
+    def __init__(self) -> None:
         self.counts = [0] * 6
-        self.errors = Counter()
-        self.ms = {"turn": [], "review": []}
-        self.receipts = Counter()
+        self.errors: Counter[str] = Counter()
+        self.ms: dict[str, list[float]] = {"turn": [], "review": []}
+        self.receipts: Counter[tuple[str, str]] = Counter()
         self.legacy_turns = 0
-        self.samples = []
+        self.samples: list[Sample] = []
         self.mismatch = False
         self.lock = threading.Lock()
 
-    def record(self, row):
+    def record(self, row: EventRow | Sample) -> None:
         if "rssMiB" in row:
             self.samples.append(row)
             return
@@ -99,36 +165,44 @@ class Run:
             self.errors[kind] += 1
             self.mismatch |= row["error"] == "ReceiptMismatch"
             return
-        if not math.isfinite(row["ms"]) or row["ms"] < 0:
+        if "ms" not in row or not math.isfinite(row["ms"]) or row["ms"] < 0:
             raise ValueError("invalid latency")
         self.ms[kind].append(row["ms"])
         if kind == "turn":
             if "receipts" in row:
                 self.mismatch |= not row["receipts"]
-                self.receipts.update(tuple(pair) for pair in row["receipts"])
+                self.receipts.update(row["receipts"])
             else:
                 # Original simulated JSONL has one receipt per successful turn.
                 self.legacy_turns += 1
 
-    def emit(self, **row):
+    def emit(self, **row: object) -> None:
         with self.lock:
-            self.record(row)
+            self.record(EVENT.validate_python(row))
             print(json.dumps(row, ensure_ascii=False), flush=True)
 
-    def sample(self, start, phase="load"):
+    def sample(self, start: float, phase: str = "load") -> None:
         self.emit(t=round(time.monotonic() - start, 1), phase=phase, **resources())
 
-    def check_receipts(self, sessions):
-        from app.db import QueryRun
+    def check_receipts(self, sessions: sessionmaker[Session]) -> int:
         from sqlalchemy import select
+
+        from app.db import QueryRun
 
         with sessions() as session:
             actual = Counter(session.execute(select(QueryRun.turn_id, QueryRun.id)))
         self.mismatch |= self.receipts != actual
         return actual.total()
 
-    def result(self, summary, *, seconds, batches=None, h0_ms=None):
-        failed = []
+    def result(
+        self,
+        summary: Summary,
+        *,
+        seconds: int,
+        batches: int | None = None,
+        h0_ms: float | None = None,
+    ) -> Verdict:
+        failed: list[str] = []
         total = sum(self.counts)
         errors = self.errors.total()
         expected = self.receipts.total() + self.legacy_turns
@@ -183,9 +257,18 @@ class Run:
         }
 
     def finish(
-        self, *, engine, start, seconds, h0_ms, query_runs, batches=None, **extra
-    ):
-        summary = dict(
+        self,
+        *,
+        engine: str,
+        start: float,
+        seconds: int,
+        h0_ms: float | None,
+        query_runs: int,
+        batches: int | None = None,
+        mode: str | None = None,
+        model_calls: int | None = None,
+    ) -> None:
+        summary = Summary(
             engine=engine,
             counts=self.counts,
             query_runs=query_runs,
@@ -193,34 +276,35 @@ class Run:
             seconds=time.monotonic() - start,
             target_seconds=seconds,
             batches=batches,
-            **extra,
         )
-        summary["gate"] = self.result(
-            summary, seconds=seconds, batches=batches, h0_ms=h0_ms
-        )
-        print(json.dumps(summary), flush=True)
-        if not summary["gate"]["passed"]:
+        if mode is not None:
+            summary["mode"] = mode
+        if model_calls is not None:
+            summary["model_calls"] = model_calls
+        verdict = self.result(summary, seconds=seconds, batches=batches, h0_ms=h0_ms)
+        print(json.dumps({**summary, "gate": verdict}), flush=True)
+        if not verdict["passed"]:
             raise SystemExit(1)
 
 
-def read_log(path):
+def read_log(path: Path) -> tuple[Run, Summary]:
     run = Run()
-    summary = None
+    summary: Summary | None = None
     with path.open() as stream:
         for line in stream:
             if summary is not None:
                 raise ValueError(f"{path}: data after summary")
-            row = json.loads(line)
+            row: dict[str, object] = json.loads(line)
             if "query_runs" in row:
-                summary = row
+                summary = SUMMARY.validate_python(row)
             else:
-                run.record(row)
+                run.record(EVENT.validate_python(row))
     if summary is None:
         raise ValueError(f"{path}: incomplete run, missing summary")
     return run, summary
 
 
-def load_h0(path, engine, seconds):
+def load_h0(path: Path, engine: str, seconds: int) -> float:
     run, summary = read_log(path)
     if (
         summary.get("engine", "pi") != engine
@@ -236,7 +320,7 @@ def load_h0(path, engine, seconds):
     return result["turn_p95_ms"]
 
 
-def live_h0(engine, h0_ms):
+def live_h0(engine: str, h0_ms: float | None) -> float:
     if h0_ms is None and engine == "pi":
         return LIVE_PI_MS
     if not h0_ms or not math.isfinite(h0_ms) or h0_ms <= 0:

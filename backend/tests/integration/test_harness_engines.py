@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 ROOT = Path(__file__).resolve().parents[3]
 METRIC = '<a2ui>\nroot = Metric("r1", "paper_record_count")\n</a2ui>'
-REVIEW = {"automatic_approval": False, "checks": []}
+REVIEW: dict[str, object] = {"automatic_approval": False, "checks": []}
 REPAIR_QUESTION = "查询 REPAIR_TURN"
 REJECTED_REPLY = 'INVALID_ANSWER\n<a2ui>\nroot = Metric("r99", "paper_record_count")\n</a2ui>'
 CORRECTED_REPLY = f"CORRECTED_REPLY\n{METRIC}"
